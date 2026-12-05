@@ -73,3 +73,15 @@
   drift tests, so they drifted from the guides unnoticed. A literal newcomer
   walkthrough with only free commands (`doctor --local`, `rehearse`, and
   `--help`) found four such mismatches that reading the docs had not.
+- A fixed poll after every subprocess is a per-call tax, and a Task makes
+  hundreds of calls. The supervisor slept a full 50 ms after each Git command,
+  and on a machine where that sleep stretched to 150 ms, one workflow test took
+  75.7 seconds. `process.wait(timeout=poll_interval)` returns at exit and cut it
+  to 6.5. Profile a slow test before blaming load: 9% CPU meant waiting.
+- Persisting an intent before the precondition check turns a refusal into a
+  trap. `integrate` saved its intent and then refused a moved base, and the
+  saved intent blocked `amend` forever. Check what can be checked first, and
+  clear the intent when the refusal left the base untouched.
+- A new private method can shadow a constructor-injected attribute of the same
+  name. `_progress` collided with the `self._progress` callback and failed only
+  at runtime, with `'NoneType' object is not callable`.
