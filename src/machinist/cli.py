@@ -1965,7 +1965,11 @@ def approve(
 @click.option(
     "--resume",
     is_flag=True,
-    help="Resume the retained Execute Workshop and preserve its manual changes.",
+    help=(
+        "Resume the retained Execute Workshop from its checkpoint: a completed "
+        "Harness is skipped and Verification reruns on the same bytes. Refused "
+        "if the retained bytes changed; use --fresh then."
+    ),
 )
 @click.option(
     "--fresh",

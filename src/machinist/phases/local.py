@@ -43,12 +43,14 @@ from machinist.phases.workshop_cleanup import finish_workshop_cleanup
 from machinist.process import run_supervised
 from machinist.repair import RepairCancelled, RepairError, verify_with_repair
 from machinist.runtime_paths import RuntimePathError, write_text_file
+from machinist.transitions import local_fresh_execute_command
 from machinist.verification import (
     GateStatus,
     VerificationError,
     VerificationFailed,
     run_verification_gates,
 )
+from machinist.workspace import WorkspaceError
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -95,7 +97,7 @@ def run_local_spec(
             previous,
             start,
             cancel_check,
-            allow_empty=bool(task.spec_base_sha and task.candidate_sha is None),
+            allow_empty=bool(task.spec_base_sha),
         )
         claim.checkpoint(spec_sha=recovered_sha)
     if recovered_sha:
@@ -154,9 +156,9 @@ def run_local_spec(
     intent = _prepare_commit(
         workspace, path, claim, start, message, local_spec_digest=_digest(spec)
     )
-    if task.spec_base_sha and task.candidate_sha is None:
-        # A new plan decision needs a new exact approval SHA even if the model
-        # returns identical text. The controller alone creates this commit.
+    if task.spec_base_sha:
+        # A revision or amendment needs a new exact approval SHA even if the
+        # model returns identical text. The controller alone creates this commit.
         workspace.commit_all(path, message, allow_empty=True)
     else:
         workspace.commit_all(path, message)
@@ -206,7 +208,7 @@ def run_local_execute(
         try:
             validate_repair_evidence(previous["repair"])
         except EvidenceError as exc:
-            raise LocalPhaseError(f"{exc}; use an explicit fresh retry") from exc
+            raise LocalPhaseError(f"{exc}; {_fresh_hint(task)}") from exc
     claim.checkpoint(approved_sha=spec_sha)
     spec = workspace.read_at_commit(
         spec_sha, spec_path(task), max_bytes=config.limits.max_spec_chars * 4
@@ -251,22 +253,10 @@ def run_local_execute(
     if workspace.branch_sha(task.branch) != spec_sha:
         raise LocalPhaseError("Spec branch changed after Approval")
     if resume:
-        if not previous:
-            raise LocalPhaseError(
-                "no matching Execute checkpoint is available to resume"
-            )
-        path = _resume(workspace, task, previous, spec_sha)
-        if workspace.change_snapshot(path) != previous.get("local_changes_snapshot"):
-            raise LocalPhaseError(
-                "retained Workshop bytes changed since the failed Task Run"
-            )
-        old_report = previous.get("verification_report")
-        if isinstance(old_report, dict) and (
-            blocker := _verification_resume_blocker(old_report)
-        ):
-            raise LocalPhaseError(
-                f"cannot resume retained Workshop: {blocker}; use a fresh retry"
-            )
+        try:
+            path = _resume_execute_workshop(workspace, task, previous, spec_sha)
+        except (LocalPhaseError, WorkspaceError) as exc:
+            raise LocalPhaseError(f"{exc}; {_fresh_hint(task)}") from exc
         claim.checkpoint(
             workspace_path=str(path), git_custody=workspace.git_custody(path)
         )
@@ -694,6 +684,26 @@ def _provision(workspace, task, claim, phase, start):
         git_custody=workspace.git_custody(path),
         local_changes_snapshot=workspace.change_snapshot(path),
     )
+    return path
+
+
+def _fresh_hint(task) -> str:
+    return f"run '{local_fresh_execute_command(task.id)}'"
+
+
+def _resume_execute_workshop(workspace, task, previous, spec_sha):
+    if not previous:
+        raise LocalPhaseError("no matching Execute checkpoint is available to resume")
+    path = _resume(workspace, task, previous, spec_sha)
+    if workspace.change_snapshot(path) != previous.get("local_changes_snapshot"):
+        raise LocalPhaseError(
+            "retained Workshop bytes changed since the failed Task Run"
+        )
+    old_report = previous.get("verification_report")
+    if isinstance(old_report, dict) and (
+        blocker := _verification_resume_blocker(old_report)
+    ):
+        raise LocalPhaseError(f"cannot resume retained Workshop: {blocker}")
     return path
 
 

@@ -76,6 +76,16 @@
   the receipt prints one line. `CLAUDE.md` is never attached on its own.
 - `doctor --local` points a skipped Gate check at `--fresh-workshop`, which
   runs the Gates in a fresh checkout as `start` does.
+- An amendment whose regenerated Spec text is unchanged now commits an empty
+  Spec commit and asks for fresh Approval, as an unchanged revision does. It
+  previously failed with an empty Git error and left the Task unrecoverable.
+  Git failures now include Git's standard output, so "nothing to commit" is
+  visible.
+- After a local Execute Gate failure that followed a completed Harness, the
+  printed next action is `machinist retry --task T1 --phase execute --fresh`,
+  because resume reruns the same Gates on the same bytes. Every local Execute
+  resume refusal now ends with that command, and the `--resume` help describes
+  what resume reuses instead of promising to preserve manual edits.
 
 ## 0.21.0 — 2026-11-15
 
