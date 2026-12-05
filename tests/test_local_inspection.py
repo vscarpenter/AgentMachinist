@@ -458,7 +458,7 @@ def test_failed_execute_shows_its_actual_failed_checks_without_a_candidate(local
     assert "AssertionError" in text
     assert payload["candidate"]["verified"] is False
     assert payload["diff"] is None
-    assert payload["next_action"] == "machinist retry --task T1 --phase execute"
+    assert payload["next_action"] == "machinist retry --task T1 --phase execute --fresh"
     assert harness.calls == ["spec", "execute"]
     assert snapshot(root) == before
 

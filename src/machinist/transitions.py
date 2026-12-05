@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from machinist.evidence import TaskEvidence
+from machinist.evidence import EvidenceError, TaskEvidence
 from machinist.lifecycle import Phase, RunRecord, RunStatus
 
 if TYPE_CHECKING:
@@ -25,9 +25,40 @@ class LocalTransitionDecision:
     next_action: str
 
 
-def local_retry_command(task_id: str, phase: Phase) -> str:
-    """The explicit retry a stopped local Phase needs before it can rerun."""
-    return f"machinist retry --task {task_id} --phase {phase.value}"
+def local_retry_command(
+    task_id: str, phase: Phase, evidence: Mapping[str, object] | None = None
+) -> str:
+    """The explicit retry a stopped local Phase needs before it can rerun.
+
+    Resuming Execute skips a completed Harness and reruns Verification on the
+    same bytes, so it only helps when Verification never produced a failure.
+    """
+    command = f"machinist retry --task {task_id} --phase {phase.value}"
+    if (
+        phase is Phase.EXECUTE
+        and evidence is not None
+        and _resume_cannot_help(evidence)
+    ):
+        return local_fresh_execute_command(task_id)
+    return command
+
+
+def local_fresh_execute_command(task_id: str) -> str:
+    """The Execute retry that provisions a new Workshop and reruns the Harness."""
+    return f"machinist retry --task {task_id} --phase execute --fresh"
+
+
+def _resume_cannot_help(evidence: Mapping[str, object]) -> bool:
+    try:
+        typed = TaskEvidence.load(dict(evidence))
+    except EvidenceError:
+        return True
+    report = typed.verification_report
+    return (
+        typed.harness_completed
+        and report is not None
+        and report.get("success") is False
+    )
 
 
 def classify_local_task(
@@ -56,7 +87,7 @@ def classify_local_task(
         action = (
             f"machinist cancel --task {task.id}"
             if claim_held
-            else local_retry_command(task.id, phase)
+            else local_retry_command(task.id, phase, record.evidence)
         )
         return LocalTransitionDecision(state, action)
 

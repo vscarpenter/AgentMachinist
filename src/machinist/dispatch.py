@@ -48,7 +48,7 @@ def _local_retry_wording(task_id: str) -> Iterator[None]:
     except RetryRequiredError as exc:
         raise LifecycleError(
             f"Task {task_id} {exc.phase.value} previously {exc.status.value}; "
-            f"run '{local_retry_command(task_id, exc.phase)}'"
+            f"run '{local_retry_command(task_id, exc.phase, exc.evidence)}'"
         ) from exc
 
 

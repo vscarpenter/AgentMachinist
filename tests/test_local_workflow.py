@@ -508,3 +508,52 @@ def test_initial_revision_refuses_approval_before_execute(local):
         workflow.revise(task.id, "Return three instead")
     assert workflow.store.get(task.id) == task
     assert harness.calls == ["spec"]
+
+
+FRESH = "machinist retry --task T1 --phase execute --fresh"
+
+
+def _fail_gate(workflow):
+    workflow.config.tests.command = (
+        f"{sys.executable} -c 'from feature import answer; assert answer() == 1'"
+    )
+
+
+def test_gate_failure_after_harness_names_the_fresh_retry(local):
+    root, workflow, harness = local
+    _fail_gate(workflow)
+    task = workflow.start("Improve the answer with its regression test")
+    with pytest.raises(Exception, match="verification gates blocked"):
+        workflow.approve(task.id, expected_sha=task.spec_sha)
+
+    assert workflow.status(task.id)["next_action"] == FRESH
+    with pytest.raises(LifecycleError) as refused:
+        workflow.continue_task(task.id)
+    assert str(refused.value) == f"Task T1 execute previously failed; run '{FRESH}'"
+
+
+def test_harness_interruption_keeps_the_plain_resume_retry(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    harness.fail = True
+    with pytest.raises(RuntimeError, match="interrupted"):
+        workflow.approve(task.id, expected_sha=task.spec_sha)
+
+    assert (
+        workflow.status(task.id)["next_action"]
+        == "machinist retry --task T1 --phase execute"
+    )
+
+
+def test_resume_refusals_end_with_the_fresh_command(local):
+    root, workflow, harness = local
+    _fail_gate(workflow)
+    task = workflow.start("Improve the answer with its regression test")
+    with pytest.raises(Exception, match="verification gates blocked"):
+        workflow.approve(task.id, expected_sha=task.spec_sha)
+    record = workflow.lifecycle.record(task.number, Phase.EXECUTE)
+    workshop = Path(record.evidence["workspace_path"])
+
+    (workshop / "feature.py").write_text("def answer():\n    return 1\n# edited\n")
+    with pytest.raises(Exception, match=f"bytes changed.*; run '{FRESH}'"):
+        workflow.retry(task.id, phase=Phase.EXECUTE, resume=True)
