@@ -163,3 +163,39 @@ def test_runtime_state_and_workshops_are_never_tracked():
         check=True,
     ).stdout
     assert tracked == ""
+
+
+def test_pull_request_target_workflows_never_check_out_code():
+    # `pull_request_target` runs with repository secrets, so a workflow using
+    # it must never fetch or execute pull-request code.
+    workflows = [
+        *(_REPO_ROOT / ".github" / "workflows").glob("*.yml"),
+        *(_SOURCE_ROOT / "templates" / "github").glob("*.yml"),
+    ]
+    privileged = [
+        path for path in workflows if "pull_request_target" in path.read_text()
+    ]
+    assert privileged, "expected the managed approval workflow"
+    for path in privileged:
+        assert "actions/checkout" not in path.read_text(), path
+
+
+def test_docs_never_claim_a_harness_has_no_git_access():
+    if not (_REPO_ROOT / "docs").exists():
+        pytest.skip("repository-only test (paths absent from sdist)")
+    # The trust model is credential reduction and detection, not isolation.
+    # Its one normative sentence may quote the claim in order to forbid it.
+    pages = [
+        _REPO_ROOT / "README.md",
+        _REPO_ROOT / "SECURITY.md",
+        *(_REPO_ROOT / "docs").glob("*.md"),
+        *(_REPO_ROOT / "docs").glob("*.html"),
+    ]
+    claims = [
+        (path.name, line.strip())
+        for path in pages
+        for line in path.read_text().splitlines()
+        if "no git access" in line.lower()
+    ]
+    assert [name for name, _ in claims] == ["trust-model.md"], claims
+    assert "must not claim" in claims[0][1]

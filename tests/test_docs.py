@@ -1146,3 +1146,73 @@ def test_explainer_video_plays_in_the_privacy_enhanced_player():
     assert "'https://www.youtube-nocookie.com/embed/'" in player
     assert re.search(r"'referrerpolicy',\s*'strict-origin-when-cross-origin'", player)
     assert "link.replaceWith(frame)" in player
+
+
+# Options that exist without a paragraph naming them beside their command.
+# Document one and delete its line; a new option must never be added here.
+_UNDOCUMENTED_OPTIONS = {
+    "clean --force",
+    "repo add --registry",
+    "repo list --registry",
+    "repo remove --registry",
+    "revise --feedback-file",
+    "status --registry",
+    "status --verbose",
+    "watch --verbose",
+}
+
+
+def _reference_paragraphs() -> list[str]:
+    paths = [_README_PATH, *sorted((_REPO_ROOT / "docs").glob("*.md"))]
+    return re.split(r"\n\s*\n", "\n\n".join(path.read_text() for path in paths))
+
+
+def _documented_beside(command_name: str, option: str, paragraphs: list[str]) -> bool:
+    command = re.compile(rf"\b{re.escape(command_name)}\b")
+    flag = re.compile(rf"(?<![\w-]){re.escape(option)}(?![\w-])")
+    return any(command.search(text) and flag.search(text) for text in paragraphs)
+
+
+def _command_options(command: click.Command, path: tuple[str, ...]):
+    for parameter in command.params:
+        if isinstance(parameter, click.Option):
+            for option in parameter.opts:
+                if option.startswith("--") and path:
+                    yield path, option
+    if isinstance(command, click.Group):
+        for name, child in command.commands.items():
+            yield from _command_options(child, (*path, name))
+
+
+def test_every_cli_option_is_documented_beside_its_command():
+    paragraphs = _reference_paragraphs()
+    undocumented = {
+        f"{' '.join(path)} {option}"
+        for path, option in _command_options(main, ())
+        if not _documented_beside(path[-1], option, paragraphs)
+    }
+    assert undocumented == _UNDOCUMENTED_OPTIONS
+
+
+def _config_key_names(model: type, seen: set[type] | None = None) -> set[str]:
+    seen = set() if seen is None else seen
+    if model in seen:
+        return set()
+    seen.add(model)
+    names = set()
+    for name, field in model.model_fields.items():
+        names.add(name)
+        for candidate in (field.annotation, *getattr(field.annotation, "__args__", ())):
+            if isinstance(candidate, type) and hasattr(candidate, "model_fields"):
+                names |= _config_key_names(candidate, seen)
+    return names
+
+
+def test_every_config_key_is_documented():
+    reference = "\n".join(_reference_paragraphs())
+    undocumented = {
+        name
+        for name in _config_key_names(MachinistConfig)
+        if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", reference)
+    }
+    assert undocumented == set()

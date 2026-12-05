@@ -30,6 +30,10 @@ execution in `verification.py`. Optional bounded Execute repair belongs in
 process. Repair defaults off, consumes its single extra attempt durably, and
 never replaces explicit retry of a failed Task Run.
 
+`tests/test_architecture.py` enforces these ownership boundaries with exact
+allowlists, and Ruff requires a docstring on every module, so each module's
+docstring is the place to say what it owns.
+
 Keep aggregate reporting in `reporting.py`, preserving separate local and legacy
 Task identities and treating missing usage as unknown. All telemetry network
 export belongs in `telemetry.py`; OTLP attributes are an allowlist, not a
