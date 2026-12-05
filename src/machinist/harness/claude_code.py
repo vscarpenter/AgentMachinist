@@ -1,3 +1,5 @@
+"""Claude Code adapter: read-only and Execute argv profiles for `claude -p`."""
+
 import json
 import subprocess
 

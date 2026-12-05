@@ -1,3 +1,8 @@
+"""Click entry points: validation, rendering, notifications, and the watch daemon loop.
+
+Claimed Task Run construction is delegated to `dispatch.py`.
+"""
+
 from __future__ import annotations
 
 import json

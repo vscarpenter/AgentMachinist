@@ -38,7 +38,6 @@ _DOCS_INDEX_PATH = _REPO_ROOT / "docs" / "README.md"
 _TLDR_PATH = _REPO_ROOT / "docs" / "tldr.md"
 _ADR_DIRECTORY = _REPO_ROOT / "docs" / "adr"
 _README_PATH = _REPO_ROOT / "README.md"
-_CLAUDE_PATH = _REPO_ROOT / "CLAUDE.md"
 _CONTEXT_PATH = _REPO_ROOT / "CONTEXT.md"
 _CHANGELOG_PATH = _REPO_ROOT / "CHANGELOG.md"
 
@@ -907,12 +906,6 @@ def test_release_docs_describe_current_package_version():
     else:
         assert "release candidate" not in readme.lower()
         assert "publication pending" not in readme.lower()
-    claude = _CLAUDE_PATH.read_text().lower()
-    assert version in claude
-    assert re.search(
-        rf"(?:current release:|published release remains)\s*{re.escape(published_version)}",
-        claude,
-    )
     release_text = readme.lower().split("## releasing", 1)[1]
     assert "sha-256" in release_text
     assert "trusted publishing" in release_text

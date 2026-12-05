@@ -1,3 +1,5 @@
+"""Pi adapter: read-only and Execute argv profiles for `pi`."""
+
 import json
 import subprocess
 

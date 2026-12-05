@@ -1,3 +1,5 @@
+"""Codex adapter: read-only and Execute argv profiles for `codex exec`."""
+
 import subprocess
 
 from machinist.harness.base import (

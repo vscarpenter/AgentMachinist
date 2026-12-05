@@ -75,7 +75,12 @@ target-version = "py312"
 [tool.ruff.lint]
 # Keep the first lint ratchet focused: syntax/import correctness and the
 # high-signal bugbear rules, with stylistic layout owned by `ruff format`.
-select = ["E4", "E7", "E9", "F", "I", "B"]
+# D100/D104 require a docstring on every module and package: the docstrings
+# are the module map, so there is no separate prose inventory to drift.
+select = ["E4", "E7", "E9", "F", "I", "B", "D100", "D104"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D100", "D104"]
 
 [tool.mypy]
 python_version = "3.12"

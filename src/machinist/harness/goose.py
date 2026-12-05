@@ -1,3 +1,5 @@
+"""Goose adapter: read-only and Execute argv profiles for `goose run`."""
+
 import json
 from pathlib import Path
 

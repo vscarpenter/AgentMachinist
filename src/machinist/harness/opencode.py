@@ -1,3 +1,5 @@
+"""OpenCode adapter: read-only and Execute argv profiles for `opencode run`."""
+
 import re
 import subprocess
 
