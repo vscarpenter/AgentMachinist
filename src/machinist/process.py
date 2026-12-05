@@ -496,7 +496,12 @@ def _supervise_started_process(
                 progress_callback(now - started_at)
                 next_progress = now + progress_interval
 
-            time.sleep(poll_interval)
+            # Wake as soon as the child exits; the timeout keeps the cancel,
+            # deadline, output-limit, and progress checks on their cadence.
+            try:
+                process.wait(timeout=poll_interval)
+            except subprocess.TimeoutExpired:
+                pass
     except _TerminationSignal:
         # The outer scope keeps temporary TERM/HUP handlers installed while it
         # performs idempotent, bounded process-group cleanup.

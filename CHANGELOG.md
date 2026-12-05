@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Controller commands return as soon as their process exits. Every Git call
+  used to wait out a full 50 ms poll first. One test Task (plan, implement,
+  Review, integrate) makes 470 such calls, so that was about 23 seconds of idle
+  time per Task. The same test now runs in 6.5 seconds instead of 75.7 on a
+  machine whose timers run slow.
+
 ## 0.21.0 — 2026-11-15
 
 - Refresh dependencies. The lockfile moves to Click 8.5.1, pydantic 2.14.3,
