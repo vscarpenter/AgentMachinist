@@ -85,3 +85,7 @@
 - A new private method can shadow a constructor-injected attribute of the same
   name. `_progress` collided with the `self._progress` callback and failed only
   at runtime, with `'NoneType' object is not callable`.
+- Search the whole repository, `scripts/` included, before changing text a
+  user sees. The wheel smoke test pinned the rehearsal plan word for word, and
+  a search limited to `src`, `tests`, and `docs` missed it until the final
+  gate's package stage failed.
