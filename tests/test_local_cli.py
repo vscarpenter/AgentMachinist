@@ -214,6 +214,25 @@ def test_status_accepts_local_task_id_without_remote_reads(local_cli):
     assert local_cli.events == []
 
 
+def test_first_start_says_it_uses_the_committed_agents_file(local_cli, monkeypatch):
+    config = MachinistConfig.model_validate(
+        {
+            "instructions": {
+                phase: {"paths": ["AGENTS.md"]}
+                for phase in ("spec", "execute", "review")
+            }
+        }
+    )
+    monkeypatch.setattr(
+        "machinist.local_cli.ensure_local_config", lambda *a, **k: config
+    )
+
+    result = CliRunner().invoke(main, ["start", "Add the timezone to the error"])
+
+    assert result.exit_code == 0, result.output
+    assert "Using AGENTS.md" in result.output
+
+
 def test_status_reopens_the_spec_to_review_before_approval(local_cli):
     result = CliRunner().invoke(main, ["status", "T1"])
 

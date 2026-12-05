@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from machinist.config import (
     CONFIG_FILENAME,
     MAX_CONFIG_BYTES,
+    MAX_PHASE_INSTRUCTION_BYTES,
     ConfigError,
     HarnessPhase,
     MachinistConfig,
@@ -38,6 +39,8 @@ from machinist.runtime_paths import (
     regular_file_exists,
 )
 from machinist.workspace import Workspace, WorkspaceError
+
+AGENTS_FILE = "AGENTS.md"
 
 
 def find_repository_root(cwd: Path) -> Path:
@@ -311,9 +314,35 @@ def _new_config(
                 "No required verification gate was found. "
                 "Pass --test-cmd '<command>' before starting a Task."
             )
+    if (existing is None or "instructions" not in existing.model_fields_set) and (
+        _committed_agents_file(root, config)
+    ):
+        values["instructions"] = {
+            phase.value: {"paths": [AGENTS_FILE]} for phase in HarnessPhase
+        }
     config = MachinistConfig.model_validate(values)
     _validate_harnesses(config, registry, root, which)
     return config
+
+
+def _committed_agents_file(root: Path, config: MachinistConfig) -> bool:
+    """True when HEAD carries an AGENTS.md small enough for every Phase.
+
+    New local settings attach it as an explicit instruction path, so the
+    choice is visible in config show and removable with config set. Phases read
+    instructions from the Workshop's committed files, so an uncommitted copy is
+    ignored here too.
+    """
+    workspace = LocalWorkspace(root, config.workspace)
+    try:
+        text = workspace.read_at_commit(
+            workspace.resolve_commit(),
+            AGENTS_FILE,
+            max_bytes=MAX_PHASE_INSTRUCTION_BYTES,
+        )
+    except (WorkspaceError, ValueError):
+        return False
+    return bool(text.strip()) and "\x00" not in text
 
 
 def _harness_override(existing: MachinistConfig | None, name: str) -> dict[str, Any]:

@@ -7,6 +7,10 @@
   Review, integrate) makes 470 such calls, so that was about 23 seconds of idle
   time per Task. The same test now runs in 6.5 seconds instead of 75.7 on a
   machine whose timers run slow.
+- The first local `start` attaches a committed `AGENTS.md` (up to 100,000
+  bytes) as instructions for every Phase, when no instructions were
+  configured. The saved settings show it, `config set --local` removes it, and
+  the receipt prints one line. `CLAUDE.md` is never attached on its own.
 
 ## 0.21.0 — 2026-11-15
 

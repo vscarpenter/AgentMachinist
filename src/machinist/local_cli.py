@@ -27,6 +27,7 @@ from machinist.harness import HarnessError
 from machinist.init_wizard import BUILT_IN_HARNESSES, HarnessChoice
 from machinist.lifecycle import LifecycleError, Phase
 from machinist.local_setup import (
+    AGENTS_FILE,
     ensure_local_config,
     find_repository_root,
     load_local_config,
@@ -428,6 +429,11 @@ def start_command(
                 "Verification runs in an isolated Workshop. Include dependency setup "
                 "in --test-cmd when needed, for example 'npm ci && npm test'."
             )
+            if AGENTS_FILE in config.instructions.execute.paths:
+                click.echo(
+                    f"Using {AGENTS_FILE} as instructions for every Phase. "
+                    "Change it with machinist config set --local."
+                )
         body = (
             read_body_file(body_file, max_bytes=config.limits.max_issue_body_chars)
             if body_file

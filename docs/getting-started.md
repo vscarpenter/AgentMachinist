@@ -777,6 +777,13 @@ Paths are ordered, UTF-8, repository-relative files. AgentMachinist rejects
 path escapes, duplicate resolutions, NUL bytes, excessive files, and an
 oversized combined overlay before invoking a harness.
 
+When the first local `start` creates saved settings and the committed `HEAD`
+has an `AGENTS.md` of at most 100,000 bytes, the saved settings list it under
+`paths` for all three Phases and the receipt says so. This happens only when no
+`instructions` were configured. `CLAUDE.md` is never added on its own. To stop
+using the file, run `machinist config set --local instructions.execute.paths
+'[]'` and the same for `spec` and `review`.
+
 ## Verification gates and change limits
 
 This repository's root `machinist.yaml` now uses ordered required check-only

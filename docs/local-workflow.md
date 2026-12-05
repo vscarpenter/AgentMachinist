@@ -234,6 +234,10 @@ GitHub setup otherwise.
 
 ## Provide existing context
 
+A committed `AGENTS.md` becomes instructions for every Phase when the first
+`start` saves local settings; the receipt says "Using AGENTS.md". See
+[instruction overlays](getting-started.md#phase-harnesses-and-instruction-overlays) to change it.
+
 A Markdown file or stdin can provide a richer Task body:
 
 ```sh
