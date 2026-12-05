@@ -391,6 +391,14 @@ def test_commit_all_commits_new_files(repo, tmp_path):
     assert git(path, "status", "--porcelain") == ""
 
 
+def test_commit_failure_error_carries_git_stdout(repo, tmp_path):
+    workspace = make_workspace(repo, tmp_path)
+    path = workspace.provision("issue-7", "agent/issue-7", "origin/main")
+
+    with pytest.raises(WorkspaceError, match="nothing to commit"):
+        workspace.commit_all(path, "docs(spec): nothing changed")
+
+
 def test_commit_all_falls_back_to_bot_identity(repo, tmp_path, monkeypatch):
     # Hide global/system git config and the repo's local identity so the
     # environment looks like a bare CI runner.

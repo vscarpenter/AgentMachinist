@@ -411,7 +411,8 @@ def run_local_doctor(
             DoctorCheck(
                 CheckLevel.WARN,
                 "verification execution",
-                "not run; use machinist doctor --local --run-gates to execute configured gates",
+                "not run; use machinist doctor --local --fresh-workshop to run them "
+                "in a fresh checkout as start will, or --run-gates for this checkout",
             )
         )
     elif any(check.level is CheckLevel.FAIL for check in checks):

@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -206,3 +207,12 @@ def test_rehearsal_reports_each_checkpoint_as_it_completes(tmp_path):
     )
 
     assert seen == list(result.transitions)
+
+
+def test_rehearsal_plan_models_a_complete_spec():
+    from machinist.local_workflow import check_spec
+    from machinist.rehearsal import _FakeHarness
+
+    plan = _FakeHarness().generate_spec("prompt", Path("."))
+
+    assert check_spec(plan) == {"open_questions": None, "missing_sections": []}

@@ -698,7 +698,11 @@ class Workspace:
     ) -> str:
         result = self._run(cwd, *args, env=env)
         if result.returncode != 0:
-            raise WorkspaceError(f"git {args[0]} failed: {result.stderr.strip()}")
+            # Git reports some refusals, such as "nothing to commit", on stdout.
+            detail = "\n".join(
+                part.strip() for part in (result.stderr, result.stdout) if part.strip()
+            )
+            raise WorkspaceError(f"git {args[0]} failed: {detail}")
         return result.stdout
 
     def _run(

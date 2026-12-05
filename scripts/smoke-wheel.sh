@@ -62,11 +62,7 @@ specs = re.findall(r"Task: T1; plan commit: ([0-9a-f]{40})", text)
 assert len(specs) == 2 and specs[0] == specs[1], text
 candidate = re.search(r"Change ready for your review: ([0-9a-f]{40})", text)
 assert candidate and candidate.group(1) != specs[0], text
-plan = (
-    "Change answer() in feature.py to return 2. "
-    "Update tests/test_feature.py so its existing test asserts 2. "
-    "Run the configured unittest gate. Do not add dependencies."
-)
+plan = "## Summary\nChange answer() in feature.py to return 2."
 approval = "Approve this exact Spec to implement the disposable Task?"
 acceptance = "Accept this reviewed change into the disposable repository?"
 assert plan in text and "Saved plan:" in text, text

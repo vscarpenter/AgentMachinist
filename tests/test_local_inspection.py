@@ -458,7 +458,7 @@ def test_failed_execute_shows_its_actual_failed_checks_without_a_candidate(local
     assert "AssertionError" in text
     assert payload["candidate"]["verified"] is False
     assert payload["diff"] is None
-    assert payload["next_action"] == "machinist retry --task T1 --phase execute"
+    assert payload["next_action"] == "machinist retry --task T1 --phase execute --fresh"
     assert harness.calls == ["spec", "execute"]
     assert snapshot(root) == before
 
@@ -670,3 +670,73 @@ def test_invalid_or_missing_task_returns_an_actionable_inspection_error(local, t
 
     with pytest.raises(LocalInspectionError, match="Task"):
         render_local_inspection(root, task_id)
+
+
+def test_history_keeps_the_newest_attempts_in_time_order(local, monkeypatch):
+    root, _workflow, _harness, task = delivered(local)
+    monkeypatch.setattr("machinist.local_inspection._MAX_HISTORY", 2)
+
+    payload = build_local_inspection(root, task.id)
+
+    assert [item["phase"] for item in payload["history"]] == ["execute", "review"]
+    assert payload["history_total"] == 3
+    assert "Showing the latest 2 of 3 attempts." in render_local_inspection(
+        root, task.id
+    )
+
+
+def test_inspection_names_the_task_base_and_branch_like_status(local):
+    root, workflow, _harness, task = delivered(local)
+
+    payload = build_local_inspection(root, task.id)
+    status = workflow.status(task.id)
+
+    for key in ("base_branch", "base_sha", "branch"):
+        assert payload[key] == status[key]
+    assert payload["base_branch"] == "main"
+
+
+def test_paths_the_plan_did_not_name_are_listed_as_advisory(local):
+    root, workflow, harness = local
+    harness.spec = "# Plan\n\nChange `feature.py` so answer returns two.\n"
+    task = workflow.start("Return a better answer", "Return two.")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+
+    payload = build_local_inspection(root, task.id)
+    text = render_local_inspection(root, task.id)
+
+    assert payload["unplanned_paths"] == ["tests/test_feature.py"]
+    assert "Not named in the plan (advisory): tests/test_feature.py" in text
+    assert payload["next_action"] == "machinist integrate T1"
+
+
+def test_a_plan_that_names_no_files_lists_no_unplanned_paths(local):
+    root, _workflow, _harness, task = delivered(local)
+
+    payload = build_local_inspection(root, task.id)
+
+    assert payload["unplanned_paths"] is None
+    assert "Not named in the plan" not in render_local_inspection(root, task.id)
+
+
+def test_inspect_and_status_agree_on_a_pending_cancellation(local):
+    root, workflow, _harness = local
+    task = workflow.start("Return a better answer", "Return two.")
+    workflow.cancel(task.id, "changed my mind")
+
+    payload = build_local_inspection(root, task.id)
+
+    assert payload["next_action"] == "machinist cancel --task T1 --clear"
+    assert payload["next_action"] == workflow.status(task.id)["next_action"]
+
+
+def test_a_pending_cancellation_does_not_hide_unreadable_evidence(local):
+    root, workflow, _harness = local
+    task = workflow.start("Return a better answer", "Return two.")
+    (root / ".machinist/runs/local/issue-1-spec.json").write_text("{broken JSON")
+    workflow.cancel(task.id, "changed my mind")
+
+    payload = build_local_inspection(root, task.id)
+
+    assert payload["state"] == "evidence unavailable"
+    assert payload["next_action"] == f"git log --oneline {task.branch}"

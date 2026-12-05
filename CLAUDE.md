@@ -64,6 +64,11 @@ never-merges rule only for that human-directed local operation.
 - `local_workflow.py` — guided local Spec, exact-SHA Approval, Execute, Review,
   initial plan revision, amendment/recovery, and explicit integration. Revision
   retains prior plans and requires a new Approval SHA even for unchanged text.
+  `status()` is the JSON read model clients such as AgentMachinist for Mac
+  consume: it adds live `progress`, the Task's `base_branch`/`base_sha`/
+  `branch`, a pending `cancellation`, and the advisory `spec_check`
+  (`check_spec` reads the Open questions section and expected headings).
+  A refused integration that left the base untouched clears its intent.
   Task Run construction still
   belongs to `dispatch.py`; verification belongs to `verification.py`.
 - `local_inspection.py` — bounded read-only `inspect T1 [--json]` decision view:
@@ -359,7 +364,23 @@ a GitHub Release tagged `v<version>`. The release workflow enforces
 tag/version equality, reruns the suite, smoke-tests the installed wheel
 (including packaged templates), and publishes last.
 
-## Current checkout (2026-11-15)
+## Current checkout (2026-12-05)
+
+- **Unreleased on `feat/product-pass`: client JSON and local dead ends.** The
+  Mac app's upstream proposals U1 to U4 and U6 ship: `status --json` carries
+  `progress`, Task branches, `cancellation`, and `spec_check`; an unconfigured
+  repository prints `{"configured": false, "tasks": []}`; `inspect` history is
+  trimmed by time and lists `unplanned_paths`; a declined guided rehearsal saves
+  readable settings. Fixes from the 2026-12-05 review: a refused `integrate` no
+  longer blocks `amend`, a moved base names its exits, idle cancellation is
+  visible, retry refusals name the Task, and `revise` is offered only where it
+  works. From `tasks/next.md`: Phase-end notifications through the configured
+  events, the open-questions receipt, the waiting-candidate warning, and a
+  committed `AGENTS.md` attached on first local setup. `run_supervised` now
+  waits on the child with the poll interval as a timeout instead of sleeping a
+  full poll after every command, which cut one workflow test from 75.7 to 6.5
+  seconds. U5 (`--json` receipts for write commands) was not built. The version
+  stays 0.21.0 until a release.
 
 - **0.21.0 makes local decisions easier to read and refreshes dependencies.**
   `inspect T1` opens with a bounded decision summary: changed paths, Gate

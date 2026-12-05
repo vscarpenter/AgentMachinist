@@ -1261,9 +1261,16 @@ def rehearse(use_harness: bool, guided: bool = False) -> None:
         click.echo(
             f"Rehearsal paused at {result.stopped_at}; sample retained at {result.workspace}."
         )
+        sample = shlex.quote(str(result.workspace / "repository"))
         click.echo(
-            "Inspect the saved files, or rerun machinist rehearse --guided for a new sample."
+            f"Inspect it with: cd {sample} && machinist inspect {result.task_id}"
         )
+        click.echo(
+            "Read commands work there. Commands that run Phases would use your "
+            "configured Harness and its quota, because the fake Harness exists "
+            "only inside the rehearsal."
+        )
+        click.echo("Rerun machinist rehearse --guided for a new sample.")
         return
     click.echo(f"Rehearsal passed ({mode}).")
     click.echo("Next: in your project, run machinist doctor --local --fresh-workshop.")
@@ -1958,7 +1965,11 @@ def approve(
 @click.option(
     "--resume",
     is_flag=True,
-    help="Resume the retained Execute Workshop and preserve its manual changes.",
+    help=(
+        "Resume the retained Execute Workshop from its checkpoint: a completed "
+        "Harness is skipped and Verification reruns on the same bytes. Refused "
+        "if the retained bytes changed; use --fresh then."
+    ),
 )
 @click.option(
     "--fresh",
@@ -3106,9 +3117,12 @@ def status(
             task_id, as_json=as_json, watch=watch_status, interval=status_interval
         )
         return
-    if not (local_only or all_repositories or watch_status) and not (
-        _root_config_present()
-    ):
+    unconfigured = not (local_only or all_repositories) and not _root_config_present()
+    if unconfigured and as_json:
+        # A JSON client gets JSON, even before the first local Task exists.
+        click.echo(json.dumps({"configured": False, "tasks": []}, sort_keys=True))
+        return
+    if unconfigured and not watch_status:
         click.echo(
             "No local Tasks. Start one with 'machinist start OBJECTIVE' in a Git "
             "repository. For GitHub automation, run 'machinist onboard'."
