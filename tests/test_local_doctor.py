@@ -114,9 +114,9 @@ def test_pre_adoption_readiness_is_no_origin_no_task_no_writes_and_no_gates(repo
     assert checks["verification commands"].level is CheckLevel.PASS
     assert "not run" in checks["verification execution"].detail
     # The fresh Workshop check proves the baseline that start will run.
-    assert checks["verification execution"].detail.index(
-        "--fresh-workshop"
-    ) < checks["verification execution"].detail.index("--run-gates")
+    assert checks["verification execution"].detail.index("--fresh-workshop") < checks[
+        "verification execution"
+    ].detail.index("--run-gates")
     assert tree(repo) == before
     assert git(repo, "remote") == ""
     assert not (repo / ".machinist").exists()

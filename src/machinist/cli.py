@@ -3113,9 +3113,12 @@ def status(
             task_id, as_json=as_json, watch=watch_status, interval=status_interval
         )
         return
-    if not (local_only or all_repositories or watch_status) and not (
-        _root_config_present()
-    ):
+    unconfigured = not (local_only or all_repositories) and not _root_config_present()
+    if unconfigured and as_json:
+        # A JSON client gets JSON, even before the first local Task exists.
+        click.echo(json.dumps({"configured": False, "tasks": []}, sort_keys=True))
+        return
+    if unconfigured and not watch_status:
         click.echo(
             "No local Tasks. Start one with 'machinist start OBJECTIVE' in a Git "
             "repository. For GitHub automation, run 'machinist onboard'."

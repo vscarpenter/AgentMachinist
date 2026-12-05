@@ -1006,9 +1006,14 @@ clears its cancellation marker.
 
 ## Notifications and safety limits
 
-Notification delivery belongs to the legacy GitHub command/watcher workflow.
-Foreground local commands print progress and results in the terminal.
-Notifications are best-effort and never turn a successful Task into a failure.
+The legacy GitHub watcher sends notifications as it works. Foreground local
+commands print progress in the terminal, and when `start`, `revise`, `approve`,
+`continue`, `retry`, or `amend` ends they send one notification through the same
+settings: `spec_ready` when a plan waits for Approval, `pr_ready` when a
+reviewed change waits for integration, and `failure` when the command stopped.
+The default events list holds only `failure`; add the others to hear about
+finished work. Notifications are best-effort and never turn a successful Task
+into a failure.
 Choose events from `failure`, `spec_ready`, `approval_stale`, and `pr_ready`:
 
 ```yaml

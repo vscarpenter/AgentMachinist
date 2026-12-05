@@ -29,6 +29,8 @@ def revision_workflow(monkeypatch):
     calls = []
 
     class Workflow:
+        config = MachinistConfig()
+
         def revise(self, task_id, feedback):
             calls.append((task_id, feedback))
             return SimpleNamespace(id=task_id)

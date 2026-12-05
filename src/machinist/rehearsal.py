@@ -376,10 +376,18 @@ class _FakeHarness:
     config = MachinistConfig().harness
 
     def generate_spec(self, prompt: str, cwd: Path) -> str:
+        # A complete plan in the real template's shape, so the first plan a
+        # newcomer reads models the sections a Harness is asked to write.
         return (
-            "# Rehearsal Spec\n\nChange answer() in feature.py to return 2. "
-            "Update tests/test_feature.py so its existing test asserts 2. "
-            "Run the configured unittest gate. Do not add dependencies.\n"
+            "# Rehearsal Spec\n\n"
+            "## Summary\nChange answer() in feature.py to return 2.\n\n"
+            "## Requirements\n- answer() returns 2.\n"
+            "- The existing regression test asserts 2.\n\n"
+            "## Proposed approach\nEdit feature.py and tests/test_feature.py.\n\n"
+            "## Risks\nNone beyond the one changed value.\n\n"
+            "## Testing plan\nRun the configured unittest gate.\n\n"
+            "## Out of scope\nNew dependencies or other functions.\n\n"
+            "## Open questions\nNone.\n"
         )
 
     def implement(self, prompt: str, cwd: Path) -> str:

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import click
 
 from machinist.cancellation import CancellationError
-from machinist.config import ConfigError, MachinistConfig
+from machinist.config import ConfigError, MachinistConfig, NotificationEvent
 from machinist.forge import (
     ForgeError,
     GitHubForgeClient,
@@ -37,6 +37,7 @@ from machinist.local_setup import (
 from machinist.local_tasks import LocalTaskError, LocalTaskStore
 from machinist.local_workflow import LocalWorkflow, LocalWorkflowError
 from machinist.managed_paths import ManagedPathError
+from machinist.notify import notify_event
 from machinist.phases.execute import ExecutePhaseError
 from machinist.phases.local import LocalPhaseError
 from machinist.phases.review import ReviewPhaseError
@@ -158,15 +159,27 @@ def _render_status(
     ):
         if payload.get(key):
             click.echo(f"{label}: {payload[key]}")
+    cancellation = payload.get("cancellation")
+    if cancellation:
+        click.echo(f"Cancellation pending: {cancellation['reason']}")
     if payload.get("error"):
         click.echo(f"Error: {payload['error']}")
     if payload.get("log_dir"):
         click.echo(f"Logs: {payload['log_dir']}")
     if payload["state"] == "awaiting approval":
         click.echo("Read the Spec before approving it.")
-        click.echo(
-            f"Need a different plan? machinist revise {payload['id']} --feedback 'Describe the change'"
-        )
+        _render_spec_check(payload)
+        if payload.get("candidate_sha"):
+            # revise refuses once implementation exists, so do not offer it.
+            branch = payload.get("branch") or "its Task branch"
+            click.echo(
+                "This plan amends the reviewed candidate. Approve it to implement "
+                f"the change. The reviewed candidate stays on {branch}."
+            )
+        else:
+            click.echo(
+                f"Need a different plan? machinist revise {payload['id']} --feedback 'Describe the change'"
+            )
     elif payload["state"] == "ready to integrate":
         click.echo("Inspect the Review report and candidate diff before integrating.")
     elif payload["state"] == "baseline failed":
@@ -192,6 +205,69 @@ def _render_status(
         )
 
 
+# States a long foreground command can end in that are worth a notification.
+_FINISHED_NOTICES = {
+    "awaiting approval": (
+        NotificationEvent.SPEC_READY,
+        "plan ready",
+        "{id}: the plan is ready for your approval.",
+    ),
+    "ready to integrate": (
+        NotificationEvent.PR_READY,
+        "change ready",
+        "{id}: the change passed its checks and Review. Inspect it before integrating.",
+    ),
+}
+
+
+def _notify_finished(workflow: LocalWorkflow, payload: dict[str, Any]) -> None:
+    """Best-effort note that a foreground Phase ended; filtered by config."""
+    notice = _FINISHED_NOTICES.get(payload["state"])
+    if notice is None:
+        return
+    event, label, message = notice
+    notify_event(
+        workflow.config.notifications,
+        event,
+        f"AgentMachinist: {payload['id']} {label}",
+        message.format(id=payload["id"]),
+    )
+
+
+@contextmanager
+def _notify_if_stopped(workflow: LocalWorkflow, task_id: str | None) -> Iterator[None]:
+    try:
+        yield
+    except Exception as exc:
+        notify_event(
+            workflow.config.notifications,
+            NotificationEvent.FAILURE,
+            f"AgentMachinist: {task_id or 'Task'} stopped",
+            str(exc),
+        )
+        raise
+
+
+def _finish(workflow: LocalWorkflow, task_id: str, *, show_spec: bool = False) -> None:
+    payload = workflow.status(task_id)
+    _render_status(payload, show_spec=show_spec)
+    _notify_finished(workflow, payload)
+
+
+def _render_spec_check(payload: dict[str, Any]) -> None:
+    """One advisory receipt line for an unfinished plan; Approval stays open."""
+    check = payload.get("spec_check")
+    if not check:
+        return
+    if check.get("open_questions"):
+        click.echo(
+            "The plan still lists open questions. Settle them before approving, "
+            "or the implementation may stop where the plan is silent."
+        )
+    if check.get("missing_sections"):
+        click.echo(f"The plan is missing: {', '.join(check['missing_sections'])}.")
+
+
 def _existing_workflow() -> LocalWorkflow:
     root = find_repository_root(Path.cwd())
     return _workflow(load_local_config(root), root)
@@ -205,10 +281,11 @@ def approve_local(task_id: str, spec_sha: str) -> None:
         )
     with local_errors():
         workflow = _existing_workflow()
-        task = workflow.approve(
-            task_id, expected_sha=spec_sha.lower(), actor=getpass.getuser()
-        )
-        _render_status(workflow.status(task.id))
+        with _notify_if_stopped(workflow, task_id):
+            task = workflow.approve(
+                task_id, expected_sha=spec_sha.lower(), actor=getpass.getuser()
+            )
+        _finish(workflow, task.id)
 
 
 def retry_local(
@@ -226,16 +303,18 @@ def retry_local(
         root = find_repository_root(Path.cwd())
         config = retry_local_config(root, harness_name=harness_name, model=model)
         workflow = _workflow(config, root)
-        task = workflow.retry(task_id, phase=Phase(phase), resume=resume)
-        _render_status(workflow.status(task.id), show_spec=phase == "spec")
+        with _notify_if_stopped(workflow, task_id):
+            task = workflow.retry(task_id, phase=Phase(phase), resume=resume)
+        _finish(workflow, task.id, show_spec=phase == "spec")
 
 
 def amend_local(task_id: str, feedback: str) -> None:
     validate_task_id(task_id)
     with local_errors():
         workflow = _existing_workflow()
-        task = workflow.amend(task_id, feedback)
-        _render_status(workflow.status(task.id), show_spec=True)
+        with _notify_if_stopped(workflow, task_id):
+            task = workflow.amend(task_id, feedback)
+        _finish(workflow, task.id, show_spec=True)
 
 
 @click.command("revise")
@@ -260,8 +339,9 @@ def revise_command(
         )
     with local_errors():
         workflow = _existing_workflow()
-        task = workflow.revise(task_id, feedback)
-        _render_status(workflow.status(task.id), show_spec=True)
+        with _notify_if_stopped(workflow, task_id):
+            task = workflow.revise(task_id, feedback)
+        _finish(workflow, task.id, show_spec=True)
 
 
 def cancel_local(task_id: str, reason: str, *, clear: bool) -> None:
@@ -269,7 +349,16 @@ def cancel_local(task_id: str, reason: str, *, clear: bool) -> None:
     with local_errors():
         workflow = _existing_workflow()
         workflow.cancel(task_id, reason, clear=clear)
-        click.echo(f"{task_id}: cancellation {'cleared' if clear else 'requested'}.")
+        if clear:
+            click.echo(f"{task_id}: cancellation cleared.")
+        elif workflow.phase_running(task_id):
+            click.echo(f"{task_id}: cancellation requested.")
+        else:
+            click.echo(
+                f"{task_id}: No Phase is running. The cancellation stays pending and "
+                "stops the next Phase at its first checkpoint. Clear it with: "
+                f"machinist cancel --task {task_id} --clear"
+            )
 
 
 def has_local_configuration() -> bool:
@@ -299,7 +388,11 @@ def local_status(
                     else [task.id for task in LocalTaskStore(root).list()]
                 )
                 snapshots = [workflow.status(identifier) for identifier in identifiers]
-                payload = snapshots[0] if task_id else {"tasks": snapshots}
+                payload = (
+                    snapshots[0]
+                    if task_id
+                    else {"configured": True, "tasks": snapshots}
+                )
                 current = json.dumps(payload, sort_keys=True)
                 if current != previous:
                     if as_json and watch:
@@ -440,6 +533,11 @@ def start_command(
             else ""
         )
         workflow = _workflow(config, root)
+        for waiting in workflow.open_candidates():
+            click.echo(
+                f"{waiting} is ready to integrate. This new plan starts from the "
+                "current base and will not include that change."
+            )
         click.echo(
             "Uses your coding assistant's model quota for planning, implementation, and Review."
         )
@@ -448,21 +546,23 @@ def start_command(
             issue = _forge_client(source_provider, repository, source_host).get_issue(
                 number
             )
-            task = workflow.start(
-                issue.title,
-                issue.body,
-                source={
-                    "provider": issue.provider,
-                    "host": issue.host,
-                    "repository": issue.repository,
-                    "number": issue.number,
-                    "url": issue.url,
-                },
-            )
+            with _notify_if_stopped(workflow, None):
+                task = workflow.start(
+                    issue.title,
+                    issue.body,
+                    source={
+                        "provider": issue.provider,
+                        "host": issue.host,
+                        "repository": issue.repository,
+                        "number": issue.number,
+                        "url": issue.url,
+                    },
+                )
         else:
             assert objective is not None
-            task = workflow.start(objective, body)
-        _render_status(workflow.status(task.id), show_spec=True)
+            with _notify_if_stopped(workflow, None):
+                task = workflow.start(objective, body)
+        _finish(workflow, task.id, show_spec=True)
 
 
 @click.command("continue")
@@ -472,8 +572,9 @@ def continue_command(task_id: str) -> None:
     validate_task_id(task_id)
     with local_errors():
         workflow = _existing_workflow()
-        task = workflow.continue_task(task_id)
-        _render_status(workflow.status(task.id), show_spec=True)
+        with _notify_if_stopped(workflow, task_id):
+            task = workflow.continue_task(task_id)
+        _finish(workflow, task.id, show_spec=True)
 
 
 @click.command("integrate")

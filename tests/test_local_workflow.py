@@ -187,7 +187,7 @@ def test_base_drift_and_dirty_checkout_block_integration(local):
         workflow.integrate(task.id)
     git(root, "add", "feature.py")
     git(root, "commit", "-m", "concurrent human change")
-    with pytest.raises(Exception, match="base branch changed|base.*changed"):
+    with pytest.raises(LocalWorkflowError, match="base branch main moved"):
         workflow.integrate(task.id)
 
 
@@ -508,3 +508,292 @@ def test_initial_revision_refuses_approval_before_execute(local):
         workflow.revise(task.id, "Return three instead")
     assert workflow.store.get(task.id) == task
     assert harness.calls == ["spec"]
+
+
+def _observe_status_during_execute(workflow, harness, *, claim_held=True):
+    """Return the status a client sees while the Execute Harness is working."""
+    observed = {}
+    original = harness.implement
+
+    def implement(prompt, cwd):
+        if claim_held:
+            observed.update(workflow.status("T1"))
+        else:
+            held = workflow.lifecycle.claim_held
+            workflow.lifecycle.claim_held = lambda issue: False
+            try:
+                observed.update(workflow.status("T1"))
+            finally:
+                workflow.lifecycle.claim_held = held
+        return original(prompt, cwd)
+
+    harness.implement = implement
+    task = workflow.start("Improve the answer with its regression test")
+    workflow.approve(task.id, expected_sha=task.spec_sha, actor="developer")
+    return observed
+
+
+def test_status_reports_progress_for_a_running_phase(local):
+    root, workflow, harness = local
+
+    observed = _observe_status_during_execute(workflow, harness)
+
+    assert observed["state"] == "execute running"
+    record = workflow.lifecycle.history(1, Phase.EXECUTE)[-1]
+    progress = observed["progress"]
+    assert progress["phase"] == "execute"
+    assert progress["stage"] == "implement local Task"
+    assert progress["detail"] == "T1"
+    assert progress["updated_at"]
+    assert progress["updated_at"] <= record.evidence["last_progress_at"]
+
+
+def test_status_progress_is_null_when_nothing_runs(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    assert workflow.status(task.id)["progress"] is None
+
+    workflow.approve(task.id, expected_sha=task.spec_sha, actor="developer")
+
+    status = workflow.status(task.id)
+    assert status["state"] == "ready to integrate"
+    assert status["progress"] is None
+
+
+def test_status_progress_is_null_for_an_interrupted_phase(local):
+    root, workflow, harness = local
+
+    observed = _observe_status_during_execute(workflow, harness, claim_held=False)
+
+    assert observed["state"] != "execute running"
+    assert observed["progress"] is None
+
+
+def test_status_names_the_task_base_and_branch(local):
+    root, workflow, harness = local
+    base = git(root, "rev-parse", "HEAD")
+    task = workflow.start("Improve the answer with its regression test")
+
+    status = workflow.status(task.id)
+
+    assert status["base_branch"] == "main"
+    assert status["base_sha"] == base
+    assert status["branch"] == task.branch
+
+
+def test_status_base_survives_revision(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    before = workflow.status(task.id)
+    harness.value = 3
+
+    workflow.revise(task.id, "Return three instead")
+
+    after = workflow.status(task.id)
+    assert after["spec_sha"] != before["spec_sha"]
+    for key in ("base_branch", "base_sha", "branch"):
+        assert after[key] == before[key]
+
+
+def test_refused_integration_keeps_amendment_available(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    (root / "feature.py").write_text("# unrelated edits\n")
+    with pytest.raises(Exception, match="clean checkout"):
+        workflow.integrate(task.id)
+    git(root, "checkout", "--", "feature.py")
+
+    assert workflow.store.get(task.id).integration is None
+    assert workflow.status(task.id)["state"] == "ready to integrate"
+    harness.value = 3
+    amended = workflow.amend(task.id, "Return three and update its test")
+    assert amended.spec_sha and amended.approval is None
+
+
+def test_unfinished_integration_intent_with_an_unmoved_base_allows_amendment(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    # An older release saved intent before a refused integration; the base
+    # never moved, so nothing was integrated.
+    workflow.store.update(
+        task,
+        integration={
+            "base_branch": task.base_branch,
+            "base_sha": task.base_sha,
+            "candidate_sha": task.candidate_sha,
+        },
+    )
+
+    harness.value = 3
+    amended = workflow.amend(task.id, "Return three and update its test")
+
+    assert amended.integration is None
+    assert amended.spec_sha and amended.approval is None
+
+
+def test_moved_base_names_the_ways_out(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    (root / "notes.txt").write_text("concurrent human change\n")
+    git(root, "add", "notes.txt")
+    git(root, "commit", "-m", "concurrent human change")
+
+    with pytest.raises(Exception) as refused:
+        workflow.integrate(task.id)
+
+    message = str(refused.value)
+    assert "base branch main moved" in message
+    assert f"git merge {task.branch}" in message
+    assert "machinist start" in message
+    assert workflow.store.get(task.id).integration is None
+
+
+def test_pending_cancellation_on_an_idle_task_is_visible_and_named(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+
+    workflow.cancel(task.id, "changed my mind")
+
+    status = workflow.status(task.id)
+    assert status["cancellation"]["reason"] == "changed my mind"
+    assert status["cancellation"]["requested_at"]
+    assert status["next_action"] == "machinist cancel --task T1 --clear"
+    assert workflow.phase_running(task.id) is False
+
+    workflow.cancel(task.id, clear=True)
+
+    status = workflow.status(task.id)
+    assert status["cancellation"] is None
+    assert status["next_action"].startswith("machinist approve --task T1")
+
+
+@pytest.mark.parametrize("phase", [Phase.REVIEW, Phase.EXECUTE])
+def test_retry_with_nothing_failed_names_the_task_and_its_latest_phase(local, phase):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+
+    with pytest.raises(
+        LocalWorkflowError,
+        match=r"T1 has no failed Phase to retry; its latest attempt, review, "
+        r"succeeded\. Run 'machinist status T1'",
+    ):
+        workflow.retry(task.id, phase=phase)
+    assert harness.calls == ["spec", "execute", "review"]
+
+
+def test_retry_of_the_wrong_phase_names_the_phase_that_stopped(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    harness.fail = True
+    with pytest.raises(RuntimeError, match="interrupted"):
+        workflow.approve(task.id, expected_sha=task.spec_sha)
+
+    with pytest.raises(
+        LocalWorkflowError,
+        match=r"T1 stopped in execute, not review\. Retry that Phase: "
+        r"machinist retry --task T1 --phase execute",
+    ):
+        workflow.retry(task.id, phase=Phase.REVIEW)
+
+
+def test_spec_check_flags_open_questions_and_missing_sections():
+    from machinist.local_workflow import check_spec
+
+    complete = "\n".join(
+        f"## {name}\n\nText.\n"
+        for name in (
+            "Summary",
+            "Requirements",
+            "Proposed approach",
+            "Risks",
+            "Testing plan",
+            "Out of scope",
+        )
+    )
+    assert check_spec(complete + "## Open questions\n\nNone.\n") == {
+        "open_questions": None,
+        "missing_sections": [],
+    }
+    assert (
+        check_spec(complete + "## Open questions\n\n- None\n")["open_questions"] is None
+    )
+    unsettled = check_spec(complete + "## Open questions\n\n- Which timezone?\n")
+    assert unsettled["open_questions"] == "- Which timezone?"
+    assert check_spec("# Spec\n\n## Summary\n\nText.\n")["missing_sections"] == [
+        "Requirements",
+        "Proposed approach",
+        "Risks",
+        "Testing plan",
+        "Out of scope",
+        "Open questions",
+    ]
+
+
+def test_open_candidates_name_tasks_waiting_for_integration(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    assert workflow.open_candidates() == []
+    workflow.approve(task.id, expected_sha=task.spec_sha)
+
+    assert workflow.open_candidates() == ["T1"]
+
+    workflow.integrate(task.id)
+    assert workflow.open_candidates() == []
+
+
+def test_deleting_the_task_branch_after_integration_keeps_it_integrated(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    workflow.integrate(task.id)
+
+    git(root, "branch", "-D", task.branch)
+
+    assert workflow.status(task.id)["state"] == "integrated"
+
+
+def test_a_pending_cancellation_leaves_a_failed_phase_retry_alone(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    harness.fail = True
+    with pytest.raises(RuntimeError, match="interrupted"):
+        workflow.approve(task.id, expected_sha=task.spec_sha)
+    workflow.cancel(task.id, "changed my mind")
+
+    # retry clears the marker itself, so its command stays the next action.
+    assert workflow.status(task.id)["next_action"].startswith("machinist retry")
+
+
+def test_revise_refuses_while_a_cancellation_is_pending(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    workflow.cancel(task.id, "changed my mind")
+
+    with pytest.raises(
+        LocalWorkflowError,
+        match=r"T1 has a pending cancellation: changed my mind\. Clear it first "
+        r"with machinist cancel --task T1 --clear",
+    ):
+        workflow.revise(task.id, "Keep the change smaller")
+
+    status = workflow.status(task.id)
+    assert status["state"] == "awaiting approval"
+    assert status["spec_sha"] == task.spec_sha
+
+
+def test_amend_refuses_while_a_cancellation_is_pending(local):
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    workflow.cancel(task.id, "changed my mind")
+
+    with pytest.raises(LocalWorkflowError, match="T1 has a pending cancellation"):
+        workflow.amend(task.id, "Also return three")
+
+    status = workflow.status(task.id)
+    assert status["state"] == "ready to integrate"
+    assert status["candidate_sha"] == task.candidate_sha

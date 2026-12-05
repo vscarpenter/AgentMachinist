@@ -9,12 +9,14 @@ committed source or raw logs.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from dataclasses import asdict
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
+from machinist.cancellation import CancellationError, CancellationStore
 from machinist.config import ConfigError
 from machinist.diagnostics import sanitize_diagnostic
 from machinist.evidence import EvidenceError, TaskEvidence
@@ -32,7 +34,7 @@ from machinist.observability import build_run_report
 from machinist.phases.review import ReviewPhaseError, parse_review_report
 from machinist.process import run_supervised
 from machinist.publication import PublicationError, ready_candidate
-from machinist.transitions import classify_local_task
+from machinist.transitions import classify_local_task, with_pending_cancellation
 from machinist.verification import GateStatus
 from machinist.workspace import Workspace, WorkspaceError
 
@@ -65,8 +67,14 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
         runs = build_run_report(lifecycle, issue=task.number)
         records: dict[Phase, RunRecord | None] = {phase: None for phase in Phase}
         records.update({record.phase: record for record in runs.current})
-        decision = classify_local_task(
-            task, records=records, claim_held=lifecycle.claim_held(task.number)
+        claim_held = lifecycle.claim_held(task.number)
+        decision = with_pending_cancellation(
+            classify_local_task(task, records=records, claim_held=claim_held),
+            task.id,
+            pending=CancellationStore(
+                root / ".machinist/runs/local", repo_root=root
+            ).requested(task.number),
+            claim_held=claim_held,
         )
         workspace = LocalWorkspace(root, config.workspace)
         issues: list[str] = []
@@ -159,13 +167,15 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             )
         if issues:
             candidate["reviewed"] = False
+        # Clearing a pending cancellation does not repair Evidence, so it must
+        # not hide the problem the way a retry or a running Phase's cancel does.
         recovery_action = decision.next_action.startswith(
             (
                 "machinist retry --task ",
                 "machinist continue ",
                 "machinist cancel --task ",
             )
-        )
+        ) and not decision.next_action.endswith(" --clear")
         state = (
             "evidence unavailable" if issues and not recovery_action else decision.state
         )
@@ -193,20 +203,30 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                     ]
                 )
             )
+        # The run report groups attempts by Phase name; the trim below must
+        # keep the newest attempts across Phases, so order them by time first.
+        history = sorted(
+            runs.history,
+            key=lambda record: (record.started_at, record.phase.value, record.attempt),
+        )
         return {
             "schema_version": 1,
             "task_id": task.id,
             "title": _text(task.title, limit=500),
+            "base_branch": _text(task.base_branch, limit=500),
+            "base_sha": task.base_sha,
+            "branch": _text(task.branch, limit=500),
             "objective": _text(task.body, limit=4_000),
             "state": state,
             "spec": spec,
             "candidate": candidate,
             "diff": diff,
             "task_changes": task_changes,
+            "unplanned_paths": _unplanned_paths(spec, diff),
             "verification": verification,
             "review": review,
             "history": [
-                _attempt(record, lifecycle) for record in runs.history[-_MAX_HISTORY:]
+                _attempt(record, lifecycle) for record in history[-_MAX_HISTORY:]
             ],
             "history_total": len(runs.history),
             "corrupt": corrupt,
@@ -216,6 +236,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             "next_actions": next_actions,
         }
     except (
+        CancellationError,
         ConfigError,
         LocalTaskError,
         LifecycleError,
@@ -415,8 +436,50 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
             lines.append(
                 f"Showing {len(review['high_findings'])} of {counts['high']} high findings in this summary."
             )
+    unplanned = payload.get("unplanned_paths")
+    if unplanned:
+        shown = ", ".join(
+            _summary_text(path, limit=200) for path in unplanned[:_MAX_SUMMARY_ITEMS]
+        )
+        more = len(unplanned) - _MAX_SUMMARY_ITEMS
+        lines.append(
+            f"Not named in the plan (advisory): {shown}"
+            + (f" and {more} more" if more > 0 else "")
+        )
     lines.extend(_next_actions(payload))
     return lines
+
+
+# A file name has a stem of two or more characters and a short extension, so
+# "e.g." and version numbers such as 0.21.0 do not count as named files.
+_FILE_NAME = re.compile(r"[A-Za-z0-9_\-]{2,}\.[A-Za-z][A-Za-z0-9]{0,7}$")
+_PATH_TOKEN = re.compile(r"[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*")
+
+
+def _unplanned_paths(
+    spec: dict[str, Any], diff: dict[str, Any] | None
+) -> list[str] | None:
+    """Changed paths the plan never mentioned, by full path or file name.
+
+    Advisory only: an extra test file should not fail Execute. A plan that
+    names no files says nothing, so this stays quiet rather than flag everything.
+    """
+    text = spec.get("text") if isinstance(spec, dict) else None
+    if not text or diff is None:
+        return None
+    tokens = {
+        token.strip(".")
+        for token in _PATH_TOKEN.findall(text)
+        if "/" in token or _FILE_NAME.search(token.strip("."))
+    }
+    if not tokens:
+        return None
+    names = {PurePosixPath(token).name for token in tokens}
+    return [
+        path
+        for path in diff["changed_files"]
+        if path not in tokens and PurePosixPath(path).name not in names
+    ]
 
 
 def _text(value: object, *, limit: int = 1_000) -> str:

@@ -111,6 +111,34 @@ def classify_local_task(
     )
 
 
+# Next actions that start a Phase without clearing a pending cancellation.
+# retry clears the marker itself, so it is not listed.
+_CANCELLABLE_ACTIONS = ("machinist approve ", "machinist continue ")
+
+
+def with_pending_cancellation(
+    decision: LocalTransitionDecision,
+    task_id: str,
+    *,
+    pending: bool,
+    claim_held: bool,
+) -> LocalTransitionDecision:
+    """Name the clear command when a saved cancellation would stop the next Phase.
+
+    A cancellation requested while nothing runs stays pending and stops the
+    next Phase at its first checkpoint, so approve or continue would fail.
+    """
+    if (
+        pending
+        and not claim_held
+        and decision.next_action.startswith(_CANCELLABLE_ACTIONS)
+    ):
+        return LocalTransitionDecision(
+            decision.state, f"machinist cancel --task {task_id} --clear"
+        )
+    return decision
+
+
 def _baseline_failed(evidence: Mapping[str, object]) -> bool:
     """True when the Spec attempt stopped at baseline Verification, before any Harness."""
     report = evidence.get("baseline_report")

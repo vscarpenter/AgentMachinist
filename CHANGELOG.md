@@ -7,10 +7,75 @@
   Review, integrate) makes 470 such calls, so that was about 23 seconds of idle
   time per Task. The same test now runs in 6.5 seconds instead of 75.7 on a
   machine whose timers run slow.
+- `status --json` reports live progress. While a Phase runs and its Claim is
+  held, the status object carries `progress` with the Phase, the named stage,
+  the latest Harness heartbeat, and when it arrived. It is `null` otherwise.
+  During a Harness run, `status T1 --watch --json` now prints a line about every
+  30 seconds, because each heartbeat changes the payload.
+- `status --json` and `inspect T1 --json` name the Task's `base_branch`,
+  `base_sha`, and `branch`, so a client can say which branch `integrate` will
+  fast-forward before anyone runs it.
+- `status --json` prints `{"configured": false, "tasks": []}` in a repository
+  with no saved local configuration, instead of prose. A configured list adds
+  `"configured": true`. The plain text output is unchanged. Clients that
+  treated the old prose as "not configured" must read the new key; AgentMachinist
+  for Mac does so from the release that ships alongside this one.
+- `inspect T1` keeps the newest 50 attempts across all Phases, in time order.
+  Before, a long history dropped Execute attempts first and kept every Spec
+  attempt, because the list was grouped by Phase name.
+- A declined `rehearse --guided` sample saves its local settings, so
+  `machinist status T1` and `machinist inspect T1` work inside it. The receipt
+  prints the `cd` and `inspect` command and warns that commands which run
+  Phases there would use your configured Harness.
+- A refused `integrate` no longer blocks `amend`. Integration intent was saved
+  before the checkout checks, so a dirty checkout left the Task refusing
+  amendment forever. A refusal that never moved the base now clears that
+  intent, and `amend` clears intent an older release left behind. When the base
+  branch moved since the Task started, `integrate` says so before saving
+  anything and names the ways out: merge the candidate branch yourself, publish
+  it, or start a new Task from the current base.
+- A cancellation requested while no Phase runs is visible. `cancel --task T1`
+  says it stays pending and stops the next Phase, status shows `Cancellation
+  pending` and a `cancellation` JSON key, and the next action in status and
+  `inspect` becomes `machinist cancel --task T1 --clear`. A failed Phase keeps
+  its `retry` action, because retry clears the request itself. Before, status
+  kept printing the `approve` command, and that Approval then stopped at its
+  first checkpoint. `revise` and `amend` now refuse while a cancellation is
+  pending and name the clear command. They used to clear the saved plan, start
+  a Phase that stopped at once, and leave the Task with no plan or candidate.
+- A command that runs a Phase no longer binds that Phase's cancellation check
+  to later reads. A cancellation requested after the Phase ended made the
+  closing status of the same command fail with `git config was cancelled`.
+- `retry --task` names the Task when there is nothing to retry or the wrong
+  Phase was chosen, and prints the retry that applies. It printed `issue #1
+  review is succeeded, not failed or abandoned` or a message that named no
+  Phase.
+- An integrated Task stays `integrated` after its Task branch is deleted or
+  moved. Status reported `candidate changed` and suggested a `git log` of the
+  missing branch.
+- After `amend`, status no longer suggests `revise`, which refuses once a
+  candidate exists. It says that approving the amended plan implements the
+  change and that the reviewed candidate stays on its Task branch.
+- `start` and `revise` flag an unfinished plan. When the Spec's Open questions
+  section says anything other than "None.", or an expected section is missing,
+  the receipt says so in one advisory line each, and `status --json` carries
+  `spec_check`. Approval stays available.
+- `start` names any other Task whose candidate waits for integration, because
+  the new plan starts from the current base and will not include that change.
+- When `start`, `revise`, `approve`, `continue`, `retry`, or `amend` ends, it
+  sends one notification through the configured `notifications` settings:
+  `spec_ready`, `pr_ready`, or `failure`. The default events list sends only
+  failures.
+- `inspect T1` lists changed paths that the plan never named, by full path or
+  file name, as one advisory line in the decision summary and as
+  `unplanned_paths` in JSON. A plan that names no files gets no list, and the
+  check never blocks integration.
 - The first local `start` attaches a committed `AGENTS.md` (up to 100,000
   bytes) as instructions for every Phase, when no instructions were
   configured. The saved settings show it, `config set --local` removes it, and
   the receipt prints one line. `CLAUDE.md` is never attached on its own.
+- `doctor --local` points a skipped Gate check at `--fresh-workshop`, which
+  runs the Gates in a fresh checkout as `start` does.
 
 ## 0.21.0 — 2026-11-15
 
