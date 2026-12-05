@@ -454,7 +454,7 @@ Local Tasks and legacy issue numbers have separate records and recovery paths:
 | Create | `start` with text or explicit issue import | `task new`; local Spec source: `spec` directly or trigger label plus `watch`; hosted Spec source: trigger label starts GitHub Actions |
 | Approve | `approve --task T1 --spec-sha <sha>` continues in foreground | `approve --issue 42` or `--pr 8` requests trusted workflow Evidence; wait for `explain 42` to report `approved` before the first Execute |
 | Revise initial plan | `revise T1 --feedback "text"` generates a new Spec before a candidate exists | `spec 42 --revise` revises a draft Spec |
-| Resume | `continue T1`; failure requires `retry --task T1 --phase execute` | `retry 42 --phase execute --run --resume` explicitly reuses edits |
+| Resume | `retry --task T1 --phase execute` reuses retained edits; add `--fresh` to start over. `continue T1` only advances work that has not started | `retry 42 --phase execute --run --resume` explicitly reuses edits |
 | Inspect | `inspect T1`, `inspect T1 --json` for plan/diff/checks/Review; `status T1` for state | `explain 42` for live state/next action; `inspect 42`, `runs --issue 42` for Evidence |
 | Aggregate | `report --source local` | `report --source legacy`; the default `report` combines both namespaces |
 | Configure | `config show --local` and `config set <key> <value> --local`; explicit `--path` remains available | `config show` reads `machinist.yaml` when present |
