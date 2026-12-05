@@ -367,6 +367,8 @@ def test_declining_guided_rehearsal_keeps_artifacts_without_claiming_success(
     assert "Rehearsal passed" not in result.output
     assert "paused at spec" in result.output.lower()
     assert str(tmp_path) in result.output
+    assert f"cd {tmp_path / 'repository'} && machinist inspect T1" in result.output
+    assert "would use your configured Harness" in result.output
     assert "Next: machinist start" not in result.output
 
 

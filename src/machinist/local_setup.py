@@ -102,19 +102,40 @@ def ensure_local_config(
                     harness_name=harness_name,
                     test_command=test_command,
                 )
-            serialized = yaml.safe_dump(
-                config.model_dump(mode="json", exclude_unset=True), sort_keys=False
-            )
-            if len(serialized.encode("utf-8")) > MAX_CONFIG_BYTES:
-                raise ConfigError(
-                    f"local configuration exceeds {MAX_CONFIG_BYTES} bytes"
-                )
-            atomic_write_text_file(path, serialized)
+            _write_local_config(path, config)
         finally:
             os.close(descriptor)
         return config
     except (RuntimePathError, WorkspaceError, ValidationError) as exc:
         raise ConfigError(f"cannot configure local work: {exc}") from exc
+
+
+def save_local_config(repo_root: Path, config: MachinistConfig) -> None:
+    """Persist an already-resolved configuration, such as a rehearsal sample's.
+
+    The saved file is what read commands such as status and inspect load, so a
+    configuration that would fail those reads is refused before it is written.
+    """
+    try:
+        runtime = _runtime(repo_root)
+        path = runtime.path / "config.yaml"
+        _validate_local_config(config, runtime.repository_root, path)
+        LocalWorkspace(
+            runtime.repository_root, config.workspace
+        ).ensure_runtime_ignored()
+        runtime.ensure(create=True)
+        _write_local_config(path, config)
+    except (RuntimePathError, WorkspaceError) as exc:
+        raise ConfigError(f"cannot save local configuration: {exc}") from exc
+
+
+def _write_local_config(path: Path, config: MachinistConfig) -> None:
+    serialized = yaml.safe_dump(
+        config.model_dump(mode="json", exclude_unset=True), sort_keys=False
+    )
+    if len(serialized.encode("utf-8")) > MAX_CONFIG_BYTES:
+        raise ConfigError(f"local configuration exceeds {MAX_CONFIG_BYTES} bytes")
+    atomic_write_text_file(path, serialized)
 
 
 def resolve_local_config(

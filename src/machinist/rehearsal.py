@@ -163,6 +163,7 @@ def _run_rehearsal(
     guided: bool = False,
     confirm: Callable[[RehearsalCheckpoint], bool] | None = None,
 ) -> RehearsalResult:
+    from machinist.local_setup import save_local_config
     from machinist.local_workflow import LocalWorkflow
 
     if guided and confirm is None:
@@ -200,8 +201,12 @@ def _run_rehearsal(
                 "tests": {"command": command},
                 "review": {"enabled": True},
                 "notifications": {"backend": "disabled"},
+                "github": {"spec_source": "local", "manage_workflows": False},
             }
         )
+        # A declined guided rehearsal retains this sample; saving its settings
+        # lets machinist status and inspect read it like any local repository.
+        save_local_config(repository, local_config)
         workflow = LocalWorkflow(
             local_config,
             repo_root=repository,

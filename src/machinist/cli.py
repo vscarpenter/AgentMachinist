@@ -1261,9 +1261,16 @@ def rehearse(use_harness: bool, guided: bool = False) -> None:
         click.echo(
             f"Rehearsal paused at {result.stopped_at}; sample retained at {result.workspace}."
         )
+        sample = shlex.quote(str(result.workspace / "repository"))
         click.echo(
-            "Inspect the saved files, or rerun machinist rehearse --guided for a new sample."
+            f"Inspect it with: cd {sample} && machinist inspect {result.task_id}"
         )
+        click.echo(
+            "Read commands work there. Commands that run Phases would use your "
+            "configured Harness and its quota, because the fake Harness exists "
+            "only inside the rehearsal."
+        )
+        click.echo("Rerun machinist rehearse --guided for a new sample.")
         return
     click.echo(f"Rehearsal passed ({mode}).")
     click.echo("Next: in your project, run machinist doctor --local --fresh-workshop.")
