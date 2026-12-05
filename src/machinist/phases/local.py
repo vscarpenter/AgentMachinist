@@ -95,7 +95,7 @@ def run_local_spec(
             previous,
             start,
             cancel_check,
-            allow_empty=bool(task.spec_base_sha and task.candidate_sha is None),
+            allow_empty=bool(task.spec_base_sha),
         )
         claim.checkpoint(spec_sha=recovered_sha)
     if recovered_sha:
@@ -154,9 +154,9 @@ def run_local_spec(
     intent = _prepare_commit(
         workspace, path, claim, start, message, local_spec_digest=_digest(spec)
     )
-    if task.spec_base_sha and task.candidate_sha is None:
-        # A new plan decision needs a new exact approval SHA even if the model
-        # returns identical text. The controller alone creates this commit.
+    if task.spec_base_sha:
+        # A revision or amendment needs a new exact approval SHA even if the
+        # model returns identical text. The controller alone creates this commit.
         workspace.commit_all(path, message, allow_empty=True)
     else:
         workspace.commit_all(path, message)
