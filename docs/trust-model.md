@@ -124,6 +124,13 @@ mean a hostile process with the same OS identity cannot work around it.
   zero-width characters, and control characters. It reports and never refuses.
   It does not cover the candidate diff, instruction files, or the legacy
   GitHub workflow.
+- Local `inspect` names changed control files: a script a Verification Gate
+  command names, a file in `instructions.paths`, `machinist.yaml`, and CI
+  definitions under `.github/workflows/` or `.gitlab-ci.yml`. Gates run in the
+  Workshop, so a candidate can edit the script that checks it. The list is
+  advisory. It does not trace a gate through a manifest such as
+  `package.json`, and it does not know a Harness's own project files, such as
+  `.claude/settings.json`.
 - Removing common forge tokens, including `GH_TOKEN`, `GITHUB_TOKEN`, and
   `GITLAB_TOKEN`, askpass variables, and the SSH agent from
   the harness environment reduces ambient controller authority. Explicitly

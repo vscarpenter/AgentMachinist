@@ -79,6 +79,14 @@
   file name, as one advisory line in the decision summary and as
   `unplanned_paths` in JSON. A plan that names no files gets no list, and the
   check never blocks integration.
+- `inspect T1` names control files the Task changed. A candidate can edit the
+  script a Verification Gate runs, an attached instruction file,
+  `machinist.yaml`, or a CI workflow, and Gates run in the Workshop against
+  that edit. The decision summary lists each such path with its role (`gate`,
+  `instructions`, `configuration`, or `workflow`) in one advisory line. JSON
+  carries `task_changes.control_paths` and `task_changes.control_path_count`.
+  A gate that runs through a manifest, such as `npm test`, is not traced to
+  the manifest. The line never blocks integration.
 - The first local `start` attaches a committed `AGENTS.md` (up to 100,000
   bytes) as instructions for every Phase, when no instructions were
   configured. The saved settings show it, `config set --local` removes it, and

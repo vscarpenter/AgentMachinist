@@ -9,6 +9,7 @@ committed source or raw logs.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import shlex
 from dataclasses import asdict
@@ -17,7 +18,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from machinist.cancellation import CancellationError, CancellationStore
-from machinist.config import ConfigError
+from machinist.config import (
+    CONFIG_FILENAME,
+    ConfigError,
+    HarnessPhase,
+    MachinistConfig,
+)
 from machinist.diagnostics import (
     describe_hidden_characters,
     hidden_characters,
@@ -116,7 +122,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                 else:
                     candidate["verified"] = True
                     try:
-                        diff, task_changes = _exact_diffs(root, workspace, task)
+                        diff, task_changes = _exact_diffs(root, workspace, task, config)
                     except WorkspaceError as exc:
                         issues.append(f"Cannot inspect the exact candidate diff: {exc}")
                     review = _exact_review(task, records[Phase.REVIEW], issues)
@@ -440,6 +446,17 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
             lines.append(
                 f"Showing {len(review['high_findings'])} of {counts['high']} high findings in this summary."
             )
+    control = (changes or {}).get("control_paths")
+    if control:
+        shown = ", ".join(
+            f"{_summary_text(entry['path'], limit=200)} ({entry['role']})"
+            for entry in control[:_MAX_SUMMARY_ITEMS]
+        )
+        more = changes["control_path_count"] - _MAX_SUMMARY_ITEMS
+        lines.append(
+            f"Control files changed (advisory): {shown}"
+            + (f" and {more} more" if more > 0 else "")
+        )
     hidden = (payload.get("spec") or {}).get("hidden_characters")
     if hidden:
         lines.append(
@@ -490,6 +507,45 @@ def _unplanned_paths(
         for path in diff["changed_files"]
         if path not in tokens and PurePosixPath(path).name not in names
     ]
+
+
+# Shell punctuation that separates the words of a gate command.
+_COMMAND_WORDS = re.compile(r"[\s;&|()<>\"'`=]+")
+
+
+def _control_paths(config: MachinistConfig, paths: list[str]) -> list[dict[str, str]]:
+    """Changed files that define the checks or instruct later Phases.
+
+    Advisory only. Gates run in the Workshop, so a candidate that edits a gate
+    script was checked by its own edit. A gate file is one a gate command names
+    as a path. A gate that runs through a manifest, such as ``npm test``, is not
+    traced to that manifest, because flagging every manifest edit would be noise.
+    """
+    gate_files = {
+        posixpath.normpath(word)
+        for gate in config.resolved_verification_gates()
+        for word in _COMMAND_WORDS.split(gate.command)
+        if word
+    }
+    instruction_files = {
+        path
+        for phase in HarnessPhase
+        for path in config.instructions.for_phase(phase).paths
+    }
+    found = []
+    for path in paths:
+        if path in gate_files:
+            role = "gate"
+        elif path in instruction_files:
+            role = "instructions"
+        elif path == CONFIG_FILENAME:
+            role = "configuration"
+        elif path.startswith(".github/workflows/") or path == ".gitlab-ci.yml":
+            role = "workflow"
+        else:
+            continue
+        found.append({"path": path, "role": role})
+    return found
 
 
 def _text(value: object, *, limit: int = 1_000) -> str:
@@ -570,7 +626,7 @@ def _bound_execute(task: LocalTask, record: RunRecord | None) -> bool:
 
 
 def _exact_diffs(
-    root: Path, local: LocalWorkspace, task: LocalTask
+    root: Path, local: LocalWorkspace, task: LocalTask, config: MachinistConfig
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     assert task.spec_sha and task.candidate_sha
     # Resolution validates exact commit references through the Workshop's
@@ -597,6 +653,8 @@ def _exact_diffs(
     task_refs = (task.base_sha, task.candidate_sha, "--")
     task_names = git._git(root, *controls, "--name-only", "-z", *task_refs)
     task_files = [name for name in task_names.split("\0") if name]
+    # Classified over every Task path, before the display list is trimmed.
+    control = _control_paths(config, task_files)
     text = _text(raw, limit=_MAX_DIFF_CHARS)
     diff = {
         "base_sha": task.spec_sha,
@@ -617,6 +675,11 @@ def _exact_diffs(
         "command": shlex.join(
             ["git", "diff", "--no-ext-diff", "--no-textconv", "--name-only", *task_refs]
         ),
+        "control_paths": [
+            {"path": _text(entry["path"], limit=500), "role": entry["role"]}
+            for entry in control[:_MAX_ITEMS]
+        ],
+        "control_path_count": len(control),
     }
     return diff, task_changes
 

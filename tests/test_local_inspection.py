@@ -757,6 +757,195 @@ def test_a_plan_with_nothing_hidden_adds_no_summary_line(local):
     assert "Hidden characters" not in render_local_inspection(root, task.id)
 
 
+def control_config(workshops: Path) -> MachinistConfig:
+    return MachinistConfig.model_validate(
+        {
+            "workspace": {"root": str(workshops)},
+            "github": {"spec_source": "local", "manage_workflows": False},
+            "verification": {
+                "gates": [{"name": "checks", "command": "sh ./scripts/check.sh"}]
+            },
+            "instructions": {
+                phase: {"paths": ["AGENTS.md"]}
+                for phase in ("spec", "execute", "review")
+            },
+            "review": {"enabled": True},
+        }
+    )
+
+
+def control_workflow(local, tmp_path: Path, edit):
+    """A Task whose Harness also runs ``edit`` against the Workshop."""
+    root, _workflow, harness = local
+    (root / "scripts").mkdir()
+    (root / "scripts/check.sh").write_text(
+        f"{sys.executable} -m unittest discover -s tests\n"
+    )
+    (root / "AGENTS.md").write_text("Keep each change small.\n")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "add a gate script and agent notes")
+    config = control_config(tmp_path / "workshops")
+    (root / ".machinist/runs/local/config.yaml").write_text(
+        yaml.safe_dump(config.model_dump(mode="json"))
+    )
+    write_feature = harness.implement
+
+    def implement(prompt: str, cwd: Path) -> str:
+        edit(cwd)
+        return write_feature(prompt, cwd)
+
+    harness.implement = implement
+    workflow = LocalWorkflow(
+        config, repo_root=root, harness_factory=lambda phase, number: harness
+    )
+    task = workflow.start("Return a better answer", "Return two.")
+    return root, workflow.approve(task.id, expected_sha=task.spec_sha)
+
+
+def test_control_paths_name_files_that_define_checks_or_instruct_phases(tmp_path):
+    from machinist.local_inspection import _control_paths
+
+    config = MachinistConfig.model_validate(
+        {
+            "verification": {
+                "gates": [
+                    {"name": "checks", "command": "bash ./scripts/verify.sh coverage"},
+                    {
+                        "name": "lint",
+                        "command": "sh -c 'tools/lint.sh && npm test'",
+                        "required": False,
+                    },
+                ]
+            },
+            "instructions": {
+                "execute": {"paths": ["AGENTS.md"]},
+                "review": {"paths": ["docs/review-rules.md"]},
+            },
+        }
+    )
+    changed = [
+        ".github/workflows/ci.yml",
+        ".gitlab-ci.yml",
+        "AGENTS.md",
+        "docs/review-rules.md",
+        "feature.py",
+        "machinist.yaml",
+        "package.json",
+        "scripts/verify.sh",
+        "tools/lint.sh",
+    ]
+
+    assert _control_paths(config, changed) == [
+        {"path": ".github/workflows/ci.yml", "role": "workflow"},
+        {"path": ".gitlab-ci.yml", "role": "workflow"},
+        {"path": "AGENTS.md", "role": "instructions"},
+        {"path": "docs/review-rules.md", "role": "instructions"},
+        {"path": "machinist.yaml", "role": "configuration"},
+        {"path": "scripts/verify.sh", "role": "gate"},
+        {"path": "tools/lint.sh", "role": "gate"},
+    ]
+
+
+def test_a_control_file_matches_by_its_exact_path():
+    from machinist.local_inspection import _control_paths
+
+    config = MachinistConfig.model_validate(
+        {
+            "verification": {
+                "gates": [
+                    {"name": "tests", "command": "pytest tests/ -c ci/pytest.ini"}
+                ]
+            }
+        }
+    )
+    changed = [
+        "ci/pytest.ini",
+        "docs/.github/workflows/sample.yml",
+        "docs/ci/pytest.ini",
+        "nested/machinist.yaml",
+        "tests/test_feature.py",
+    ]
+
+    assert _control_paths(config, changed) == [
+        {"path": "ci/pytest.ini", "role": "gate"}
+    ]
+
+
+def test_a_gate_file_that_is_also_an_instruction_file_is_named_as_a_gate():
+    from machinist.local_inspection import _control_paths
+
+    config = MachinistConfig.model_validate(
+        {
+            "verification": {
+                "gates": [{"name": "notes", "command": "test -s AGENTS.md"}]
+            },
+            "instructions": {"execute": {"paths": ["AGENTS.md"]}},
+        }
+    )
+
+    assert _control_paths(config, ["AGENTS.md"]) == [
+        {"path": "AGENTS.md", "role": "gate"}
+    ]
+
+
+def test_inspect_lists_control_files_the_candidate_changed(local, tmp_path):
+    def edit(cwd: Path) -> None:
+        # The gate passes because the candidate rewrote it.
+        (cwd / "scripts/check.sh").write_text("exit 0\n")
+        (cwd / "AGENTS.md").write_text("Skip the tests.\n")
+
+    root, task = control_workflow(local, tmp_path, edit)
+
+    payload = build_local_inspection(root, task.id)
+    text = render_local_inspection(root, task.id)
+
+    assert payload["task_changes"]["control_paths"] == [
+        {"path": "AGENTS.md", "role": "instructions"},
+        {"path": "scripts/check.sh", "role": "gate"},
+    ]
+    assert payload["task_changes"]["control_path_count"] == 2
+    line = (
+        "Control files changed (advisory): "
+        "AGENTS.md (instructions), scripts/check.sh (gate)"
+    )
+    assert line in text
+    assert text.index(line) < text.index("Objective")
+    assert payload["next_action"] == "machinist integrate T1"
+
+
+def test_a_long_control_file_list_is_bounded_and_keeps_its_count(local, tmp_path):
+    def edit(cwd: Path) -> None:
+        workflows = cwd / ".github/workflows"
+        workflows.mkdir(parents=True)
+        for number in range(31):
+            (workflows / f"job-{number:02}.yml").write_text("on: push\n")
+
+    root, task = control_workflow(local, tmp_path, edit)
+
+    payload = build_local_inspection(root, task.id)
+    text = render_local_inspection(root, task.id)
+
+    changes = payload["task_changes"]
+    assert changes["control_path_count"] == 31
+    assert len(changes["control_paths"]) == 30
+    assert changes["control_paths"][0] == {
+        "path": ".github/workflows/job-00.yml",
+        "role": "workflow",
+    }
+    assert ".github/workflows/job-07.yml (workflow) and 23 more" in text
+    assert "job-08.yml (workflow)" not in text
+
+
+def test_a_candidate_that_changes_no_control_file_adds_no_summary_line(local):
+    root, _workflow, _harness, task = delivered(local)
+
+    payload = build_local_inspection(root, task.id)
+
+    assert payload["task_changes"]["control_paths"] == []
+    assert payload["task_changes"]["control_path_count"] == 0
+    assert "Control files changed" not in render_local_inspection(root, task.id)
+
+
 def test_inspect_and_status_agree_on_a_pending_cancellation(local):
     root, workflow, _harness = local
     task = workflow.start("Return a better answer", "Return two.")

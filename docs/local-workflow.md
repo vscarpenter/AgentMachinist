@@ -181,6 +181,17 @@ bounded, reports omitted paths/Gates/findings, and counts all validated results
 before truncation. Findings remain advisory. Acceptance and amendment commands
 appear only for an exact verified and reviewed candidate with consistent Evidence.
 The detailed file list and diff are labeled as the latest Execute.
+
+The summary also names control files the Task changed, each with its role. A
+`gate` file is one a Verification Gate command names as a path. An
+`instructions` file is listed in `instructions.paths`. `configuration` is
+`machinist.yaml`, and a `workflow` file sits under `.github/workflows/` or is
+`.gitlab-ci.yml`. Gates run in the Workshop, so a candidate that edits its gate
+script was checked by the edited script. The line is advisory. `inspect T1
+--json` carries the list as `task_changes.control_paths`, with the total in
+`task_changes.control_path_count`. A gate that runs through a manifest, such as
+`npm test`, is not traced to `package.json`.
+
 To compare commits directly:
 
 ```sh
