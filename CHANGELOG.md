@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Simplified local CLI onboarding and day-to-day commands: `approve`, `retry`,
+  `amend`, `cancel`, and `clean` now accept positional Task IDs (`T1`) alongside
+  `--task T1`; `machinist retry T1` infers the latest recorded Phase when
+  `--phase` is omitted; `machinist publish T1` infers `--provider github` or
+  `gitlab` from `github.com` / `gitlab.com` origins; omitting `--spec-sha` on
+  `approve` prints the Task's exact Approval command when a Spec exists;
+  interactive terminal `machinist start` prompts for a missing objective or
+  undetected test command; and `doctor --local` includes an inline optional
+  `git config` snippet in its `Git author` warning.
 - Controller commands return as soon as their process exits. Every Git call
   used to wait out a full 50 ms poll first. One test Task (plan, implement,
   Review, integrate) makes 470 such calls, so that was about 23 seconds of idle

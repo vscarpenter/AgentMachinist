@@ -26,7 +26,7 @@ from machinist.forge import (
 from machinist.gitlab import GitLabClient
 from machinist.harness import HarnessError
 from machinist.init_wizard import BUILT_IN_HARNESSES, HarnessChoice
-from machinist.lifecycle import LifecycleError, Phase
+from machinist.lifecycle import LifecycleError, Phase, TaskLifecycle
 from machinist.local_setup import (
     AGENTS_FILE,
     ensure_local_config,
@@ -88,10 +88,53 @@ def local_errors() -> Iterator[None]:
         raise click.ClickException(str(exc)) from exc
 
 
+def is_task_id(value: str) -> bool:
+    """Return whether a CLI target token looks like a local Task ID (T1)."""
+    return _TASK_ID.fullmatch(value) is not None
+
+
 def validate_task_id(value: str) -> str:
-    if _TASK_ID.fullmatch(value) is None:
+    if not is_task_id(value):
         raise click.UsageError("local Task identifier must look like T1")
     return value
+
+
+def resolve_cli_target(
+    target: str | None,
+    task_target: str | None,
+    *,
+    allow_issue_number: bool = True,
+    min_issue_number: int = 1,
+) -> tuple[int | None, str | None]:
+    """Split an optional positional issue-or-Task target from ``--task``."""
+    if target is None:
+        return None, task_target
+    if is_task_id(target):
+        if task_target is not None:
+            raise click.UsageError(
+                "pass the Task ID either positionally or with --task, not both"
+            )
+        return None, target
+    if not allow_issue_number:
+        raise click.UsageError("local Task identifier must look like T1")
+    try:
+        issue_number = int(target)
+    except ValueError as exc:
+        raise click.UsageError(
+            f"'{target}' is not a valid issue number or local Task ID (such as T1)"
+        ) from exc
+    if issue_number < min_issue_number:
+        raise click.UsageError(
+            f"issue number must be >= {min_issue_number} or a local Task ID (such as T1)"
+        )
+    if task_target is not None:
+        raise click.UsageError("--task cannot be combined with an issue number")
+    return issue_number, task_target
+
+
+def stdin_is_interactive() -> bool:
+    """Return True when both stdin and stdout are interactive terminals."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
 
 
 def read_body_file(value: str, *, max_bytes: int = _MAX_BODY_BYTES) -> str:
@@ -298,6 +341,25 @@ def _existing_workflow() -> LocalWorkflow:
     return _workflow(load_local_config(root), root)
 
 
+def approve_local_missing_sha_hint(task_id: str) -> str:
+    """Build an exact-SHA Approval hint for a missing ``--spec-sha`` flag."""
+    try:
+        root = find_repository_root(Path.cwd())
+        task = LocalTaskStore(root).get(task_id)
+    except (ConfigError, LocalTaskError, OSError, ValueError):
+        task = None
+    if task is not None and task.spec_sha and _SHA.fullmatch(task.spec_sha):
+        return (
+            "local Approval requires --spec-sha from the displayed Spec.\n"
+            f"Read the plan with 'machinist status {task_id}', then run:\n"
+            f"  machinist approve {task_id} --spec-sha {task.spec_sha}"
+        )
+    return (
+        "local Approval requires --spec-sha from the displayed Spec "
+        f"(find it with 'machinist status {task_id}')."
+    )
+
+
 def approve_local(task_id: str, spec_sha: str) -> None:
     validate_task_id(task_id)
     if _SHA.fullmatch(spec_sha) is None:
@@ -322,15 +384,34 @@ def retry_local(
     model: str | None = None,
 ) -> None:
     validate_task_id(task_id)
-    if phase is None:
-        raise click.UsageError("local retries require --phase spec, execute, or review")
     with local_errors():
         root = find_repository_root(Path.cwd())
+        if phase is None:
+            lifecycle = TaskLifecycle(root / ".machinist/runs/local", repo_root=root)
+            latest = lifecycle.latest(int(task_id[1:]))
+            if latest is None:
+                raise click.UsageError(
+                    f"{task_id} has no recorded Phase to retry; "
+                    "pass --phase spec, execute, or review"
+                )
+            resolved_phase = latest.phase
+        else:
+            resolved_phase = Phase(phase)
+        # Re-check after phase inference: a resumed Execute must never mix
+        # one Harness's retained edits with another Harness or model.
+        if (
+            (harness_name is not None or model is not None)
+            and resolved_phase is Phase.EXECUTE
+            and resume
+        ):
+            raise click.UsageError(
+                "--harness and --model with --phase execute require --fresh"
+            )
         config = retry_local_config(root, harness_name=harness_name, model=model)
         workflow = _workflow(config, root)
         with _notify_if_stopped(workflow, task_id):
-            task = workflow.retry(task_id, phase=Phase(phase), resume=resume)
-        _finish(workflow, task.id, show_spec=phase == "spec")
+            task = workflow.retry(task_id, phase=resolved_phase, resume=resume)
+        _finish(workflow, task.id, show_spec=resolved_phase is Phase.SPEC)
 
 
 def amend_local(task_id: str, feedback: str) -> None:
@@ -526,7 +607,12 @@ def start_command(
     if not from_issue and (provider or host):
         raise click.UsageError("--provider and --host require --from-issue")
     if not from_issue and (objective is None or not objective.strip()):
-        raise click.UsageError("provide an OBJECTIVE or --from-issue URL")
+        if objective is None and body_file != "-" and stdin_is_interactive():
+            objective = click.prompt(
+                "What should this Task change? (objective)", type=str
+            )
+        if objective is None or not objective.strip():
+            raise click.UsageError("provide an OBJECTIVE or --from-issue URL")
     with local_errors():
         source_target = (
             parse_issue_url(from_issue, provider=provider, host=host)
@@ -537,9 +623,27 @@ def start_command(
         first_setup = not (root / ".machinist/runs/local/config.yaml").is_file()
         # Check the checkout with unsaved settings first, so a refused start
         # leaves no local configuration behind.
-        config = resolve_local_config(
-            root, harness_name=harness_name, test_command=test_cmd
-        )
+        try:
+            config = resolve_local_config(
+                root, harness_name=harness_name, test_command=test_cmd
+            )
+        except ConfigError as exc:
+            if (
+                test_cmd is None
+                and body_file != "-"
+                and "--test-cmd" in str(exc)
+                and stdin_is_interactive()
+            ):
+                click.echo("No test command was auto-detected for this repository.")
+                test_cmd = click.prompt(
+                    "Test command to verify changes (for example: pytest, npm test)",
+                    type=str,
+                ).strip()
+                config = resolve_local_config(
+                    root, harness_name=harness_name, test_command=test_cmd
+                )
+            else:
+                raise
         _workflow(config, root).require_clean_base()
         config = ensure_local_config(
             root, harness_name=harness_name, test_command=test_cmd
@@ -619,19 +723,45 @@ def integrate_command(task_id: str) -> None:
         _render_status(workflow.status(task.id))
 
 
+_KNOWN_FORGE_HOSTS = {
+    "github.com": "github",
+    "gitlab.com": "gitlab",
+}
+
+
+def _resolve_publication_provider(
+    origin_host: str, explicit_provider: str | None
+) -> str:
+    """Resolve explicit provider or infer github.com/gitlab.com from origin."""
+    if explicit_provider is not None:
+        return explicit_provider
+    inferred = _KNOWN_FORGE_HOSTS.get(origin_host)
+    if inferred is None:
+        raise PublicationError(
+            f"cannot infer forge provider for origin host '{origin_host}'; "
+            "pass --provider github or --provider gitlab"
+        )
+    return inferred
+
+
 @click.command("publish")
 @click.argument("task_id")
-@click.option("--provider", required=True, type=click.Choice(["github", "gitlab"]))
+@click.option(
+    "--provider",
+    type=click.Choice(["github", "gitlab"]),
+    help="Forge provider (inferred automatically for github.com and gitlab.com).",
+)
 @click.option("--host", help="Expected publication host; must match Git origin.")
-def publish_command(task_id: str, provider: str, host: str | None) -> None:
-    """Publish a reviewed local Task to the explicitly selected forge."""
+def publish_command(task_id: str, provider: str | None, host: str | None) -> None:
+    """Publish a reviewed local Task to your Git forge."""
     validate_task_id(task_id)
     with local_errors():
         workflow = _existing_workflow()
         origin_host, repository = origin_target(workflow.workspace.origin_url())
         if host is not None and normalize_host(host) != origin_host:
             raise ForgeError("--host does not match the Git origin host")
-        forge = _forge_client(provider, repository, origin_host)
+        resolved_provider = _resolve_publication_provider(origin_host, provider)
+        forge = _forge_client(resolved_provider, repository, origin_host)
         task = publish_task(
             task_id,
             store=workflow.store,

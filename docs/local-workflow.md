@@ -361,15 +361,14 @@ Review; continuing the same successful candidate does not repeat that Review.
 Once local integration has begun, start a new Task from the current base
 instead of amending the integrated Task.
 
-For interrupted or failed work, inspect status and explicitly select the
-failed Phase:
+For interrupted or failed work, inspect status and retry explicitly (`T1` may be passed positionally or with `--task T1`, and `--phase` is inferred from the latest recorded Phase when omitted):
 
 ```sh
-machinist retry --task T1 --phase execute
-# Or start a fresh Workshop rather than reuse retained edits:
-# machinist retry --task T1 --phase execute --fresh
+machinist retry T1
+# Or name the Phase / start a fresh Workshop rather than reuse retained edits:
+# machinist retry T1 --phase execute --fresh
 # For a failed Review instead:
-# machinist retry --task T1 --phase review
+# machinist retry T1 --phase review
 ```
 
 Local retry runs immediately in the foreground and requires the current failed
@@ -437,8 +436,9 @@ through a forge. Configure exactly one origin URL matching the intended
 repository and authenticate `gh` or `glab` for that host:
 
 ```sh
-machinist publish T1 --provider github
-# Or GitLab:
+machinist publish T1
+# Or name the provider explicitly:
+# machinist publish T1 --provider github
 # machinist publish T1 --provider gitlab
 # Or self-managed GitLab:
 # machinist publish T1 --provider gitlab --host gitlab.example.com
@@ -477,14 +477,14 @@ Local Tasks and legacy issue numbers have separate records and recovery paths:
 | Operation | Local Task workflow | Existing GitHub issue workflow |
 | --- | --- | --- |
 | Create | `start` with text or explicit issue import | `task new`; local Spec source: `spec` directly or trigger label plus `watch`; hosted Spec source: trigger label starts GitHub Actions |
-| Approve | `approve --task T1 --spec-sha <sha>` continues in foreground | `approve --issue 42` or `--pr 8` requests trusted workflow Evidence; wait for `explain 42` to report `approved` before the first Execute |
+| Approve | `approve [--task] T1 --spec-sha <sha>` continues in foreground | `approve --issue 42` or `--pr 8` requests trusted workflow Evidence; wait for `explain 42` to report `approved` before the first Execute |
 | Revise initial plan | `revise T1 --feedback "text"` generates a new Spec before a candidate exists | `spec 42 --revise` revises a draft Spec |
-| Resume | `retry --task T1 --phase execute` reuses retained edits; add `--fresh` to start over. `continue T1` only advances work that has not started | `retry 42 --phase execute --run --resume` explicitly reuses edits |
+| Resume | `retry [--task] T1` infers the stopped Phase and reuses retained Execute edits; add `--fresh` to start over. `continue T1` only advances work that has not started | `retry 42 --phase execute --run --resume` explicitly reuses edits |
 | Inspect | `inspect T1`, `inspect T1 --json` for plan/diff/checks/Review; `status T1` for state | `explain 42` for live state/next action; `inspect 42`, `runs --issue 42` for Evidence |
 | Aggregate | `report --source local` | `report --source legacy`; the default `report` combines both namespaces |
 | Configure | `config show --local` and `config set <key> <value> --local`; explicit `--path` remains available | `config show` reads `machinist.yaml` when present |
 | Schedule | Foreground commands | `watch`, `queue`, and macOS `service` |
-| Deliver | Explicit `integrate T1` and/or `publish T1 --provider gitlab` (or `github`) | Ready GitHub PR; human remote merge |
+| Deliver | Explicit `integrate T1` and/or `publish T1` (`--provider` optional for github.com/gitlab.com) | Ready GitHub PR; human remote merge |
 
 Local records, Phase history, configuration, and reports live under
 `.machinist/runs/local/`; Task records and reports are in its `tasks/` directory.

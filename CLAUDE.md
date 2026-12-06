@@ -373,6 +373,15 @@ tag/version equality, reruns the suite, smoke-tests the installed wheel
 
 ## Current checkout (2026-12-06)
 
+- **Unreleased: simpler local CLI ergonomics.** `approve`, `retry`, `amend`,
+  `cancel`, and `clean` accept positional `T1` via `resolve_cli_target` (as
+  well as `--task T1`), `retry T1` infers the latest recorded Phase via
+  `TaskLifecycle.latest` when `--phase` is omitted (while preserving the
+  `--fresh` guard when switching Harness/model on `execute`), `publish T1`
+  infers `--provider` for `github.com`/`gitlab.com` origins, missing
+  `--spec-sha` prints the stored exact SHA hint, interactive TTY `start`
+  prompts for a missing objective or undetected `--test-cmd`, and `doctor --local`
+  prints inline `git config` guidance in the `Git author` WARN check.
 - **Unreleased: hidden text and control files.** Two
   advisory facts from a review of Nova Spivack's EOS article. The plan receipt
   (`start`, `revise`, `amend`, `status`) and `inspect` count characters a

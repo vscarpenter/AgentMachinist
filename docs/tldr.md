@@ -66,7 +66,7 @@ Read the printed Spec. If it needs a correction, keep the same Task:
 machinist revise T1 --feedback "Keep the public API unchanged."
 ```
 
-Read the new Spec, then copy its full Approval command:
+Read the new Spec, then copy its full Approval command (`approve T1 --spec-sha ...` also works):
 
 ```sh
 machinist approve --task T1 --spec-sha <full-spec-commit-sha>
@@ -85,13 +85,13 @@ machinist integrate T1
 Inspect brings the plan, diff, checks, Review, and next action together. Integrate
 only when satisfied; it fast-forwards the clean expected base to that candidate.
 AgentMachinist never merges automatically or remotely; local integration is explicit.
-[Publishing a PR or MR](local-workflow.md#publish-when-useful) is optional.
+[Publishing a PR or MR](local-workflow.md#publish-when-useful) is optional (`machinist publish T1`).
 Harnesses run as your OS user and may use cloud models; see the [trust model](trust-model.md).
 
 ## If something stops
 
 Use `machinist inspect T1` or `machinist status T1` for the error and recovery.
-A failed baseline needs a fixed test command and retry, or a committed baseline
+A failed baseline needs a fixed test command and `machinist retry T1`, or a committed baseline
 fix and a new Task. Use `machinist config show --local` and
 `machinist config set tests.command "uv run pytest" --local` for saved local settings.
 Root settings do not update that copy. [Recovery](local-workflow.md#amend-or-recover)
