@@ -373,7 +373,7 @@ tag/version equality, reruns the suite, smoke-tests the installed wheel
 
 ## Current checkout (2026-12-06)
 
-- **Unreleased on `feat/product-pass`: hidden text and control files.** Two
+- **Unreleased: hidden text and control files.** Two
   advisory facts from a review of Nova Spivack's EOS article. The plan receipt
   (`start`, `revise`, `amend`, `status`) and `inspect` count characters a
   terminal does not show in the exact Spec, as `spec_check.hidden_characters`
@@ -385,7 +385,7 @@ tag/version equality, reruns the suite, smoke-tests the installed wheel
   through a manifest, and a Harness's own project files such as
   `.claude/settings.json`. See `tasks/hidden-text-and-control-files-spec.md`.
 
-- **Unreleased on `feat/product-pass`: client JSON and local dead ends.** The
+- **Unreleased, merged in PR #88: client JSON and local dead ends.** The
   Mac app's upstream proposals U1 to U4 and U6 ship: `status --json` carries
   `progress`, Task branches, `cancellation`, and `spec_check`; an unconfigured
   repository prints `{"configured": false, "tasks": []}`; `inspect` history is
