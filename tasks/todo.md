@@ -1472,3 +1472,23 @@ Assumptions: local foreground notifications follow the configured events, so
 the default (failure only) sends no plan-ready or change-ready notice. The
 signal-cleanup test in `tests/test_process.py` is timing-sensitive under heavy
 load; it passed alone on both the old and new supervisor.
+
+## Hidden text and control files (2026-12-06)
+
+Vinny asked for a review of Nova Spivack's EOS article, picked two of its
+ideas, and approved design and implementation in one pass. Tier: standard. The
+change adds read-model keys and advisory lines, and no command, flag, config
+key, or gate. Design: `tasks/hidden-text-and-control-files-spec.md`.
+
+- [ ] `hidden_characters` in `diagnostics.py`: four kinds, a count and a first
+  line for each.
+- [ ] `check_spec` carries `hidden_characters`, and the plan receipt prints one
+  advisory line.
+- [ ] `inspect T1` counts hidden characters from the exact Spec commit and
+  prints one summary line.
+- [ ] `start`, `revise`, and `amend` name hidden characters in the text they
+  hand to the Harness.
+- [ ] `inspect T1` lists control files under `task_changes` and prints one
+  summary line.
+- [ ] Docs: local workflow, trust model, changelog, and `CLAUDE.md`.
+- [ ] Full `scripts/verify.sh` green on the final tree.
