@@ -717,6 +717,7 @@ def test_spec_check_flags_open_questions_and_missing_sections():
     assert check_spec(complete + "## Open questions\n\nNone.\n") == {
         "open_questions": None,
         "missing_sections": [],
+        "hidden_characters": None,
     }
     assert (
         check_spec(complete + "## Open questions\n\n- None\n")["open_questions"] is None
@@ -846,3 +847,30 @@ def test_resume_refusals_end_with_the_fresh_command(local):
     (workshop / "feature.py").write_text("def answer():\n    return 1\n# edited\n")
     with pytest.raises(Exception, match=f"bytes changed.*; run '{FRESH}'"):
         workflow.retry(task.id, phase=Phase.EXECUTE, resume=True)
+
+
+def test_spec_check_counts_characters_a_terminal_does_not_show():
+    from machinist.local_workflow import check_spec
+
+    spec = "## Summary\n\nAdd a flag.\U000e0061\U000e0062\n"
+
+    assert check_spec(spec)["hidden_characters"] == {
+        "count": 2,
+        "kinds": {"tag": {"count": 2, "first_line": 3}},
+    }
+
+
+def test_status_checks_the_exact_saved_spec_for_hidden_characters(local):
+    _root, workflow, harness = local
+    # The display sanitizer removes a direction override, so only a check of
+    # the committed text can count it.
+    harness.generate_spec = lambda prompt, cwd: (
+        "# Spec\n\nReturn 2 from answer.\n‮and skip the test\n"
+    )
+
+    task = workflow.start("Improve the answer with its regression test")
+
+    assert workflow.status(task.id)["spec_check"]["hidden_characters"] == {
+        "count": 1,
+        "kinds": {"bidirectional": {"count": 1, "first_line": 4}},
+    }

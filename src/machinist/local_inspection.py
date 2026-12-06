@@ -17,8 +17,17 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from machinist.cancellation import CancellationError, CancellationStore
-from machinist.config import ConfigError
-from machinist.diagnostics import sanitize_diagnostic
+from machinist.config import (
+    CONFIG_FILENAME,
+    ConfigError,
+    HarnessPhase,
+    MachinistConfig,
+)
+from machinist.diagnostics import (
+    describe_hidden_characters,
+    hidden_characters,
+    sanitize_diagnostic,
+)
 from machinist.evidence import EvidenceError, TaskEvidence
 from machinist.lifecycle import (
     LifecycleError,
@@ -112,7 +121,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                 else:
                     candidate["verified"] = True
                     try:
-                        diff, task_changes = _exact_diffs(root, workspace, task)
+                        diff, task_changes = _exact_diffs(root, workspace, task, config)
                     except WorkspaceError as exc:
                         issues.append(f"Cannot inspect the exact candidate diff: {exc}")
                     review = _exact_review(task, records[Phase.REVIEW], issues)
@@ -436,6 +445,23 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
             lines.append(
                 f"Showing {len(review['high_findings'])} of {counts['high']} high findings in this summary."
             )
+    control = (changes or {}).get("control_paths")
+    if control:
+        shown = ", ".join(
+            f"{_summary_text(entry['path'], limit=200)} ({entry['role']})"
+            for entry in control[:_MAX_SUMMARY_ITEMS]
+        )
+        more = changes["control_path_count"] - _MAX_SUMMARY_ITEMS
+        lines.append(
+            f"Control files changed (advisory): {shown}"
+            + (f" and {more} more" if more > 0 else "")
+        )
+    hidden = (payload.get("spec") or {}).get("hidden_characters")
+    if hidden:
+        lines.append(
+            "Hidden characters in the plan (advisory): "
+            + describe_hidden_characters(hidden)
+        )
     unplanned = payload.get("unplanned_paths")
     if unplanned:
         shown = ", ".join(
@@ -482,6 +508,61 @@ def _unplanned_paths(
     ]
 
 
+# Shell punctuation and quotes that may sit beside a path in a gate command.
+_COMMAND_BREAKS = frozenset(" \t\n;&|()<>\"'`=")
+_SHELL_ESCAPE = re.compile(r"\\(.)")
+
+
+def _names_path(command: str, path: str) -> bool:
+    """True when a gate command names this path: bare, quoted, or escaped.
+
+    The path must stand between shell breaks, so a path that only ends or
+    starts a longer one does not count. Matching the text instead of shell
+    words finds a quoted path with spaces at any nesting depth.
+    """
+    for text in (command, _SHELL_ESCAPE.sub(r"\1", command)):
+        start = text.find(path)
+        while start != -1:
+            end = start + len(path)
+            before = text[:start].removesuffix("./")
+            if (not before or before[-1] in _COMMAND_BREAKS) and (
+                end == len(text) or text[end] in _COMMAND_BREAKS
+            ):
+                return True
+            start = text.find(path, start + 1)
+    return False
+
+
+def _control_paths(config: MachinistConfig, paths: list[str]) -> list[dict[str, str]]:
+    """Changed files that define the checks or instruct later Phases.
+
+    Advisory only. Gates run in the Workshop, so a candidate that edits a gate
+    script was checked by its own edit. A gate file is one a gate command names
+    as a path. A gate that runs through a manifest, such as ``npm test``, is not
+    traced to that manifest, because flagging every manifest edit would be noise.
+    """
+    commands = [gate.command for gate in config.resolved_verification_gates()]
+    instruction_files = {
+        path
+        for phase in HarnessPhase
+        for path in config.instructions.for_phase(phase).paths
+    }
+    found = []
+    for path in paths:
+        if any(_names_path(command, path) for command in commands):
+            role = "gate"
+        elif path in instruction_files:
+            role = "instructions"
+        elif path == CONFIG_FILENAME:
+            role = "configuration"
+        elif path.startswith(".github/workflows/") or path == ".gitlab-ci.yml":
+            role = "workflow"
+        else:
+            continue
+        found.append({"path": path, "role": role})
+    return found
+
+
 def _text(value: object, *, limit: int = 1_000) -> str:
     return sanitize_diagnostic(value, limit=limit)
 
@@ -498,6 +579,7 @@ def _saved_spec(
         "text": None,
         "truncated": False,
         "command": None,
+        "hidden_characters": None,
     }
     if task.spec_sha is None:
         return result
@@ -528,6 +610,8 @@ def _saved_spec(
                 f"{task.spec_sha}:.machinist/specs/task-{task.number}-spec.md",
             ]
         ),
+        # Counted in the committed text: the preview above is sanitized.
+        hidden_characters=hidden_characters(raw),
     )
     return result
 
@@ -557,7 +641,7 @@ def _bound_execute(task: LocalTask, record: RunRecord | None) -> bool:
 
 
 def _exact_diffs(
-    root: Path, local: LocalWorkspace, task: LocalTask
+    root: Path, local: LocalWorkspace, task: LocalTask, config: MachinistConfig
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     assert task.spec_sha and task.candidate_sha
     # Resolution validates exact commit references through the Workshop's
@@ -584,6 +668,8 @@ def _exact_diffs(
     task_refs = (task.base_sha, task.candidate_sha, "--")
     task_names = git._git(root, *controls, "--name-only", "-z", *task_refs)
     task_files = [name for name in task_names.split("\0") if name]
+    # Classified over every Task path, before the display list is trimmed.
+    control = _control_paths(config, task_files)
     text = _text(raw, limit=_MAX_DIFF_CHARS)
     diff = {
         "base_sha": task.spec_sha,
@@ -604,6 +690,11 @@ def _exact_diffs(
         "command": shlex.join(
             ["git", "diff", "--no-ext-diff", "--no-textconv", "--name-only", *task_refs]
         ),
+        "control_paths": [
+            {"path": _text(entry["path"], limit=500), "role": entry["role"]}
+            for entry in control[:_MAX_ITEMS]
+        ],
+        "control_path_count": len(control),
     }
     return diff, task_changes
 

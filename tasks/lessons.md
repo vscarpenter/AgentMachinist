@@ -89,3 +89,15 @@
   user sees. The wheel smoke test pinned the rehearsal plan word for word, and
   a search limited to `src`, `tests`, and `docs` missed it until the final
   gate's package stage failed.
+
+## Hidden text and control files (2026-12-06)
+
+- A sanitized preview and the approved commit are two different texts. Count on
+  the committed text, before any display cleanup. The preview removed a
+  direction override, so a count taken from the preview would have reported a
+  clean plan.
+- Check a feature branch's PR state before adding commits to it:
+  `gh pr list --head <branch> --state all`. PR #88 had merged hours earlier
+  while `CLAUDE.md` and the ledger still said the branch was waiting for a push.
+  The new commits needed their own branch and PR.
+

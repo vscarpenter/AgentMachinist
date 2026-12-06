@@ -1472,3 +1472,54 @@ Assumptions: local foreground notifications follow the configured events, so
 the default (failure only) sends no plan-ready or change-ready notice. The
 signal-cleanup test in `tests/test_process.py` is timing-sensitive under heavy
 load; it passed alone on both the old and new supervisor.
+
+## Hidden text and control files (2026-12-06)
+
+Vinny asked for a review of Nova Spivack's EOS article, picked two of its
+ideas, and approved design and implementation in one pass. Tier: standard. The
+change adds read-model keys and advisory lines, and no command, flag, config
+key, or gate. Design: `tasks/hidden-text-and-control-files-spec.md`.
+
+- [x] `hidden_characters` in `diagnostics.py`: four kinds, a count and a first
+  line for each.
+- [x] `check_spec` carries `hidden_characters`, and the plan receipt prints one
+  advisory line.
+- [x] `inspect T1` counts hidden characters from the exact Spec commit and
+  prints one summary line.
+- [x] `start`, `revise`, and `amend` name hidden characters in the text they
+  hand to the Harness.
+- [x] `inspect T1` lists control files under `task_changes` and prints one
+  summary line.
+- [x] Docs: local workflow, trust model, changelog, and `CLAUDE.md`.
+- [x] Full `scripts/verify.sh` green on the final tree: 2,007 tests passed in
+  14 minutes 8 seconds with 89% coverage, plus workflow drift, format, lint,
+  types, both package builds, and both installed-package smoke checks.
+- [x] Review fix on PR #89: a gate file whose path is quoted or holds a space
+  is now found. The gate command is matched as text between shell breaks,
+  because shell words would lose a path inside `sh -c '...'`.
+
+Not built: Harness project files such as `.claude/settings.json` as control
+files, hidden characters in the candidate diff, a trace from a manifest gate
+such as `npm test` to `package.json`, and a JSON field for hidden characters in
+Task text. Two things seen and left alone: `start` prints the saved Spec to the
+terminal as written, and `unplanned_paths` reads the 30-path display list, so it
+can miss a path past the 30th.
+
+### Resuming From Here (2026-12-06)
+
+Done: the design, both advisory lines, their tests, and the docs are committed
+on `feat/hidden-text-control-files`. That branch starts at `10c113e`, the head
+that PR #88 merged, and `main` has the same tree as that commit. The gate above
+ran on the commit before this ledger entry; the entry and a wording fix in
+`CLAUDE.md` are docs only, and the docs tests passed again after them.
+
+Next: review and merge the PR opened from this branch. AgentMachinist for Mac
+can then read `spec_check.hidden_characters`, `spec.hidden_characters`, and
+`task_changes.control_paths`; all three are new keys.
+
+Blockers: none.
+
+Assumptions: both lines are advisory, so nothing refuses Approval or
+integration. `inspect` classifies control files with the saved local
+configuration at the time it runs. One role per path, in the order gate,
+instructions, configuration, workflow.

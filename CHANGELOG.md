@@ -60,6 +60,15 @@
   section says anything other than "None.", or an expected section is missing,
   the receipt says so in one advisory line each, and `status --json` carries
   `spec_check`. Approval stays available.
+- The plan receipt counts characters a terminal does not show. A Spec can
+  carry Unicode tag characters, bidirectional controls, zero-width characters,
+  or control characters that a Harness reads and a terminal hides. `start`,
+  `revise`, `amend`, and `status` print one advisory line that names each kind
+  and the first line it appears on. `status --json` carries the count as
+  `spec_check.hidden_characters`, and `inspect T1` shows it in the decision
+  summary and as `spec.hidden_characters`. `start`, `revise`, and `amend` print
+  a similar line for an objective, Task body, imported issue, or feedback
+  before the Phase starts. Approval stays available.
 - `start` names any other Task whose candidate waits for integration, because
   the new plan starts from the current base and will not include that change.
 - When `start`, `revise`, `approve`, `continue`, `retry`, or `amend` ends, it
@@ -70,6 +79,14 @@
   file name, as one advisory line in the decision summary and as
   `unplanned_paths` in JSON. A plan that names no files gets no list, and the
   check never blocks integration.
+- `inspect T1` names control files the Task changed. A candidate can edit the
+  script a Verification Gate runs, an attached instruction file,
+  `machinist.yaml`, or a CI workflow, and Gates run in the Workshop against
+  that edit. The decision summary lists each such path with its role (`gate`,
+  `instructions`, `configuration`, or `workflow`) in one advisory line. JSON
+  carries `task_changes.control_paths` and `task_changes.control_path_count`.
+  A gate that runs through a manifest, such as `npm test`, is not traced to
+  the manifest. The line never blocks integration.
 - The first local `start` attaches a committed `AGENTS.md` (up to 100,000
   bytes) as instructions for every Phase, when no instructions were
   configured. The saved settings show it, `config set --local` removes it, and

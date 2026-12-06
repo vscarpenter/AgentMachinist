@@ -13,7 +13,7 @@ from typing import Any
 
 from machinist.cancellation import CancellationStore
 from machinist.config import MachinistConfig
-from machinist.diagnostics import sanitize_diagnostic
+from machinist.diagnostics import hidden_characters, sanitize_diagnostic
 from machinist.dispatch import TaskDispatcher
 from machinist.evidence import TaskEvidence
 from machinist.lifecycle import (
@@ -53,8 +53,9 @@ def check_spec(text: str) -> dict[str, Any]:
     """Report an unfinished plan: unsettled open questions and missing sections.
 
     The implement prompt tells the Harness to stop where the Spec is silent, so
-    approving a plan with open questions pays for work that will stall. This is
-    advisory: Approval stays available.
+    approving a plan with open questions pays for work that will stall. The
+    Harness also reads characters a terminal does not show, so the check counts
+    them in the exact text. This is advisory: Approval stays available.
     """
     sections: dict[str, list[str]] = {}
     current: list[str] | None = None
@@ -71,6 +72,7 @@ def check_spec(text: str) -> dict[str, Any]:
         "missing_sections": [
             name for name in _SPEC_SECTIONS if name.lower() not in sections
         ],
+        "hidden_characters": hidden_characters(text),
     }
 
 

@@ -109,8 +109,20 @@ in the isolated Workshop, retains the exact Spec commit, and stops. Read the
 Spec. The receipt adds one advisory line when the plan's Open questions section
 says anything other than "None.", and one when an expected section is missing;
 `status T1 --json` carries the same facts as `spec_check`. Approval stays
-available, but an implementation tends to stop where its plan is silent. If
-the initial plan needs correction, use `machinist revise T1 --feedback
+available, but an implementation tends to stop where its plan is silent.
+
+The receipt also counts characters a terminal does not show. The Harness reads
+every character of the Spec, and you approve what you can read. Four kinds
+count: Unicode tag characters, bidirectional controls, zero-width characters,
+and control characters such as an escape sequence. The line names each kind
+with the first line it appears on, and `spec_check.hidden_characters` carries
+the same count. Tag characters have no ordinary use in a plan. A zero-width
+joiner inside an emoji is harmless, so the line is advisory and Approval stays
+available. `start`, `revise`, and `amend` print a similar line when an
+objective, Task body, imported issue, or feedback carries hidden characters,
+before the Phase starts.
+
+If the initial plan needs correction, use `machinist revise T1 --feedback
 "Keep the public API unchanged."` before implementation. Read its new Spec;
 earlier Approval cannot authorize it. When satisfied, copy the full command
 printed by the CLI:
@@ -161,12 +173,25 @@ Its decision summary comes first: accumulated changed files from the original
 Task base to the candidate, Gate outcomes, high-severity Review findings, and
 the valid next actions. When the plan names files, the summary also lists
 changed paths it never mentioned, as an advisory line; an extra test file is
-often fine, but an unexpected path deserves a look. The actions repeat after
-the details. The summary stays
+often fine, but an unexpected path deserves a look. The summary repeats the
+hidden-character count for the saved plan, taken from the exact Spec commit,
+and `inspect T1 --json` carries it as `spec.hidden_characters`. The actions
+repeat after the details. The summary stays
 bounded, reports omitted paths/Gates/findings, and counts all validated results
 before truncation. Findings remain advisory. Acceptance and amendment commands
 appear only for an exact verified and reviewed candidate with consistent Evidence.
 The detailed file list and diff are labeled as the latest Execute.
+
+The summary also names control files the Task changed, each with its role. A
+`gate` file is one a Verification Gate command names as a path. An
+`instructions` file is listed in `instructions.paths`. `configuration` is
+`machinist.yaml`, and a `workflow` file sits under `.github/workflows/` or is
+`.gitlab-ci.yml`. Gates run in the Workshop, so a candidate that edits its gate
+script was checked by the edited script. The line is advisory. `inspect T1
+--json` carries the list as `task_changes.control_paths`, with the total in
+`task_changes.control_path_count`. A gate that runs through a manifest, such as
+`npm test`, is not traced to `package.json`.
+
 To compare commits directly:
 
 ```sh

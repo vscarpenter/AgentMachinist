@@ -7,6 +7,7 @@ can still contain secrets in unrecognized forms; this is not a secret detector.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 _REDACTED = "[REDACTED]"
 _TRUNCATED = "\n… [truncated]"
@@ -20,9 +21,18 @@ _TERMINAL_STRINGS = re.compile(
 _TERMINAL_SEQUENCES = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -/]*(?:[@-~]|$)|\x1b[ -/]*[@-Z\\-_]"
 )
-_CONTROLS = re.compile(
-    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+_BIDIRECTIONAL = r"\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
+_CONTROLS = re.compile(rf"[\x00-\x08\x0b-\x1f\x7f-\x9f{_BIDIRECTIONAL}]")
+# Characters a terminal draws nothing for, most suspicious kind first. Tag
+# characters spell ASCII that a model reads as text. A carriage return hides
+# text only when no line feed follows it.
+_HIDDEN = re.compile(
+    r"(?P<tag>[\U000e0000-\U000e007f])"
+    rf"|(?P<bidirectional>[{_BIDIRECTIONAL}])"
+    r"|(?P<control>[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n))"
+    r"|(?P<zero_width>[\u200b-\u200d\u2060\ufeff])"
 )
+_HIDDEN_KINDS = tuple(_HIDDEN.groupindex)
 _URL_USERINFO = re.compile(
     r"(?<![a-z0-9+.-])(?P<scheme>[a-z][a-z0-9+.-]*://)[^\s/?#<>\"']+@",
     re.IGNORECASE,
@@ -82,3 +92,39 @@ def sanitize_diagnostic(value: object, *, limit: int = 2000) -> str:
     if limit <= len(_TRUNCATED):
         return _TRUNCATED[:limit]
     return text[: limit - len(_TRUNCATED)] + _TRUNCATED
+
+
+def hidden_characters(text: str) -> dict[str, Any] | None:
+    """Count characters a terminal does not show, by kind.
+
+    A human approves the text they can read, and a Harness reads every
+    character. Each kind reports the line it first appears on, so a joiner
+    inside an emoji cannot stand in for tag characters further down. Lines
+    count line feeds only. Text with nothing hidden returns None.
+    """
+    kinds: dict[str, dict[str, int]] = {}
+    for match in _HIDDEN.finditer(text):
+        kind = str(match.lastgroup)
+        if kind in kinds:
+            kinds[kind]["count"] += 1
+        else:
+            kinds[kind] = {
+                "count": 1,
+                "first_line": text.count("\n", 0, match.start()) + 1,
+            }
+    if not kinds:
+        return None
+    return {
+        "count": sum(entry["count"] for entry in kinds.values()),
+        "kinds": kinds,
+    }
+
+
+def describe_hidden_characters(found: dict[str, Any]) -> str:
+    """List each kind with its count and first line, most suspicious first."""
+    return ", ".join(
+        f"{found['kinds'][kind]['count']} {kind.replace('_', '-')} "
+        f"(from line {found['kinds'][kind]['first_line']})"
+        for kind in _HIDDEN_KINDS
+        if kind in found["kinds"]
+    )

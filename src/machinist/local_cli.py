@@ -16,6 +16,7 @@ import click
 
 from machinist.cancellation import CancellationError
 from machinist.config import ConfigError, MachinistConfig, NotificationEvent
+from machinist.diagnostics import describe_hidden_characters, hidden_characters
 from machinist.forge import (
     ForgeError,
     GitHubForgeClient,
@@ -266,6 +267,30 @@ def _render_spec_check(payload: dict[str, Any]) -> None:
         )
     if check.get("missing_sections"):
         click.echo(f"The plan is missing: {', '.join(check['missing_sections'])}.")
+    if check.get("hidden_characters"):
+        click.echo(
+            _hidden_text_line("The plan", check["hidden_characters"])
+            + " The Harness reads hidden text, so check where it starts before approving."
+        )
+
+
+def _hidden_text_line(subject: str, found: dict[str, Any]) -> str:
+    """Say how many characters of one text a terminal does not show."""
+    count = found["count"]
+    return (
+        f"{subject} carries {count} character{'' if count == 1 else 's'} "
+        f"a terminal does not show: {describe_hidden_characters(found)}."
+    )
+
+
+def _warn_hidden_text(label: str, text: str) -> None:
+    """Name hidden characters in text bound for the Harness; never alter it."""
+    found = hidden_characters(text)
+    if found:
+        click.echo(
+            _hidden_text_line(f"The {label}", found)
+            + " The Harness reads hidden text as written."
+        )
 
 
 def _existing_workflow() -> LocalWorkflow:
@@ -310,6 +335,7 @@ def retry_local(
 
 def amend_local(task_id: str, feedback: str) -> None:
     validate_task_id(task_id)
+    _warn_hidden_text("feedback", feedback)
     with local_errors():
         workflow = _existing_workflow()
         with _notify_if_stopped(workflow, task_id):
@@ -337,6 +363,7 @@ def revise_command(
         raise click.UsageError(
             f"feedback must be nonempty text without NUL bytes and at most {_MAX_BODY_BYTES} characters"
         )
+    _warn_hidden_text("feedback", feedback)
     with local_errors():
         workflow = _existing_workflow()
         with _notify_if_stopped(workflow, task_id):
@@ -532,6 +559,8 @@ def start_command(
             if body_file
             else ""
         )
+        _warn_hidden_text("objective", objective or "")
+        _warn_hidden_text("Task body", body)
         workflow = _workflow(config, root)
         for waiting in workflow.open_candidates():
             click.echo(
@@ -546,6 +575,8 @@ def start_command(
             issue = _forge_client(source_provider, repository, source_host).get_issue(
                 number
             )
+            _warn_hidden_text("imported issue title", issue.title)
+            _warn_hidden_text("imported issue body", issue.body)
             with _notify_if_stopped(workflow, None):
                 task = workflow.start(
                     issue.title,
