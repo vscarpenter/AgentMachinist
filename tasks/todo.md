@@ -1494,6 +1494,9 @@ key, or gate. Design: `tasks/hidden-text-and-control-files-spec.md`.
 - [x] Full `scripts/verify.sh` green on the final tree: 2,007 tests passed in
   14 minutes 8 seconds with 89% coverage, plus workflow drift, format, lint,
   types, both package builds, and both installed-package smoke checks.
+- [x] Review fix on PR #89: a gate file whose path is quoted or holds a space
+  is now found. The gate command is matched as text between shell breaks,
+  because shell words would lose a path inside `sh -c '...'`.
 
 Not built: Harness project files such as `.claude/settings.json` as control
 files, hidden characters in the candidate diff, a trace from a manifest gate

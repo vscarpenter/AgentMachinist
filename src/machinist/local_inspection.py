@@ -9,7 +9,6 @@ committed source or raw logs.
 from __future__ import annotations
 
 import json
-import posixpath
 import re
 import shlex
 from dataclasses import asdict
@@ -509,8 +508,29 @@ def _unplanned_paths(
     ]
 
 
-# Shell punctuation that separates the words of a gate command.
-_COMMAND_WORDS = re.compile(r"[\s;&|()<>\"'`=]+")
+# Shell punctuation and quotes that may sit beside a path in a gate command.
+_COMMAND_BREAKS = frozenset(" \t\n;&|()<>\"'`=")
+_SHELL_ESCAPE = re.compile(r"\\(.)")
+
+
+def _names_path(command: str, path: str) -> bool:
+    """True when a gate command names this path: bare, quoted, or escaped.
+
+    The path must stand between shell breaks, so a path that only ends or
+    starts a longer one does not count. Matching the text instead of shell
+    words finds a quoted path with spaces at any nesting depth.
+    """
+    for text in (command, _SHELL_ESCAPE.sub(r"\1", command)):
+        start = text.find(path)
+        while start != -1:
+            end = start + len(path)
+            before = text[:start].removesuffix("./")
+            if (not before or before[-1] in _COMMAND_BREAKS) and (
+                end == len(text) or text[end] in _COMMAND_BREAKS
+            ):
+                return True
+            start = text.find(path, start + 1)
+    return False
 
 
 def _control_paths(config: MachinistConfig, paths: list[str]) -> list[dict[str, str]]:
@@ -521,12 +541,7 @@ def _control_paths(config: MachinistConfig, paths: list[str]) -> list[dict[str, 
     as a path. A gate that runs through a manifest, such as ``npm test``, is not
     traced to that manifest, because flagging every manifest edit would be noise.
     """
-    gate_files = {
-        posixpath.normpath(word)
-        for gate in config.resolved_verification_gates()
-        for word in _COMMAND_WORDS.split(gate.command)
-        if word
-    }
+    commands = [gate.command for gate in config.resolved_verification_gates()]
     instruction_files = {
         path
         for phase in HarnessPhase
@@ -534,7 +549,7 @@ def _control_paths(config: MachinistConfig, paths: list[str]) -> list[dict[str, 
     }
     found = []
     for path in paths:
-        if path in gate_files:
+        if any(_names_path(command, path) for command in commands):
             role = "gate"
         elif path in instruction_files:
             role = "instructions"

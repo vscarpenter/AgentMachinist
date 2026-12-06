@@ -888,6 +888,48 @@ def test_a_gate_file_that_is_also_an_instruction_file_is_named_as_a_gate():
     ]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        'bash "scripts/check suite.sh"',
+        "bash 'scripts/check suite.sh' --strict",
+        "bash scripts/check\\ suite.sh",
+        "sh -c 'bash \"./scripts/check suite.sh\"'",
+    ],
+)
+def test_a_gate_names_a_path_with_spaces_whether_quoted_or_escaped(command):
+    from machinist.local_inspection import _control_paths
+
+    config = MachinistConfig.model_validate(
+        {"verification": {"gates": [{"name": "checks", "command": command}]}}
+    )
+
+    assert _control_paths(config, ["scripts/check suite.sh"]) == [
+        {"path": "scripts/check suite.sh", "role": "gate"}
+    ]
+
+
+def test_a_gate_does_not_name_a_path_that_is_only_part_of_another():
+    from machinist.local_inspection import _control_paths
+
+    config = MachinistConfig.model_validate(
+        {
+            "verification": {
+                "gates": [
+                    {
+                        "name": "checks",
+                        "command": "bash tools/scripts/check.sh && sh ../verify.sh "
+                        "&& cat check.sh.bak",
+                    }
+                ]
+            }
+        }
+    )
+    changed = ["check.sh", "scripts/check.sh", "verify.sh"]
+
+    assert _control_paths(config, changed) == []
+
+
 def test_inspect_lists_control_files_the_candidate_changed(local, tmp_path):
     def edit(cwd: Path) -> None:
         # The gate passes because the candidate rewrote it.
