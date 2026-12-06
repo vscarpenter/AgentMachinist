@@ -113,7 +113,8 @@ def _author_check(workspace: Workspace, root: Path) -> DoctorCheck:
             CheckLevel.WARN,
             "Git author",
             "no repository user.email; commits use the existing AgentMachinist "
-            "identity fallback (global Git identity is not used by the controller)",
+            "identity fallback (global Git identity is not used by the controller). "
+            'Optional: git config user.name "Your Name" && git config user.email "you@example.com"',
         )
     errors = []
     for identity in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
@@ -411,7 +412,8 @@ def run_local_doctor(
             DoctorCheck(
                 CheckLevel.WARN,
                 "verification execution",
-                "not run; use machinist doctor --local --run-gates to execute configured gates",
+                "not run; use machinist doctor --local --fresh-workshop to run them "
+                "in a fresh checkout as start will, or --run-gates for this checkout",
             )
         )
     elif any(check.level is CheckLevel.FAIL for check in checks):

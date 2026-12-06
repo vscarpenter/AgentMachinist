@@ -73,3 +73,31 @@
   drift tests, so they drifted from the guides unnoticed. A literal newcomer
   walkthrough with only free commands (`doctor --local`, `rehearse`, and
   `--help`) found four such mismatches that reading the docs had not.
+- A fixed poll after every subprocess is a per-call tax, and a Task makes
+  hundreds of calls. The supervisor slept a full 50 ms after each Git command,
+  and on a machine where that sleep stretched to 150 ms, one workflow test took
+  75.7 seconds. `process.wait(timeout=poll_interval)` returns at exit and cut it
+  to 6.5. Profile a slow test before blaming load: 9% CPU meant waiting.
+- Persisting an intent before the precondition check turns a refusal into a
+  trap. `integrate` saved its intent and then refused a moved base, and the
+  saved intent blocked `amend` forever. Check what can be checked first, and
+  clear the intent when the refusal left the base untouched.
+- A new private method can shadow a constructor-injected attribute of the same
+  name. `_progress` collided with the `self._progress` callback and failed only
+  at runtime, with `'NoneType' object is not callable`.
+- Search the whole repository, `scripts/` included, before changing text a
+  user sees. The wheel smoke test pinned the rehearsal plan word for word, and
+  a search limited to `src`, `tests`, and `docs` missed it until the final
+  gate's package stage failed.
+
+## Hidden text and control files (2026-12-06)
+
+- A sanitized preview and the approved commit are two different texts. Count on
+  the committed text, before any display cleanup. The preview removed a
+  direction override, so a count taken from the preview would have reported a
+  clean plan.
+- Check a feature branch's PR state before adding commits to it:
+  `gh pr list --head <branch> --state all`. PR #88 had merged hours earlier
+  while `CLAUDE.md` and the ledger still said the branch was waiting for a push.
+  The new commits needed their own branch and PR.
+

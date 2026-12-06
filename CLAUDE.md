@@ -64,11 +64,20 @@ never-merges rule only for that human-directed local operation.
 - `local_workflow.py` — guided local Spec, exact-SHA Approval, Execute, Review,
   initial plan revision, amendment/recovery, and explicit integration. Revision
   retains prior plans and requires a new Approval SHA even for unchanged text.
+  `status()` is the JSON read model clients such as AgentMachinist for Mac
+  consume: it adds live `progress`, the Task's `base_branch`/`base_sha`/
+  `branch`, a pending `cancellation`, and the advisory `spec_check`
+  (`check_spec` reads the Open questions section and expected headings, and
+  counts hidden characters in the exact Spec).
+  A refused integration that left the base untouched clears its intent.
   Task Run construction still
   belongs to `dispatch.py`; verification belongs to `verification.py`.
 - `local_inspection.py` — bounded read-only `inspect T1 [--json]` decision view:
   saved plan, exact diff, checks, advisory findings and history. Mismatched
-  Evidence prevents delivery guidance.
+  Evidence prevents delivery guidance. Two advisory summary lines: hidden
+  characters counted in the committed Spec, and changed control files (a
+  script a Gate command names, `instructions.paths`, `machinist.yaml`, CI
+  workflows) under `task_changes.control_paths`.
 - `local_config_cli.py` — explicit `config show/set --local`, active-source
   metadata, and safe edits validated against foreground local requirements.
   A running command retains its already-loaded configuration.
@@ -209,6 +218,9 @@ never-merges rule only for that human-directed local operation.
   redaction and terminal-control removal before truncation. Workspace errors,
   forge invocation failures, and doctor details use this boundary; successful
   Git/forge payloads remain exact. This does not sanitize arbitrary raw logs.
+  `hidden_characters` counts tag, bidirectional, control, and zero-width
+  characters for the plan receipt and the intake lines. It reports and never
+  strips, so the Harness still receives the text as written.
 - `updates.py` — advisory release-update checks: reads the latest published
   version from PyPI's JSON API (bounded read, https-only, injectable opener),
   compares it with a PEP 440 subset parser (`parse_version`/`is_newer`; never
@@ -359,7 +371,44 @@ a GitHub Release tagged `v<version>`. The release workflow enforces
 tag/version equality, reruns the suite, smoke-tests the installed wheel
 (including packaged templates), and publishes last.
 
-## Current checkout (2026-11-15)
+## Current checkout (2026-12-06)
+
+- **Unreleased: simpler local CLI ergonomics.** `approve`, `retry`, `amend`,
+  `cancel`, and `clean` accept positional `T1` via `resolve_cli_target` (as
+  well as `--task T1`), `retry T1` infers the latest recorded Phase via
+  `TaskLifecycle.latest` when `--phase` is omitted (while preserving the
+  `--fresh` guard when switching Harness/model on `execute`), `publish T1`
+  infers `--provider` for `github.com`/`gitlab.com` origins, missing
+  `--spec-sha` prints the stored exact SHA hint, interactive TTY `start`
+  prompts for a missing objective or undetected `--test-cmd`, and `doctor --local`
+  prints inline `git config` guidance in the `Git author` WARN check.
+- **Unreleased: hidden text and control files.** Two
+  advisory facts from a review of Nova Spivack's EOS article. The plan receipt
+  (`start`, `revise`, `amend`, `status`) and `inspect` count characters a
+  terminal does not show in the exact Spec, as `spec_check.hidden_characters`
+  and `spec.hidden_characters`; `start`, `revise`, and `amend` print a similar
+  line for Task text before the Phase starts. `inspect` also names changed
+  control files with a role (`gate`, `instructions`, `configuration`,
+  `workflow`). Neither blocks Approval or integration. Not covered: the legacy
+  GitHub Spec Phase, hidden characters in the candidate diff, a gate that runs
+  through a manifest, and a Harness's own project files such as
+  `.claude/settings.json`. See `tasks/hidden-text-and-control-files-spec.md`.
+
+- **Unreleased, merged in PR #88: client JSON and local dead ends.** The
+  Mac app's upstream proposals U1 to U4 and U6 ship: `status --json` carries
+  `progress`, Task branches, `cancellation`, and `spec_check`; an unconfigured
+  repository prints `{"configured": false, "tasks": []}`; `inspect` history is
+  trimmed by time and lists `unplanned_paths`; a declined guided rehearsal saves
+  readable settings. Fixes from the 2026-12-05 review: a refused `integrate` no
+  longer blocks `amend`, a moved base names its exits, idle cancellation is
+  visible, retry refusals name the Task, and `revise` is offered only where it
+  works. From `tasks/next.md`: Phase-end notifications through the configured
+  events, the open-questions receipt, the waiting-candidate warning, and a
+  committed `AGENTS.md` attached on first local setup. `run_supervised` now
+  waits on the child with the poll interval as a timeout instead of sleeping a
+  full poll after every command, which cut one workflow test from 75.7 to 6.5
+  seconds. U5 (`--json` receipts for write commands) was not built. The version
+  stays 0.21.0 until a release.
 
 - **0.21.0 makes local decisions easier to read and refreshes dependencies.**
   `inspect T1` opens with a bounded decision summary: changed paths, Gate

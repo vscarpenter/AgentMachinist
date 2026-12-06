@@ -213,3 +213,39 @@ def test_live_harness_guidance_identifies_actual_provider_mode(tmp_path):
         == "Configured Harness reviewed this candidate"
     )
     assert result.harness_used is True
+
+
+@pytest.mark.parametrize(
+    ("declined_stage", "state"),
+    [("spec", "awaiting approval"), ("acceptance", "ready to integrate")],
+)
+def test_declined_rehearsal_sample_is_readable_with_the_cli(
+    tmp_path, declined_stage, state
+):
+    from machinist.local_inspection import render_local_inspection
+    from machinist.local_setup import load_local_config
+    from machinist.local_workflow import LocalWorkflow
+
+    seen = []
+
+    def decide(checkpoint):
+        seen.append(checkpoint)
+        return checkpoint.stage != declined_stage
+
+    rehearsal.run_local_rehearsal(guided=True, confirm=decide, temp_parent=tmp_path)
+
+    repository = seen[-1].repository
+    config = load_local_config(repository)
+    assert "unittest" in config.tests.command
+    workflow = LocalWorkflow(config, repo_root=repository)
+    assert workflow.status("T1")["state"] == state
+    assert "Decision summary" in render_local_inspection(repository, "T1")
+
+
+def test_completed_rehearsal_leaves_no_sample_behind(tmp_path):
+    result = rehearsal.run_local_rehearsal(
+        guided=True, confirm=lambda checkpoint: True, temp_parent=tmp_path
+    )
+
+    assert result.workspace is None
+    assert list(tmp_path.iterdir()) == []

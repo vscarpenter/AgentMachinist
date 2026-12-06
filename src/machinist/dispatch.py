@@ -48,7 +48,7 @@ def _local_retry_wording(task_id: str) -> Iterator[None]:
     except RetryRequiredError as exc:
         raise LifecycleError(
             f"Task {task_id} {exc.phase.value} previously {exc.status.value}; "
-            f"run '{local_retry_command(task_id, exc.phase)}'"
+            f"run '{local_retry_command(task_id, exc.phase, exc.evidence)}'"
         ) from exc
 
 
@@ -244,7 +244,10 @@ class TaskDispatcher:
         """Enter a claimed local Spec using the same durable lifecycle."""
         from machinist.phases.local import run_local_spec
 
-        with _local_retry_wording(task.id):
+        with (
+            _local_retry_wording(task.id),
+            self._local_workspace(task.number) as workspace,
+        ):
             return self.lifecycle.run(
                 task.number,
                 Phase.SPEC,
@@ -252,7 +255,7 @@ class TaskDispatcher:
                     task,
                     self.config,
                     store=store,
-                    workspace=self._local_workspace(task.number),
+                    workspace=workspace,
                     harness=self._harness(Phase.SPEC, task.number),
                     claim=claim,
                     cancel_check=self.cancellation.check(task.number),
@@ -268,7 +271,10 @@ class TaskDispatcher:
         """Execute the exact local Approval, allowing a newly approved amendment."""
         from machinist.phases.local import run_local_execute
 
-        with _local_retry_wording(task.id):
+        with (
+            _local_retry_wording(task.id),
+            self._local_workspace(task.number) as workspace,
+        ):
             return self.lifecycle.run(
                 task.number,
                 Phase.EXECUTE,
@@ -276,7 +282,7 @@ class TaskDispatcher:
                     task,
                     self.config,
                     store=store,
-                    workspace=self._local_workspace(task.number),
+                    workspace=workspace,
                     harness=self._harness(Phase.EXECUTE, task.number),
                     claim=claim,
                     cancel_check=self.cancellation.check(task.number),
@@ -292,7 +298,10 @@ class TaskDispatcher:
         """Review one immutable local candidate, repeating only for a new head."""
         from machinist.phases.local import run_local_review
 
-        with _local_retry_wording(task.id):
+        with (
+            _local_retry_wording(task.id),
+            self._local_workspace(task.number) as workspace,
+        ):
             return self.lifecycle.run(
                 task.number,
                 Phase.REVIEW,
@@ -300,7 +309,7 @@ class TaskDispatcher:
                     task,
                     self.config,
                     store=store,
-                    workspace=self._local_workspace(task.number),
+                    workspace=workspace,
                     harness=self._harness(Phase.REVIEW, task.number),
                     claim=claim,
                     cancel_check=self.cancellation.check(task.number),
@@ -321,7 +330,14 @@ class TaskDispatcher:
         bind_repository(self.config, github, workspace)
         return github
 
-    def _local_workspace(self, number: int) -> LocalWorkspace:
+    @contextmanager
+    def _local_workspace(self, number: int) -> Iterator[LocalWorkspace]:
+        """Bind this Task's cancellation to the Workshop for one Phase only.
+
+        A LocalWorkflow shares its Workshop with the Phases it runs, so a bound
+        check left behind would make later status or integration reads in the
+        same process fail once a cancellation is pending.
+        """
         workspace = (
             self._workspace_factory()
             if self._workspace_factory is not None
@@ -329,8 +345,12 @@ class TaskDispatcher:
         )
         if not isinstance(workspace, LocalWorkspace):
             raise LifecycleError("local Phase requires a LocalWorkspace")
+        previous = workspace.cancel_check
         workspace.cancel_check = self.cancellation.check(number)
-        return workspace
+        try:
+            yield workspace
+        finally:
+            workspace.cancel_check = previous
 
     def _harness(self, phase: Phase, issue: int) -> object:
         if self._harness_factory is not None:

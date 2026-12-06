@@ -688,3 +688,57 @@ def test_retry_config_rejects_unusable_harness(repo, name, message):
 
     with pytest.raises(ConfigError, match=message):
         retry_local_config(repo, harness_name=name)
+
+
+def _commit(repo: Path, name: str, text: str) -> None:
+    (repo / name).write_text(text)
+    git(repo, "add", name)
+    git(repo, "commit", "-qm", f"add {name}")
+
+
+def test_first_setup_attaches_a_committed_agents_file_to_every_phase(repo):
+    _commit(repo, "AGENTS.md", "Run the tests before you finish.\n")
+
+    config = ensure_local_config(repo, test_command="python -m pytest")
+
+    for phase in ("spec", "execute", "review"):
+        assert config.instructions.for_phase(phase).paths == ["AGENTS.md"]
+    assert "AGENTS.md" in local_path(repo).read_text()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_first_setup_skips_an_absent_uncommitted_or_oversized_agents_file(
+    repo, committed
+):
+    if committed:
+        _commit(repo, "AGENTS.md", "x" * 100_001)
+    else:
+        (repo / "AGENTS.md").write_text("Not committed yet.\n")
+
+    config = ensure_local_config(repo, test_command="python -m pytest")
+
+    assert config.instructions.execute.paths == []
+
+
+def test_first_setup_keeps_root_instruction_choices(repo):
+    _commit(repo, "AGENTS.md", "Run the tests before you finish.\n")
+    _commit(repo, "GUIDE.md", "House rules.\n")
+    _commit(
+        repo,
+        "machinist.yaml",
+        "instructions:\n  execute:\n    paths: [GUIDE.md]\n",
+    )
+
+    config = ensure_local_config(repo, test_command="python -m pytest")
+
+    assert config.instructions.execute.paths == ["GUIDE.md"]
+    assert config.instructions.spec.paths == []
+
+
+def test_saved_settings_never_gain_an_agents_file_later(repo):
+    ensure_local_config(repo, test_command="python -m pytest")
+    _commit(repo, "AGENTS.md", "Run the tests before you finish.\n")
+
+    config = ensure_local_config(repo)
+
+    assert config.instructions.execute.paths == []

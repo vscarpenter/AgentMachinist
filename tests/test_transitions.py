@@ -4,10 +4,12 @@ import pytest
 
 from machinist.lifecycle import Phase, RunRecord, RunStatus
 from machinist.transitions import (
+    LocalTransitionDecision,
     PipelineState,
     classify_issue,
     classify_pull_request,
     transition_for,
+    with_pending_cancellation,
 )
 
 
@@ -283,3 +285,27 @@ def test_local_spec_failure_after_a_passing_baseline_stays_spec_failed(tmp_path)
         claim_held=False,
     )
     assert decision.state == "spec failed"
+
+
+@pytest.mark.parametrize(
+    ("action", "pending", "claim_held", "expected"),
+    [
+        ("machinist approve --task T1 --spec-sha abc", True, False, "clear"),
+        ("machinist continue T1", True, False, "clear"),
+        ("machinist retry --task T1 --phase execute", True, False, "keep"),
+        ("machinist integrate T1", True, False, "keep"),
+        ("machinist continue T1", True, True, "keep"),
+        ("machinist continue T1", False, False, "keep"),
+    ],
+)
+def test_a_pending_cancellation_names_the_clear_command_only_where_it_blocks(
+    action, pending, claim_held, expected
+):
+    decision = LocalTransitionDecision("approved", action)
+
+    result = with_pending_cancellation(
+        decision, "T1", pending=pending, claim_held=claim_held
+    )
+
+    cleared = LocalTransitionDecision("approved", "machinist cancel --task T1 --clear")
+    assert result == (cleared if expected == "clear" else decision)

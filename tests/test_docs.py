@@ -1008,7 +1008,9 @@ def test_approval_policy_separates_enforcement_from_advice():
     policy = " ".join(_APPROVAL_POLICY_PATH.read_text().lower().split())
 
     assert "not a policy engine" in policy
-    assert "revising the spec invalidates" in policy
+    assert (
+        "a new spec commit from `revise` or `amend`. approve the new full sha" in policy
+    )
 
     for overclaim in (
         "cannot be bypassed",

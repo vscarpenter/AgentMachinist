@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from machinist.config import (
     CONFIG_FILENAME,
     MAX_CONFIG_BYTES,
+    MAX_PHASE_INSTRUCTION_BYTES,
     ConfigError,
     HarnessPhase,
     MachinistConfig,
@@ -38,6 +39,8 @@ from machinist.runtime_paths import (
     regular_file_exists,
 )
 from machinist.workspace import Workspace, WorkspaceError
+
+AGENTS_FILE = "AGENTS.md"
 
 
 def find_repository_root(cwd: Path) -> Path:
@@ -102,19 +105,40 @@ def ensure_local_config(
                     harness_name=harness_name,
                     test_command=test_command,
                 )
-            serialized = yaml.safe_dump(
-                config.model_dump(mode="json", exclude_unset=True), sort_keys=False
-            )
-            if len(serialized.encode("utf-8")) > MAX_CONFIG_BYTES:
-                raise ConfigError(
-                    f"local configuration exceeds {MAX_CONFIG_BYTES} bytes"
-                )
-            atomic_write_text_file(path, serialized)
+            _write_local_config(path, config)
         finally:
             os.close(descriptor)
         return config
     except (RuntimePathError, WorkspaceError, ValidationError) as exc:
         raise ConfigError(f"cannot configure local work: {exc}") from exc
+
+
+def save_local_config(repo_root: Path, config: MachinistConfig) -> None:
+    """Persist an already-resolved configuration, such as a rehearsal sample's.
+
+    The saved file is what read commands such as status and inspect load, so a
+    configuration that would fail those reads is refused before it is written.
+    """
+    try:
+        runtime = _runtime(repo_root)
+        path = runtime.path / "config.yaml"
+        _validate_local_config(config, runtime.repository_root, path)
+        LocalWorkspace(
+            runtime.repository_root, config.workspace
+        ).ensure_runtime_ignored()
+        runtime.ensure(create=True)
+        _write_local_config(path, config)
+    except (RuntimePathError, WorkspaceError) as exc:
+        raise ConfigError(f"cannot save local configuration: {exc}") from exc
+
+
+def _write_local_config(path: Path, config: MachinistConfig) -> None:
+    serialized = yaml.safe_dump(
+        config.model_dump(mode="json", exclude_unset=True), sort_keys=False
+    )
+    if len(serialized.encode("utf-8")) > MAX_CONFIG_BYTES:
+        raise ConfigError(f"local configuration exceeds {MAX_CONFIG_BYTES} bytes")
+    atomic_write_text_file(path, serialized)
 
 
 def resolve_local_config(
@@ -290,9 +314,35 @@ def _new_config(
                 "No required verification gate was found. "
                 "Pass --test-cmd '<command>' before starting a Task."
             )
+    if (existing is None or "instructions" not in existing.model_fields_set) and (
+        _committed_agents_file(root, config)
+    ):
+        values["instructions"] = {
+            phase.value: {"paths": [AGENTS_FILE]} for phase in HarnessPhase
+        }
     config = MachinistConfig.model_validate(values)
     _validate_harnesses(config, registry, root, which)
     return config
+
+
+def _committed_agents_file(root: Path, config: MachinistConfig) -> bool:
+    """True when HEAD carries an AGENTS.md small enough for every Phase.
+
+    New local settings attach it as an explicit instruction path, so the
+    choice is visible in config show and removable with config set. Phases read
+    instructions from the Workshop's committed files, so an uncommitted copy is
+    ignored here too.
+    """
+    workspace = LocalWorkspace(root, config.workspace)
+    try:
+        text = workspace.read_at_commit(
+            workspace.resolve_commit(),
+            AGENTS_FILE,
+            max_bytes=MAX_PHASE_INSTRUCTION_BYTES,
+        )
+    except (WorkspaceError, ValueError):
+        return False
+    return bool(text.strip()) and "\x00" not in text
 
 
 def _harness_override(existing: MachinistConfig | None, name: str) -> dict[str, Any]:
