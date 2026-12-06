@@ -1480,15 +1480,15 @@ ideas, and approved design and implementation in one pass. Tier: standard. The
 change adds read-model keys and advisory lines, and no command, flag, config
 key, or gate. Design: `tasks/hidden-text-and-control-files-spec.md`.
 
-- [ ] `hidden_characters` in `diagnostics.py`: four kinds, a count and a first
+- [x] `hidden_characters` in `diagnostics.py`: four kinds, a count and a first
   line for each.
-- [ ] `check_spec` carries `hidden_characters`, and the plan receipt prints one
+- [x] `check_spec` carries `hidden_characters`, and the plan receipt prints one
   advisory line.
-- [ ] `inspect T1` counts hidden characters from the exact Spec commit and
+- [x] `inspect T1` counts hidden characters from the exact Spec commit and
   prints one summary line.
-- [ ] `start`, `revise`, and `amend` name hidden characters in the text they
+- [x] `start`, `revise`, and `amend` name hidden characters in the text they
   hand to the Harness.
-- [ ] `inspect T1` lists control files under `task_changes` and prints one
+- [x] `inspect T1` lists control files under `task_changes` and prints one
   summary line.
-- [ ] Docs: local workflow, trust model, changelog, and `CLAUDE.md`.
+- [x] Docs: local workflow, trust model, changelog, and `CLAUDE.md`.
 - [ ] Full `scripts/verify.sh` green on the final tree.
