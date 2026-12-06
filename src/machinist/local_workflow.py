@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import getpass
+import re
 import shlex
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -26,10 +27,51 @@ from machinist.local_tasks import LocalTask, LocalTaskStore
 from machinist.local_workspace import LocalWorkspace
 from machinist.process import run_supervised
 from machinist.publication import ready_candidate
-from machinist.transitions import LocalTransitionDecision, classify_local_task
+from machinist.transitions import (
+    LocalTransitionDecision,
+    classify_local_task,
+    local_retry_command,
+    with_pending_cancellation,
+)
 from machinist.workspace import WorkspaceError
 
 _MAX_REVISION_CHARS = 20_000
+# Sections the Spec prompt asks for, in its order.
+_SPEC_SECTIONS = (
+    "Summary",
+    "Requirements",
+    "Proposed approach",
+    "Risks",
+    "Testing plan",
+    "Out of scope",
+    "Open questions",
+)
+_SPEC_HEADING = re.compile(r"^#{2,3}\s+(.+?)\s*#*\s*$")
+
+
+def check_spec(text: str) -> dict[str, Any]:
+    """Report an unfinished plan: unsettled open questions and missing sections.
+
+    The implement prompt tells the Harness to stop where the Spec is silent, so
+    approving a plan with open questions pays for work that will stall. This is
+    advisory: Approval stays available.
+    """
+    sections: dict[str, list[str]] = {}
+    current: list[str] | None = None
+    for line in text.splitlines():
+        heading = _SPEC_HEADING.match(line)
+        if heading:
+            current = sections.setdefault(heading.group(1).strip().lower(), [])
+        elif current is not None:
+            current.append(line)
+    body = "\n".join(sections.get("open questions", [])).strip()
+    settled = body.lstrip("-* ").rstrip(".").strip().lower() in {"", "none", "n/a"}
+    return {
+        "open_questions": None if settled else body,
+        "missing_sections": [
+            name for name in _SPEC_SECTIONS if name.lower() not in sections
+        ],
+    }
 
 
 class LocalWorkflowError(Exception):
@@ -199,6 +241,7 @@ class LocalWorkflow:
                 f"and at most {self.config.limits.max_issue_body_chars} characters"
             )
         with self.store.claim(task_id) as task:
+            self._refuse_pending_cancellation(task)
             if task.candidate_sha or any(
                 self.lifecycle.record(task.number, phase)
                 or self.lifecycle.history(task.number, phase)
@@ -246,11 +289,15 @@ class LocalWorkflow:
         if not feedback.strip():
             raise LocalWorkflowError("amendment feedback must not be empty")
         with self.store.claim(task_id) as task:
+            self._refuse_pending_cancellation(task)
             ready_candidate(task, self.workspace, self.lifecycle)
             if task.integration is not None:
-                raise LocalWorkflowError(
-                    "Task integration has started; create a new Task from the current base"
-                )
+                if task.integration.get("observed_sha") or not self._base_unmoved(task):
+                    raise LocalWorkflowError(
+                        "Task integration has started; create a new Task from the current base"
+                    )
+                # Intent saved by a refused integration that never moved the base.
+                task = self.store.update(task, integration=None)
             if task.publication and task.publication.get("stage") == "publishing":
                 raise LocalWorkflowError(
                     "finish or reconcile pending publication before amendment"
@@ -270,8 +317,17 @@ class LocalWorkflow:
     ) -> LocalTask:
         with self.store.claim(task_id) as task:
             latest = self.lifecycle.latest(task.number)
-            if latest is None or latest.phase is not phase:
-                raise LifecycleError("retry must select the current failed Phase")
+            if latest is None or latest.status in {
+                RunStatus.SUCCEEDED,
+                RunStatus.RETRYABLE,
+            }:
+                raise LocalWorkflowError(self._nothing_to_retry(task, latest))
+            if latest.phase is not phase:
+                raise LocalWorkflowError(
+                    f"{task.id} stopped in {latest.phase.value}, not {phase.value}. "
+                    "Retry that Phase: "
+                    f"{local_retry_command(task.id, latest.phase)}"
+                )
             self.lifecycle.retry(task.number, phase)
             self.cancellation.clear(task.number)
             if phase is Phase.SPEC:
@@ -290,17 +346,73 @@ class LocalWorkflow:
                 task.integration.get(key) != value for key, value in intent.items()
             ):
                 raise LocalWorkflowError("integration intent changed")
+            actual_base = self.workspace.branch_sha(task.base_branch)
+            if actual_base not in (task.base_sha, candidate):
+                raise LocalWorkflowError(self._moved_base_message(task, actual_base))
             task = self.store.update(task, integration=intent)
-            observed = self.workspace.integrate(
-                task.branch,
-                base_branch=task.base_branch,
-                expected_base_sha=task.base_sha,
-                expected_candidate_sha=candidate,
-            )
+            try:
+                observed = self.workspace.integrate(
+                    task.branch,
+                    base_branch=task.base_branch,
+                    expected_base_sha=task.base_sha,
+                    expected_candidate_sha=candidate,
+                )
+            except WorkspaceError:
+                # A refusal before the ref update integrated nothing. Dropping
+                # the intent keeps amend available after the checkout is fixed.
+                if self._base_unmoved(task):
+                    self.store.update(task, integration=None)
+                raise
             task = self.store.update(
                 task, integration={**intent, "observed_sha": observed}
             )
             return task
+
+    @staticmethod
+    def _nothing_to_retry(task: LocalTask, latest: RunRecord | None) -> str:
+        if latest is None:
+            return (
+                f"{task.id} has no Phase attempt to retry. "
+                f"Run 'machinist status {task.id}' for the next step"
+            )
+        if latest.status is RunStatus.RETRYABLE:
+            return (
+                f"{task.id} {latest.phase.value} is already marked for retry. "
+                f"Run 'machinist continue {task.id}'"
+            )
+        return (
+            f"{task.id} has no failed Phase to retry; its latest attempt, "
+            f"{latest.phase.value}, succeeded. Run 'machinist status {task.id}' "
+            "for the next step"
+        )
+
+    def _refuse_pending_cancellation(self, task: LocalTask) -> None:
+        """Stop before a new Spec run that the marker would cancel at once.
+
+        revise and amend clear the saved Spec before their Phase starts, so a
+        cancelled run would leave the Task without its plan or candidate.
+        """
+        pending = self.cancellation.get(task.number)
+        if pending is not None:
+            raise LocalWorkflowError(
+                f"{task.id} has a pending cancellation: {pending.reason}. Clear it "
+                f"first with machinist cancel --task {task.id} --clear"
+            )
+
+    def _base_unmoved(self, task: LocalTask) -> bool:
+        return self.workspace.branch_sha(task.base_branch) == task.base_sha
+
+    @staticmethod
+    def _moved_base_message(task: LocalTask, actual_base: str | None) -> str:
+        found = actual_base[:12] if actual_base else "no commit"
+        return (
+            f"base branch {task.base_branch} moved since {task.id} started "
+            f"(expected {task.base_sha[:12]}, found {found}), so the candidate "
+            "cannot fast-forward. To take the reviewed change anyway, merge it "
+            f"yourself: git merge {task.branch}. To share it for review: "
+            f"machinist publish {task.id} --provider github. To plan against "
+            "the current base: machinist start OBJECTIVE"
+        )
 
     def cancel(
         self,
@@ -317,37 +429,71 @@ class LocalWorkflow:
             else self.cancellation.request(task.number, reason)
         )
 
+    def open_candidates(self) -> list[str]:
+        """Tasks whose reviewed candidate still waits for integration."""
+        return [
+            task.id
+            for task in self.store.list()
+            if task.candidate_sha
+            and self.status(task.id)["state"] == "ready to integrate"
+        ]
+
+    def phase_running(self, task_id: str | int) -> bool:
+        """True while some process holds this Task's Claim."""
+        return self.lifecycle.claim_held(self.store.get(task_id).number)
+
     def status(self, task_id: str | int) -> dict[str, Any]:
         task = self.store.get(task_id)
         records = {phase: self.lifecycle.record(task.number, phase) for phase in Phase}
-        decision = classify_local_task(
-            task, records=records, claim_held=self.lifecycle.claim_held(task.number)
-        )
+        claim_held = self.lifecycle.claim_held(task.number)
+        decision = classify_local_task(task, records=records, claim_held=claim_held)
         failure = self._failed_record(records)
+        pending_cancel = self.cancellation.get(task.number)
+        decision = with_pending_cancellation(
+            decision,
+            task.id,
+            pending=pending_cancel is not None,
+            claim_held=claim_held,
+        )
         expected_ref = task.candidate_sha if self._executed(task) else task.spec_sha
         if (
-            decision.state
-            in {"awaiting approval", "approved", "ready to integrate", "integrated"}
+            # An integrated Task's change lives on its base branch, so a later
+            # edit or deletion of the Task branch does not undo the outcome.
+            decision.state in {"awaiting approval", "approved", "ready to integrate"}
             and expected_ref
             and self.workspace.branch_sha(task.branch) != expected_ref
         ):
             decision = LocalTransitionDecision(
                 "candidate changed", f"git log --oneline {task.branch}"
             )
-        return {
-            "id": task.id,
-            "title": task.title,
-            "state": decision.state,
-            "next_action": decision.next_action,
-            "spec_sha": task.spec_sha,
-            "candidate_sha": task.candidate_sha,
-            "spec": self.workspace.read_at_commit(
+        spec = (
+            self.workspace.read_at_commit(
                 task.spec_sha,
                 f".machinist/specs/task-{task.number}-spec.md",
                 max_bytes=self.config.limits.max_spec_chars * 4,
             )
             if task.spec_sha
+            else None
+        )
+        return {
+            "id": task.id,
+            "title": task.title,
+            "base_branch": task.base_branch,
+            "base_sha": task.base_sha,
+            "branch": task.branch,
+            "state": decision.state,
+            "progress": self._live_progress(records, claim_held=claim_held),
+            "cancellation": {
+                "reason": pending_cancel.reason,
+                "requested_at": pending_cancel.requested_at,
+            }
+            if pending_cancel
             else None,
+            "next_action": decision.next_action,
+            "spec_sha": task.spec_sha,
+            "candidate_sha": task.candidate_sha,
+            "spec": spec,
+            "spec_check": check_spec(spec) if spec is not None else None,
             "report": str(self.store.report_path(task)) if task.review_report else None,
             "publication": task.publication,
             "integration": task.integration,
@@ -445,6 +591,28 @@ class LocalWorkflow:
         except (WorkspaceError, LifecycleError, ValueError, OSError) as exc:
             result["error"] = sanitize_diagnostic(f"Spec comparison unavailable: {exc}")
         return result
+
+    @staticmethod
+    def _live_progress(
+        records: dict[Phase, RunRecord | None], *, claim_held: bool
+    ) -> dict[str, str | None] | None:
+        """The live stage of a Phase this process or another one still owns."""
+        if not claim_held:
+            return None
+        for phase in Phase:
+            record = records.get(phase)
+            if record is None or record.status is not RunStatus.RUNNING:
+                continue
+            evidence = TaskEvidence.load(record.evidence)
+            if evidence.current_stage is None:
+                return None
+            return {
+                "phase": phase.value,
+                "stage": evidence.current_stage,
+                "detail": evidence.progress_detail,
+                "updated_at": evidence.last_progress_at,
+            }
+        return None
 
     @staticmethod
     def _failed_record(records: dict[Phase, RunRecord | None]) -> RunRecord | None:

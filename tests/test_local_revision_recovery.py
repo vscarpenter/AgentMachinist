@@ -393,3 +393,20 @@ def test_initial_revision_rejects_empty_review_metadata_without_mutation(
     assert workflow.store.get(task.id) == task
     assert workflow.workspace.branch_sha(task.branch) == task.spec_sha
     assert harness.calls == ["spec"]
+
+
+def test_unchanged_amendment_spec_commits_and_needs_fresh_approval(local_revision):
+    _root, workflow, harness = local_revision
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    old_spec, old_candidate = task.spec_sha, task.candidate_sha
+
+    task = workflow.amend(task.id, "Keep the same plan")
+
+    assert task.spec_sha not in (None, old_spec)
+    assert task.approval is None
+    assert workflow.status(task.id)["state"] == "awaiting approval"
+    harness.value = 3  # the amended Execute must change files; the Spec text did not
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    assert task.candidate_sha not in (None, old_candidate)
+    assert harness.calls == ["spec", "execute", "review", "spec", "execute", "review"]

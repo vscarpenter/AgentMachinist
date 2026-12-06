@@ -14,7 +14,7 @@ import os
 import signal
 import stat
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -62,13 +62,20 @@ class LifecycleFinalizationError(LifecycleError):
 class RetryRequiredError(LifecycleError):
     """A stopped Phase needs explicit retry; callers may name their own command."""
 
-    def __init__(self, issue: int, phase: Phase, status: RunStatus):
+    def __init__(
+        self,
+        issue: int,
+        phase: Phase,
+        status: RunStatus,
+        evidence: Mapping[str, Any] | None = None,
+    ):
         super().__init__(
             f"issue #{issue} {phase.value} previously {status.value}; "
             f"run 'machinist retry {issue}'"
         )
         self.phase = phase
         self.status = status
+        self.evidence = evidence
 
 
 class LifecycleSignalInterruption(SystemExit):
@@ -316,7 +323,7 @@ class TaskLifecycle:
                     RunStatus.CANCELLED,
                     RunStatus.ABANDONED,
                 }:
-                    raise RetryRequiredError(issue, phase, prior.status)
+                    raise RetryRequiredError(issue, phase, prior.status, prior.evidence)
                 raise LifecycleError(
                     f"issue #{issue} {phase.value} is {prior.status.value}; refusing a duplicate run"
                 )

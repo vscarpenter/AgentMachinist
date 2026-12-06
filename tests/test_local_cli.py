@@ -33,6 +33,7 @@ def local_cli(monkeypatch, tmp_path):
     class Workflow:
         store = object()
         lifecycle = object()
+        config = MachinistConfig()
 
         def __init__(self):
             self.workspace = SimpleNamespace(origin_url=self.origin)
@@ -76,6 +77,15 @@ def local_cli(monkeypatch, tmp_path):
             self, task_id, reason="operator requested cancellation", *, clear=False
         ):
             events.append(("cancel", task_id, reason, clear))
+
+        def phase_running(self, task_id):
+            return self.running
+
+        def open_candidates(self):
+            return self.candidates
+
+        running = False
+        candidates: list[str] = []
 
         def status(self, task_id):
             return {
@@ -212,6 +222,168 @@ def test_status_accepts_local_task_id_without_remote_reads(local_cli):
     assert result.exit_code == 0, result.output
     assert '"id": "T1"' in result.output
     assert local_cli.events == []
+
+
+@pytest.mark.parametrize("watch", [[], ["--watch"]])
+def test_status_list_json_says_the_repository_is_configured(
+    local_cli, monkeypatch, watch
+):
+    monkeypatch.setattr("machinist.cli.has_local_configuration", lambda: True)
+    monkeypatch.setattr(
+        "machinist.local_cli.LocalTaskStore",
+        lambda root: SimpleNamespace(list=lambda: [local_cli.task]),
+    )
+    if watch:
+        monkeypatch.setattr(
+            "machinist.local_cli.time.sleep",
+            lambda seconds: (_ for _ in ()).throw(KeyboardInterrupt()),
+        )
+
+    result = CliRunner().invoke(main, ["status", "--json", *watch])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["configured"] is True
+    assert [task["id"] for task in payload["tasks"]] == ["T1"]
+
+
+def test_single_task_status_json_has_no_configured_key(local_cli):
+    result = CliRunner().invoke(main, ["status", "T1", "--json"])
+
+    assert "configured" not in json.loads(result.output)
+
+
+def test_initial_plan_offers_revision(local_cli):
+    result = CliRunner().invoke(main, ["status", "T1"])
+
+    assert "Need a different plan? machinist revise T1" in result.output
+
+
+def test_amendment_plan_does_not_offer_a_revision_that_would_fail(
+    local_cli, monkeypatch
+):
+    payload = local_cli.workflow.status("T1")
+    payload["candidate_sha"] = "b" * 40
+    payload["branch"] = "agent/task-1"
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: payload)
+
+    result = CliRunner().invoke(main, ["status", "T1"])
+
+    assert result.exit_code == 0, result.output
+    assert "machinist revise" not in result.output
+    assert "amends the reviewed candidate" in result.output
+    assert "agent/task-1" in result.output
+
+
+def test_cancel_on_an_idle_task_says_it_stays_pending(local_cli):
+    result = CliRunner().invoke(main, ["cancel", "--task", "T1"])
+
+    assert result.exit_code == 0, result.output
+    assert "No Phase is running" in result.output
+    assert "stops the next Phase" in result.output
+    assert "machinist cancel --task T1 --clear" in result.output
+
+
+def test_cancel_on_a_running_task_says_it_was_requested(local_cli):
+    local_cli.workflow.running = True
+
+    result = CliRunner().invoke(main, ["cancel", "--task", "T1"])
+
+    assert result.exit_code == 0, result.output
+    assert "T1: cancellation requested." in result.output
+    assert "No Phase is running" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("state", "event", "words"),
+    [
+        ("awaiting approval", "spec_ready", "plan is ready"),
+        ("ready to integrate", "pr_ready", "passed its checks and Review"),
+    ],
+)
+def test_a_finished_foreground_phase_sends_one_notification(
+    local_cli, monkeypatch, local_notifications, state, event, words
+):
+    payload = local_cli.workflow.status("T1")
+    payload["state"] = state
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: payload)
+    result = CliRunner().invoke(main, ["continue", "T1"])
+
+    assert result.exit_code == 0, result.output
+    assert len(local_notifications) == 1
+    sent_event, title, message = local_notifications[0]
+    assert sent_event == event
+    assert "T1" in message and words in message
+
+
+def test_a_stopped_foreground_phase_sends_a_failure_notification(
+    local_cli, monkeypatch, local_notifications
+):
+    def fail(task_id):
+        raise LocalWorkflowError("verification gates blocked delivery")
+
+    monkeypatch.setattr(local_cli.workflow, "continue_task", fail)
+
+    result = CliRunner().invoke(main, ["continue", "T1"])
+
+    assert result.exit_code == 1
+    assert local_notifications == [
+        (
+            "failure",
+            "AgentMachinist: T1 stopped",
+            "verification gates blocked delivery",
+        )
+    ]
+
+
+def test_read_only_commands_send_no_notification(local_cli, local_notifications):
+    CliRunner().invoke(main, ["status", "T1"])
+
+    assert local_notifications == []
+
+
+def test_start_warns_that_a_waiting_candidate_is_not_in_the_new_plan(local_cli):
+    local_cli.workflow.candidates = ["T2"]
+
+    result = CliRunner().invoke(main, ["start", "Add the timezone to the error"])
+
+    assert result.exit_code == 0, result.output
+    assert "T2 is ready to integrate" in result.output
+    assert "will not include that change" in result.output
+
+
+def test_plan_receipt_names_open_questions_and_points_at_revise(local_cli, monkeypatch):
+    payload = local_cli.workflow.status("T1")
+    payload["spec_check"] = {
+        "open_questions": "- Which timezone?",
+        "missing_sections": ["Risks"],
+    }
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: payload)
+
+    result = CliRunner().invoke(main, ["status", "T1"])
+
+    assert "The plan still lists open questions" in result.output
+    assert "The plan is missing: Risks." in result.output
+    assert "machinist revise T1" in result.output
+
+
+def test_first_start_says_it_uses_the_committed_agents_file(local_cli, monkeypatch):
+    config = MachinistConfig.model_validate(
+        {
+            "instructions": {
+                phase: {"paths": ["AGENTS.md"]}
+                for phase in ("spec", "execute", "review")
+            }
+        }
+    )
+    monkeypatch.setattr(
+        "machinist.local_cli.ensure_local_config", lambda *a, **k: config
+    )
+
+    result = CliRunner().invoke(main, ["start", "Add the timezone to the error"])
+
+    assert result.exit_code == 0, result.output
+    assert "Using AGENTS.md" in result.output
 
 
 def test_status_reopens_the_spec_to_review_before_approval(local_cli):

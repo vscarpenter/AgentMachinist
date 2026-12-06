@@ -777,6 +777,13 @@ Paths are ordered, UTF-8, repository-relative files. AgentMachinist rejects
 path escapes, duplicate resolutions, NUL bytes, excessive files, and an
 oversized combined overlay before invoking a harness.
 
+When the first local `start` creates saved settings and the committed `HEAD`
+has an `AGENTS.md` of at most 100,000 bytes, the saved settings list it under
+`paths` for all three Phases and the receipt says so. This happens only when no
+`instructions` were configured. `CLAUDE.md` is never added on its own. To stop
+using the file, run `machinist config set --local instructions.execute.paths
+'[]'` and the same for `spec` and `review`.
+
 ## Verification gates and change limits
 
 This repository's root `machinist.yaml` now uses ordered required check-only
@@ -999,9 +1006,14 @@ clears its cancellation marker.
 
 ## Notifications and safety limits
 
-Notification delivery belongs to the legacy GitHub command/watcher workflow.
-Foreground local commands print progress and results in the terminal.
-Notifications are best-effort and never turn a successful Task into a failure.
+The legacy GitHub watcher sends notifications as it works. Foreground local
+commands print progress in the terminal, and when `start`, `revise`, `approve`,
+`continue`, `retry`, or `amend` ends they send one notification through the same
+settings: `spec_ready` when a plan waits for Approval, `pr_ready` when a
+reviewed change waits for integration, and `failure` when the command stopped.
+The default events list holds only `failure`; add the others to hear about
+finished work. Notifications are best-effort and never turn a successful Task
+into a failure.
 Choose events from `failure`, `spec_ready`, `approval_stale`, and `pr_ready`:
 
 ```yaml

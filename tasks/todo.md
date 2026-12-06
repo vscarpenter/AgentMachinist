@@ -1417,3 +1417,58 @@ release: the local gate takes about 46 minutes, and hosted macOS lanes take
 about 1 hour 18 minutes. Assumption: 0.21.0 is a minor bump, because the
 `inspect` decision summary and the `revise` Spec difference are new
 user-facing output.
+
+## Product pass across the CLI and the Mac app (2026-12-05)
+
+Vinny asked for a review of this repository and AgentMachinist for Mac, with
+everything pre-approved and one large PR at the end. Tier: non-trivial; the
+pre-approval stands in for the design gate. Two read-only reviews ran first,
+one per repository.
+
+- [x] Mac app proposals U1 to U4 and U6: `status --json` gains `progress`,
+  `base_branch`, `base_sha`, and `branch`; an unconfigured repository prints
+  `{"configured": false, "tasks": []}`; `inspect` history keeps the newest
+  attempts in time order; a declined guided rehearsal saves readable settings.
+- [x] Review fixes: a refused `integrate` clears its intent so `amend` works,
+  a moved base is named with its exits, idle cancellation is visible in status,
+  retry refusals name the Task and the right Phase, `revise` is offered only
+  for an initial plan, docs no longer say revision invalidates Approval, and
+  `doctor --local` points at `--fresh-workshop`.
+- [x] From `tasks/next.md`: Phase-end notifications through the configured
+  events, the open-questions and missing-sections receipt (`spec_check`), the
+  waiting-candidate warning on `start`, `unplanned_paths` in `inspect`, and a
+  committed `AGENTS.md` attached on first local setup.
+- [x] Merge the helper branch for the unchanged-amendment brick and the Execute
+  retry that cannot succeed (review findings 2 and 3).
+- [x] Docs for `continue` versus `retry` in the command table (review finding 6).
+- [x] `run_supervised` waits on the child instead of sleeping a full poll, which
+  cut the full gate from about 44 minutes to 15.
+- [x] From the Mac review: `revise` and `amend` refuse under a pending
+  cancellation, Phases unbind their cancel check from the shared Workshop, and
+  a pending marker no longer hides unreadable Evidence in `inspect`.
+- [ ] Full `scripts/verify.sh` green on the final tree.
+
+Not built: U5 (`--json` receipts for write commands; the status re-read
+already works), a local abandon command (review finding 12), a withdraw for an
+unwanted amendment Spec (review finding 4 beyond the hint), `next_action: null`
+for integrated Tasks (review finding 8 would change a field clients read), and
+`--verbose` activity trails, `inspect --bundle`, and baseline reuse from
+`tasks/next.md`.
+
+### Resuming From Here (2026-12-05)
+
+Done: everything above is committed on `feat/product-pass` (from 5b615b5 to the
+docs commit). AgentMachinist for Mac has the matching app work on its own
+`feat/product-pass` branch.
+
+Next: confirm the final `scripts/verify.sh` run, push both branches, and open
+one PR per repository.
+
+Blockers: the Mac app's `make test-app` cannot reach `testmanagerd` from an
+unattended session, so its App tests have only compiled. Run `make test-app`
+and `make test-ui` attended before merging the app PR.
+
+Assumptions: local foreground notifications follow the configured events, so
+the default (failure only) sends no plan-ready or change-ready notice. The
+signal-cleanup test in `tests/test_process.py` is timing-sensitive under heavy
+load; it passed alone on both the old and new supervisor.

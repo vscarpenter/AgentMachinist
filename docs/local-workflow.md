@@ -22,7 +22,10 @@ Try `machinist rehearse --guided` first. It uses a fake Harness in a disposable
 project, pauses to let you read and approve the plan, then shows the change,
 checks, and Review before you accept it. It makes no model or API calls;
 `--harness` is the explicit option that invokes configured, potentially paid
-Harnesses. Declining either decision retains the printed project path.
+Harnesses. Declining either decision retains the printed project path, where
+`machinist status T1` and `machinist inspect T1` work. Commands that run Phases
+there would use your configured Harness, because the fake one exists only
+inside the rehearsal.
 
 Start on a named branch in a clean Git repository with an initial commit, a
 repository-local Git author, an installed and authenticated Harness, and a
@@ -103,7 +106,11 @@ commit that change and start a new Task from the updated base.
 
 The command saves a Task such as `T1`, verifies the baseline, generates its Spec
 in the isolated Workshop, retains the exact Spec commit, and stops. Read the
-Spec. If the initial plan needs correction, use `machinist revise T1 --feedback
+Spec. The receipt adds one advisory line when the plan's Open questions section
+says anything other than "None.", and one when an expected section is missing;
+`status T1 --json` carries the same facts as `spec_check`. Approval stays
+available, but an implementation tends to stop where its plan is silent. If
+the initial plan needs correction, use `machinist revise T1 --feedback
 "Keep the public API unchanged."` before implementation. Read its new Spec;
 earlier Approval cannot authorize it. When satisfied, copy the full command
 printed by the CLI:
@@ -136,17 +143,26 @@ still require explicit retry. Spec baseline verification and readiness checks
 do not invoke repair.
 
 Status shows the Spec text, exact commits, report path, and one next action.
-`status T1 --json` also includes saved publication and integration results.
-Without an ID, `machinist status` lists local Tasks once this checkout has local
+`status T1 --json` also includes saved publication and integration results, the
+Task's `base_branch`, `base_sha`, and `branch`, and a `progress` object while a
+Phase runs. `progress` names the Phase, the current stage, the latest Harness
+heartbeat, and its time; it is `null` when nothing runs. Without an ID,
+`machinist status` lists local Tasks once this checkout has local
 configuration; `machinist status T1 --watch --interval 2` shows changed
-snapshots. Local status does not query the forge.
+snapshots, which includes a line about every 30 seconds while a Harness works.
+`machinist status --json` prints `{"configured": false, "tasks": []}` before
+the first `start`, and a configured list carries `"configured": true`. Local
+status does not query the forge.
 
 The candidate is retained on `<branch_prefix>task-1` (`agent/task-1` by
 default). `machinist inspect T1` brings together the plan, candidate diff,
 Verification, Review, and recovery guidance without contacting a forge.
 Its decision summary comes first: accumulated changed files from the original
 Task base to the candidate, Gate outcomes, high-severity Review findings, and
-the valid next actions. The actions repeat after the details. The summary stays
+the valid next actions. When the plan names files, the summary also lists
+changed paths it never mentioned, as an advisory line; an extra test file is
+often fine, but an unexpected path deserves a look. The actions repeat after
+the details. The summary stays
 bounded, reports omitted paths/Gates/findings, and counts all validated results
 before truncation. Findings remain advisory. Acceptance and amendment commands
 appear only for an exact verified and reviewed candidate with consistent Evidence.
@@ -170,7 +186,11 @@ Integration requires a clean checkout of the expected base branch, the exact
 base and reviewed candidate commits, and fast-forward ancestry. A changed base,
 changed candidate, or dirty checkout stops integration. Intent is recorded
 before the update so a retry can reconcile an interrupted integration without
-silently discarding edits. The command does not push or merge a remote PR/MR.
+silently discarding edits. A refusal that leaves the base untouched clears that
+intent, so `amend` stays available. When the base branch moved since the Task
+started, the candidate cannot fast-forward: merge the candidate branch yourself,
+publish it, or start a new Task from the current base. The command does not
+push or merge a remote PR/MR.
 
 Local status and completion receipts name
 the next human activity and supply commands with the saved Task ID and exact
@@ -234,6 +254,10 @@ GitHub setup otherwise.
 
 ## Provide existing context
 
+A committed `AGENTS.md` becomes instructions for every Phase when the first
+`start` saves local settings; the receipt says "Using AGENTS.md". See
+[instruction overlays](getting-started.md#phase-harnesses-and-instruction-overlays) to change it.
+
 A Markdown file or stdin can provide a richer Task body:
 
 ```sh
@@ -285,8 +309,10 @@ machinist revise T1 --feedback "Keep the public API unchanged."
 # Read the new Spec and approve its newly printed SHA.
 ```
 
-Revision generates a new Spec, invalidates earlier Approval, and stops for a
-fresh human decision. Before the replacement plan, its receipt shows a bounded
+Revision works only before Approval. Once you approve a Spec, `revise` refuses;
+if the approved plan proves wrong, let the candidate finish and `amend` it, or
+start a new Task. Revision generates a new Spec and stops for a fresh human
+decision. Before the replacement plan, its receipt shows a bounded
 textual difference between the exact previous and new Spec commits. Identical
 text still receives a new commit and requires fresh Approval. Completed revision
 recovery through Spec retry or continue uses those same saved commits.
@@ -325,11 +351,16 @@ Local retry runs immediately in the foreground and requires the current failed
 Phase. Review saves the Harness's raw output as `harness-report.txt` in its
 attempt's log directory under `.machinist/runs/local/logs/`, and an invalid
 report names that file in its error. Read it before retrying Review, because
-the same Harness and prompt usually fail the same way. Execute retry resumes retained edits by default; `--fresh` selects a
-new Workshop. It clears a cancellation marker and validates retained Workshop
-custody before reuse. Recovery after the implementation
-commit uses the saved result instead of repeating successful implementation or
-verification. `machinist continue T1` advances eligible work or reports the next
+the same Harness and prompt usually fail the same way.
+
+Execute retry resumes retained edits by default: it skips a completed Harness
+and reruns the Gates on the same bytes. `--fresh` selects a new Workshop and
+reruns the Harness. After a Gate failure, or when resume is refused (edited
+bytes, changed configuration, or a missing Workshop), the printed next action
+is `machinist retry --task T1 --phase execute --fresh`. Every retry clears a
+pending cancellation, and resume validates retained Workshop custody before
+reuse. Recovery after the implementation commit uses the saved result instead
+of repeating successful implementation or verification. `machinist continue T1` advances eligible work or reports the next
 human action; it does not grant Approval or replace explicit retry. If a repair
 was interrupted or ended in failure, timeout, or cancellation, use
 `machinist retry --task T1 --phase execute --fresh`: resume cannot replay paid
@@ -365,7 +396,14 @@ machinist cancel --task T1 --reason "Requirements changed"
 
 Cancellation is cooperative and leaves durable Evidence. Resolve the cause
 before clearing it with `machinist cancel --task T1 --clear`, then use the
-recovery action shown by status before continuing.
+recovery action shown by status before continuing. A cancellation requested
+while no Phase runs stays pending and stops the next Phase at its first
+checkpoint. Status shows it as `Cancellation pending` (and as `cancellation` in
+JSON). Until you clear it, status and `inspect` name the `--clear` command
+instead of `approve` or `continue`. `retry` clears the request itself, so a
+failed Phase keeps its retry action. `revise` and `amend` refuse while a
+cancellation is pending, because each would replace the saved plan and then
+stop at once.
 
 ## Publish when useful
 
@@ -416,7 +454,7 @@ Local Tasks and legacy issue numbers have separate records and recovery paths:
 | Create | `start` with text or explicit issue import | `task new`; local Spec source: `spec` directly or trigger label plus `watch`; hosted Spec source: trigger label starts GitHub Actions |
 | Approve | `approve --task T1 --spec-sha <sha>` continues in foreground | `approve --issue 42` or `--pr 8` requests trusted workflow Evidence; wait for `explain 42` to report `approved` before the first Execute |
 | Revise initial plan | `revise T1 --feedback "text"` generates a new Spec before a candidate exists | `spec 42 --revise` revises a draft Spec |
-| Resume | `continue T1`; failure requires `retry --task T1 --phase execute` | `retry 42 --phase execute --run --resume` explicitly reuses edits |
+| Resume | `retry --task T1 --phase execute` reuses retained edits; add `--fresh` to start over. `continue T1` only advances work that has not started | `retry 42 --phase execute --run --resume` explicitly reuses edits |
 | Inspect | `inspect T1`, `inspect T1 --json` for plan/diff/checks/Review; `status T1` for state | `explain 42` for live state/next action; `inspect 42`, `runs --issue 42` for Evidence |
 | Aggregate | `report --source local` | `report --source legacy`; the default `report` combines both namespaces |
 | Configure | `config show --local` and `config set <key> <value> --local`; explicit `--path` remains available | `config show` reads `machinist.yaml` when present |
