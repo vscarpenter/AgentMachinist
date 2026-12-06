@@ -2,7 +2,11 @@
 
 import pytest
 
-from machinist.diagnostics import sanitize_diagnostic
+from machinist.diagnostics import (
+    describe_hidden_characters,
+    hidden_characters,
+    sanitize_diagnostic,
+)
 
 
 @pytest.mark.parametrize(
@@ -164,3 +168,86 @@ def test_repeated_sanitizing_does_not_remove_recovery_context():
     result = sanitize_diagnostic("GH_TOKEN=sentinel-secret\nHTTP 403; check access")
 
     assert sanitize_diagnostic(result) == result
+
+
+def test_text_a_terminal_shows_in_full_has_no_hidden_characters():
+    text = "# Plan\n\tKeep café and 日本語 as written.\r\nSecond line.\n"
+
+    assert hidden_characters(text) is None
+
+
+def test_each_kind_is_counted_with_the_line_it_first_appears_on():
+    text = "Summary​\n‮evil⁦\nplain\nnote\U000e0068\U000e0069\x1b[8m\n‍﻿\U000e0021\n"
+
+    assert hidden_characters(text) == {
+        "count": 9,
+        "kinds": {
+            "tag": {"count": 3, "first_line": 4},
+            "bidirectional": {"count": 2, "first_line": 2},
+            "control": {"count": 1, "first_line": 4},
+            "zero_width": {"count": 3, "first_line": 1},
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "character,kind",
+    [
+        ("\U000e0000", "tag"),
+        ("\U000e007f", "tag"),
+        ("؜", "bidirectional"),
+        ("‎", "bidirectional"),
+        ("⁩", "bidirectional"),
+        ("\x00", "control"),
+        ("\x0b", "control"),
+        ("\x7f", "control"),
+        ("\x9f", "control"),
+        ("​", "zero_width"),
+        ("⁠", "zero_width"),
+        ("﻿", "zero_width"),
+    ],
+)
+def test_the_edge_of_each_range_belongs_to_its_kind(character, kind):
+    assert hidden_characters(f"a{character}b") == {
+        "count": 1,
+        "kinds": {kind: {"count": 1, "first_line": 1}},
+    }
+
+
+@pytest.mark.parametrize("character", ["\t", "\n", "\xa0", " ", "‐", "⁥", "\U000e0080"])
+def test_characters_beside_the_ranges_are_not_hidden(character):
+    assert hidden_characters(f"a{character}b") is None
+
+
+def test_a_carriage_return_counts_only_without_a_line_feed():
+    assert hidden_characters("shown\rOVERWRITTEN\nnext\r\n") == {
+        "count": 1,
+        "kinds": {"control": {"count": 1, "first_line": 1}},
+    }
+
+
+def test_only_line_feeds_advance_the_line_number():
+    assert hidden_characters("a\x0cb c\x85d\n​") == {
+        "count": 3,
+        "kinds": {
+            "control": {"count": 2, "first_line": 1},
+            "zero_width": {"count": 1, "first_line": 2},
+        },
+    }
+
+
+def test_hidden_characters_are_described_most_suspicious_first():
+    found = {
+        "count": 9,
+        "kinds": {
+            "zero_width": {"count": 3, "first_line": 1},
+            "control": {"count": 1, "first_line": 4},
+            "tag": {"count": 3, "first_line": 4},
+            "bidirectional": {"count": 2, "first_line": 2},
+        },
+    }
+
+    assert describe_hidden_characters(found) == (
+        "3 tag (from line 4), 2 bidirectional (from line 2), "
+        "1 control (from line 4), 3 zero-width (from line 1)"
+    )

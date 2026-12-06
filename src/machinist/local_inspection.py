@@ -18,7 +18,11 @@ from typing import Any
 
 from machinist.cancellation import CancellationError, CancellationStore
 from machinist.config import ConfigError
-from machinist.diagnostics import sanitize_diagnostic
+from machinist.diagnostics import (
+    describe_hidden_characters,
+    hidden_characters,
+    sanitize_diagnostic,
+)
 from machinist.evidence import EvidenceError, TaskEvidence
 from machinist.lifecycle import (
     LifecycleError,
@@ -436,6 +440,12 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
             lines.append(
                 f"Showing {len(review['high_findings'])} of {counts['high']} high findings in this summary."
             )
+    hidden = (payload.get("spec") or {}).get("hidden_characters")
+    if hidden:
+        lines.append(
+            "Hidden characters in the plan (advisory): "
+            + describe_hidden_characters(hidden)
+        )
     unplanned = payload.get("unplanned_paths")
     if unplanned:
         shown = ", ".join(
@@ -498,6 +508,7 @@ def _saved_spec(
         "text": None,
         "truncated": False,
         "command": None,
+        "hidden_characters": None,
     }
     if task.spec_sha is None:
         return result
@@ -528,6 +539,8 @@ def _saved_spec(
                 f"{task.spec_sha}:.machinist/specs/task-{task.number}-spec.md",
             ]
         ),
+        # Counted in the committed text: the preview above is sanitized.
+        hidden_characters=hidden_characters(raw),
     )
     return result
 
