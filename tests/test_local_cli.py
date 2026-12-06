@@ -1135,3 +1135,192 @@ def test_harness_help_names_the_built_in_harnesses(command):
     result = CliRunner().invoke(main, [command, "--help"], terminal_width=200)
 
     assert "claude-code, opencode, pi, codex, goose" in result.output
+
+
+@pytest.mark.parametrize(
+    "arguments, expected",
+    [
+        (["approve", "T1", "--spec-sha", SHA], ("approve", "T1", SHA, True)),
+        (
+            ["retry", "T1", "--phase", "execute", "--fresh"],
+            ("retry", "T1", "execute", False),
+        ),
+        (
+            ["amend", "T1", "--feedback", "Clarify the error message"],
+            ("amend", "T1", "Clarify the error message"),
+        ),
+        (
+            ["cancel", "T1", "--clear"],
+            ("cancel", "T1", "operator requested cancellation", True),
+        ),
+    ],
+)
+def test_local_commands_accept_positional_task_id(local_cli, arguments, expected):
+    result = CliRunner().invoke(main, arguments)
+
+    assert result.exit_code == 0, result.output
+    assert len(local_cli.events) == 1
+    if expected[0] == "approve":
+        assert local_cli.events[0][:3] == expected[:3]
+        assert local_cli.events[0][3]
+    else:
+        assert local_cli.events[0] == expected
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["approve", "T1", "--task", "T1", "--spec-sha", SHA],
+        ["retry", "T1", "--task", "T1", "--phase", "execute"],
+        ["amend", "T1", "--task", "T1", "--feedback", "Clarify"],
+        ["cancel", "T1", "--task", "T1"],
+        ["clean", "T1", "--task", "T1"],
+        ["cancel", "not-a-task"],
+        ["amend", "not-a-task", "--feedback", "Clarify"],
+    ],
+)
+def test_positional_and_flag_conflicts_or_invalid_targets_are_rejected(
+    local_cli, arguments
+):
+    result = CliRunner().invoke(main, arguments)
+
+    assert result.exit_code == 2
+    assert local_cli.events == []
+
+
+def test_approve_without_spec_sha_prints_exact_task_spec_sha_when_stored(
+    local_cli, monkeypatch
+):
+    from machinist.local_tasks import LocalTaskStore
+
+    monkeypatch.chdir(local_cli.root)
+    store = LocalTaskStore(local_cli.root)
+    task = store.create("Improve recovery", "Fix it", "main", "0" * 40, "agent/")
+    store.update(task, spec_sha=SHA)
+
+    result = CliRunner().invoke(main, ["approve", "T1"])
+
+    assert result.exit_code == 2
+    assert f"machinist approve T1 --spec-sha {SHA}" in result.output
+    assert local_cli.events == []
+
+
+def test_retry_infers_latest_phase_and_guards_mixed_execute_harness(
+    local_cli, monkeypatch
+):
+    from machinist.lifecycle import Phase, TaskLifecycle
+
+    lifecycle = TaskLifecycle(
+        local_cli.root / ".machinist/runs/local", repo_root=local_cli.root
+    )
+
+    def fail_execute(_claim):
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        lifecycle.run(1, Phase.EXECUTE, fail_execute)
+    monkeypatch.chdir(local_cli.root)
+
+    refused = CliRunner().invoke(main, ["retry", "T1", "--harness", "claude-code"])
+    assert refused.exit_code == 2
+    assert "require --fresh" in refused.output
+    assert local_cli.events == []
+
+    retried = CliRunner().invoke(main, ["retry", "T1"])
+    assert retried.exit_code == 0, retried.output
+    assert local_cli.events == [("retry", "T1", "execute", True)]
+
+
+def test_retry_without_phase_requires_recorded_phase_before_dispatch(
+    local_cli, monkeypatch
+):
+    monkeypatch.chdir(local_cli.root)
+
+    result = CliRunner().invoke(main, ["retry", "T1"])
+
+    assert result.exit_code == 2
+    assert "--phase" in result.output
+    assert local_cli.events == []
+
+
+@pytest.mark.parametrize(
+    "origin, expected_provider, expected_repo, expected_host",
+    [
+        ("https://github.com/acme/widget.git", "github", "acme/widget", "github.com"),
+        (
+            "git@gitlab.com:acme/group/widget.git",
+            "gitlab",
+            "acme/group/widget",
+            "gitlab.com",
+        ),
+    ],
+)
+def test_publish_infers_known_forge_provider_from_origin(
+    local_cli, monkeypatch, origin, expected_provider, expected_repo, expected_host
+):
+    seen = []
+    local_cli.workflow.workspace.origin_url = lambda: origin
+
+    def forge(provider, repository, host):
+        seen.append((provider, repository, host))
+        return "bound-forge"
+
+    def publish(task_id, **kwargs):
+        local_cli.events.append(("publish", task_id))
+        local_cli.task.publication = {
+            "url": f"https://{expected_host}/{expected_repo}/1"
+        }
+        return local_cli.task
+
+    monkeypatch.setattr("machinist.local_cli._forge_client", forge)
+    monkeypatch.setattr("machinist.local_cli.publish_task", publish)
+
+    result = CliRunner().invoke(main, ["publish", "T1"])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(expected_provider, expected_repo, expected_host)]
+    assert local_cli.events == [("publish", "T1")]
+
+
+def test_publish_requires_provider_for_self_hosted_origin(local_cli, monkeypatch):
+    local_cli.workflow.workspace.origin_url = lambda: (
+        "https://git.internal.example/acme/widget.git"
+    )
+    monkeypatch.setattr(
+        "machinist.local_cli._forge_client", lambda *a: pytest.fail("no remote calls")
+    )
+
+    result = CliRunner().invoke(main, ["publish", "T1"])
+
+    assert result.exit_code != 0
+    assert "--provider" in result.output
+
+
+def test_start_prompts_interactively_for_missing_objective_and_test_command(
+    local_cli, monkeypatch
+):
+    from machinist.config import ConfigError
+
+    calls = []
+
+    def fake_resolve(root, *, harness_name=None, test_command=None):
+        calls.append(test_command)
+        if test_command is None:
+            raise ConfigError("provide --test-cmd for this repository")
+        return MachinistConfig()
+
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: True)
+    monkeypatch.setattr("machinist.local_cli.resolve_local_config", fake_resolve)
+    monkeypatch.setattr(
+        "machinist.local_cli.ensure_local_config", lambda *a, **k: MachinistConfig()
+    )
+
+    result = CliRunner().invoke(
+        main,
+        ["start"],
+        input="Add health check\npytest -q\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls == [None, "pytest -q"]
+    assert local_cli.events[0][:2] == ("start", "Add health check")

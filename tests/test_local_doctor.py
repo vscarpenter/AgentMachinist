@@ -594,3 +594,13 @@ def test_readiness_names_the_resolved_harness_and_required_gate_commands(repo):
     assert checks["harness"].detail == "codex at /bin/codex"
     gate_command = resolve_local_config(repo, which=which).tests.command
     assert checks["test gate"].detail == f"1 required gate: {gate_command}"
+
+
+def test_git_author_warning_includes_inline_setup_command(repo):
+    git(repo, "config", "--unset", "user.email")
+
+    report = run_local_doctor(repo, which=which, runner=probe_runner([]))
+
+    check = checks_by_name(report)["Git author"]
+    assert check.level is CheckLevel.WARN
+    assert "git config" in check.detail
