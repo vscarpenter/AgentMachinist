@@ -1093,6 +1093,83 @@ class LimitsConfig(StrictModel):
         )
 
 
+IMMUTABLE_PROTECTED_PATHS: tuple[str, ...] = (
+    "machinist.yaml",
+    ".machinist/**",
+)
+DEFAULT_PROTECTED_PATHS: tuple[str, ...] = (
+    "machinist.yaml",
+    ".machinist/**",
+    ".github/workflows/**",
+    ".gitlab-ci.yml",
+    "**/migrations/**",
+    "**/auth/**",
+    "**/billing/**",
+    "infra/**",
+    "terraform/**",
+    "pyproject.toml",
+    "uv.lock",
+    "package.json",
+    "package-lock.json",
+    "Cargo.lock",
+)
+
+
+def _normalize_protected_path_pattern(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("protected_paths entries must be strings")
+    if (
+        not value
+        or not value.strip()
+        or value != value.strip()
+        or "\x00" in value
+        or "\\" in value
+        or any(ord(character) < 32 for character in value)
+    ):
+        raise ValueError(
+            "protected_paths entries must be non-empty repository-relative POSIX globs"
+        )
+    if len(value.encode("utf-8")) > MAX_INSTRUCTION_PATH_BYTES:
+        raise ValueError(
+            f"protected_paths entries cannot exceed {MAX_INSTRUCTION_PATH_BYTES} bytes"
+        )
+    if value.startswith("/") or value.startswith("~") or "//" in value:
+        raise ValueError("protected_paths entries must stay within the repository")
+    parts = value.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        raise ValueError("protected_paths entries must be normalized repository globs")
+    return value
+
+
+class RiskPolicyConfig(StrictModel):
+    """Deterministic diff-size and protected-path tripwires for local candidates."""
+
+    max_diff_lines: int = Field(default=400, strict=True, ge=1, le=1_000_000)
+    max_files_changed: int = Field(default=15, strict=True, ge=1, le=100_000)
+    require_elevated_ack: bool = False
+    protected_paths: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_PROTECTED_PATHS)
+    )
+
+    @field_validator("protected_paths")
+    @classmethod
+    def _safe_protected_paths(cls, value: list[str]) -> list[str]:
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            pattern = _normalize_protected_path_pattern(item)
+            if pattern not in seen:
+                normalized.append(pattern)
+                seen.add(pattern)
+        # Built-in immutable tripwires are always enforced so a Task cannot
+        # silently weaken its own guardrails.
+        for immutable in IMMUTABLE_PROTECTED_PATHS:
+            if immutable not in seen:
+                normalized.append(immutable)
+                seen.add(immutable)
+        return normalized
+
+
 class MachinistConfig(StrictModel):
     version: Literal[1] = 1
     harness: HarnessConfig = Field(default_factory=HarnessConfig)
@@ -1106,6 +1183,7 @@ class MachinistConfig(StrictModel):
     queue: QueueConfig = Field(default_factory=QueueConfig)
     notifications: NotificationConfig = Field(default_factory=NotificationConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
+    risk_policy: RiskPolicyConfig = Field(default_factory=RiskPolicyConfig)
 
     @field_validator("version", mode="before")
     @classmethod
@@ -1164,6 +1242,7 @@ class MachinistConfig(StrictModel):
         spec_source: str | None = None,
         notification_backend: str | None = None,
         notification_events: list[str] | None = None,
+        risk_policy: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Return the sparse, validated configuration written by ``init``."""
         validated = cls.model_validate(
@@ -1174,12 +1253,14 @@ class MachinistConfig(StrictModel):
                 spec_source=spec_source,
                 notification_backend=notification_backend,
                 notification_events=notification_events,
+                risk_policy=risk_policy,
             )
         )
         projection = _starter_projection(
             validated,
             include_notification_backend=notification_backend is not None,
             include_notification_events=notification_events is not None,
+            include_risk_policy=risk_policy is not None,
         )
         # Guard this projection as a persisted protocol, not merely a display.
         cls.model_validate(projection)
@@ -1220,6 +1301,7 @@ def _starter_input(
     spec_source: str | None,
     notification_backend: str | None,
     notification_events: list[str] | None,
+    risk_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     supplied: dict[str, Any] = {
         "version": 1,
@@ -1237,6 +1319,8 @@ def _starter_input(
     )
     if notifications is not None:
         supplied["notifications"] = notifications
+    if risk_policy is not None:
+        supplied["risk_policy"] = risk_policy
     return supplied
 
 
@@ -1259,6 +1343,7 @@ def _starter_projection(
     *,
     include_notification_backend: bool,
     include_notification_events: bool,
+    include_risk_policy: bool = False,
 ) -> dict[str, Any]:
     values = config.model_dump(mode="json")
     projection: dict[str, Any] = {
@@ -1279,6 +1364,16 @@ def _starter_projection(
     )
     if notifications is not None:
         projection["notifications"] = notifications
+    if include_risk_policy:
+        projection["risk_policy"] = {
+            key: values["risk_policy"][key]
+            for key in (
+                "max_diff_lines",
+                "max_files_changed",
+                "require_elevated_ack",
+                "protected_paths",
+            )
+        }
     return projection
 
 

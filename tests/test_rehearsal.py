@@ -215,8 +215,10 @@ def test_rehearsal_plan_models_a_complete_spec():
 
     plan = _FakeHarness().generate_spec("prompt", Path("."))
 
-    assert check_spec(plan) == {
-        "open_questions": None,
-        "missing_sections": [],
-        "hidden_characters": None,
-    }
+    checked = check_spec(plan)
+    assert checked["open_questions"] is None
+    assert checked["missing_sections"] == []
+    assert checked["hidden_characters"] is None
+    assert checked["criteria"]["legacy_unstructured"] is False
+    assert checked["criteria"]["count"] == 3
+    assert checked["criteria"]["warnings"] == []

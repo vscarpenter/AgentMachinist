@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from machinist.config import MachinistConfig
+from machinist.criteria import evaluate_structured_review, parse_spec_criteria
 from machinist.lifecycle import Phase, RunStatus
 from machinist.process import credential_reduced_environment
 from machinist.workspace import Workspace
@@ -281,6 +282,16 @@ def _run_rehearsal(
             )
         if _git(repository, "remote").strip():
             raise ValueError("rehearsal unexpectedly acquired a remote")
+        if not harness_used:
+            verify_rehearsal_verdict_override(
+                spec_text=workflow.workspace.read_at_commit(
+                    spec_sha,
+                    f".machinist/specs/task-{task.number}-spec.md",
+                    max_bytes=local_config.limits.max_spec_chars * 4,
+                ),
+                spec_sha=spec_sha,
+                candidate_sha=task.candidate_sha,
+            )
         reached("local integration complete")
         result = RehearsalResult(
             tuple(transitions),
@@ -369,6 +380,51 @@ def _inspection_checkpoint(
     )
 
 
+def verify_rehearsal_verdict_override(
+    *, spec_text: str, spec_sha: str, candidate_sha: str
+) -> None:
+    """Verify a fake Review returning met=false on AC-2 forces FAIL despite PASS."""
+    spec_criteria = parse_spec_criteria(spec_text).criteria
+    if not any(item.id == "AC-2" for item in spec_criteria):
+        raise ValueError("rehearsal Spec must declare AC-2 for verdict-override check")
+    contradictory = json.dumps(
+        {
+            "schema_version": 1,
+            "verdict": "PASS",
+            "criteria": [
+                {
+                    "id": item.id,
+                    "verify": item.verify,
+                    "met": item.id != "AC-2",
+                    "evidence": (
+                        "Simulated failure on AC-2."
+                        if item.id == "AC-2"
+                        else f"Verified {item.id}."
+                    ),
+                    "gap": "AC-2 regression check unmet."
+                    if item.id == "AC-2"
+                    else None,
+                }
+                for item in spec_criteria
+            ],
+            "findings": [],
+            "summary": "Claimed PASS despite AC-2 being unmet.",
+        }
+    )
+    verdict, _prose = evaluate_structured_review(
+        contradictory,
+        task_id="T1",
+        round_number=1,
+        spec_sha=spec_sha,
+        candidate_sha=candidate_sha,
+        spec_criteria=spec_criteria,
+    )
+    if verdict.verdict != "FAIL" or "unmet_criterion" not in verdict.override_reasons:
+        raise ValueError(
+            "controller failed to override contradictory PASS verdict to FAIL on unmet AC-2"
+        )
+
+
 class _FakeHarness:
     """Only model behavior is simulated; all controller work remains real."""
 
@@ -383,6 +439,10 @@ class _FakeHarness:
             "## Summary\nChange answer() in feature.py to return 2.\n\n"
             "## Requirements\n- answer() returns 2.\n"
             "- The existing regression test asserts 2.\n\n"
+            "## Acceptance Criteria\n"
+            "- [AC-1] answer() in feature.py returns 2. (verify: unit)\n"
+            "- [AC-2] tests/test_feature.py asserts answer() == 2. (verify: unit)\n"
+            "- [AC-3] Standard-library unittest suite passes. (verify: command)\n\n"
             "## Proposed approach\nEdit feature.py and tests/test_feature.py.\n\n"
             "## Risks\nNone beyond the one changed value.\n\n"
             "## Testing plan\nRun the configured unittest gate.\n\n"
@@ -399,7 +459,32 @@ class _FakeHarness:
             raise ValueError("rehearsal candidate does not implement the Spec")
         return json.dumps(
             {
+                "schema_version": 1,
                 "version": 1,
+                "verdict": "PASS",
+                "criteria": [
+                    {
+                        "id": "AC-1",
+                        "verify": "unit",
+                        "met": True,
+                        "evidence": "feature.py returns 2",
+                        "gap": None,
+                    },
+                    {
+                        "id": "AC-2",
+                        "verify": "unit",
+                        "met": True,
+                        "evidence": "tests/test_feature.py asserts 2",
+                        "gap": None,
+                    },
+                    {
+                        "id": "AC-3",
+                        "verify": "command",
+                        "met": True,
+                        "evidence": "controller unittest gate passed",
+                        "gap": None,
+                    },
+                ],
                 "summary": "Candidate matches the rehearsal Spec",
                 "findings": [],
             }

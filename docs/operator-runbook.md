@@ -128,13 +128,27 @@ previous Gates until explicitly updated; packaging and the OS/Python CI matrix
 remain separate verification steps.
 
 Task records and reports are in `.machinist/runs/local/tasks/`; Phase projections
-and history are under `.machinist/runs/local/`. Local setup uses Git's local
+and history are under `.machinist/runs/local/`, and per-Task artifacts
+(`run.json`, `review.json`, `review.md`, and `risk.json`) are projected under
+`.machinist/runs/local/<task>/`. Local setup uses Git's local
 exclude file to keep runtime state untracked. Do not edit Task JSON or delete
 retained recovery Evidence. Review the report path printed by status; the
 candidate ref is `agent/task-1` for `T1` with the default branch prefix.
 
+If local Review fails because the Harness returned malformed or schema-invalid
+JSON, the controller writes the raw output to `.machinist/runs/local/<task>/review.md`
+(and the attempt's `harness-report.txt`), records `review_parse_status: "invalid"`
+and verdict `NEEDS_HUMAN` in `review.json` and `run.json`, and stops the Review
+Phase so a parse failure never masquerades as `PASS`. Inspect the raw output and
+rerun `machinist retry T1 --phase review`.
+
 If integration fails, resolve a dirty checkout or select the recorded base
-branch, then rerun `machinist integrate T1`. A changed base/candidate is a
+branch, then rerun `machinist integrate T1`. When
+`risk_policy.require_elevated_ack: true` is configured and a candidate triggers
+an `ELEVATED` risk tier (`protected_paths`, `max_diff_lines`, or
+`max_files_changed`), inspect the tripwires in `machinist inspect T1` and either
+confirm interactively in a terminal or pass `machinist integrate T1 --ack-elevated`.
+A changed base/candidate is a
 conflict requiring a new decision, not authorization to force a merge. Repeat
 an interrupted integration using its saved intent. For publication failures,
 repeat the same `publish` command; resolve pending publication before amending.

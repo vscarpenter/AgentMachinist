@@ -11,15 +11,27 @@ import hashlib
 import json
 import re
 import subprocess
-from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
 from machinist.config import InstructionResolutionError, MachinistConfig
+from machinist.criteria import (
+    AcceptanceCriterion,
+    StructuredReviewParseError,
+    evaluate_structured_review,
+    invalid_review_verdict,
+    parse_spec_criteria,
+    render_review_markdown,
+)
 from machinist.evidence import EvidenceError, TaskEvidence, validate_repair_evidence
 from machinist.harness import harness_evidence
 from machinist.lifecycle import Phase, RunStatus, TaskLifecycle
+from machinist.local_artifacts import (
+    sync_run_ledger,
+    write_task_json_artifact,
+    write_task_text_artifact,
+)
 from machinist.local_tasks import LocalTask, LocalTaskStore
 from machinist.local_workspace import LocalWorkspace
 from machinist.managed_paths import read_managed_text, write_managed_text
@@ -36,12 +48,12 @@ from machinist.phases.review import (
     _MAX_DIFF_BYTES,
     ReviewPhaseError,
     _prompt_sections,
-    parse_review_report,
 )
 from machinist.phases.spec import render_spec_prompt
 from machinist.phases.workshop_cleanup import finish_workshop_cleanup
 from machinist.process import run_supervised
 from machinist.repair import RepairCancelled, RepairError, verify_with_repair
+from machinist.risk import evaluate_git_risk
 from machinist.runtime_paths import RuntimePathError, write_text_file
 from machinist.transitions import local_fresh_execute_command
 from machinist.verification import (
@@ -113,6 +125,7 @@ def run_local_spec(
         _cancel(cancel_check, "before Spec Task delivery")
         delivered = _deliver_spec(store, task, recovered_sha)
         claim.checkpoint(spec_sha=recovered_sha, local_delivery_completed=True)
+        _sync_ledger(store, delivered, spec_text=spec)
         _cleanup(workspace, path, claim)
         return delivered
     if workspace.branch_sha(task.branch) != expected_ref:
@@ -173,6 +186,7 @@ def run_local_spec(
         raise LocalPhaseError("local Spec ref does not match its committed SHA")
     delivered = _deliver_spec(store, task, committed)
     claim.checkpoint(local_delivery_completed=True)
+    _sync_ledger(store, delivered, spec_text=spec)
     _cleanup(workspace, path, claim)
     return delivered
 
@@ -244,10 +258,24 @@ def run_local_execute(
         ):
             raise LocalPhaseError("recovered implementation changed its approved Spec")
         _cancel(cancel_check, "before candidate Task delivery")
-        delivered = _deliver_candidate(store, task, implementation_sha)
+        risk = evaluate_git_risk(
+            store.repo_root,
+            workspace,
+            base_sha=task.base_sha,
+            spec_sha=spec_sha,
+            candidate_sha=implementation_sha,
+            task_spec_path=spec_path(task),
+            policy=config.risk_policy,
+        ).as_dict()
+        claim.checkpoint(risk_report=risk)
+        delivered = _deliver_candidate(
+            store, task, implementation_sha, risk_report=risk
+        )
+        write_task_json_artifact(store.repo_root, delivered.id, "risk.json", risk)
         claim.checkpoint(
             implementation_sha=implementation_sha, local_delivery_completed=True
         )
+        _sync_ledger(store, delivered, spec_text=spec, risk_override=risk)
         _cleanup(workspace, path, claim)
         return delivered
     if workspace.branch_sha(task.branch) != spec_sha:
@@ -268,6 +296,7 @@ def run_local_execute(
             verification_report=None,
             local_verified_snapshot=None,
             repair=None,
+            risk_report=None,
         )
     if _read_spec(path, task, config) != spec:
         raise LocalPhaseError(
@@ -364,8 +393,20 @@ def run_local_execute(
         raise LocalPhaseError(
             "local candidate ref does not match the verified implementation"
         )
-    delivered = _deliver_candidate(store, task, implementation_sha)
+    risk = evaluate_git_risk(
+        store.repo_root,
+        workspace,
+        base_sha=task.base_sha,
+        spec_sha=spec_sha,
+        candidate_sha=implementation_sha,
+        task_spec_path=spec_path(task),
+        policy=config.risk_policy,
+    ).as_dict()
+    claim.checkpoint(risk_report=risk)
+    delivered = _deliver_candidate(store, task, implementation_sha, risk_report=risk)
+    write_task_json_artifact(store.repo_root, delivered.id, "risk.json", risk)
     claim.checkpoint(local_delivery_completed=True)
+    _sync_ledger(store, delivered, spec_text=spec, risk_override=risk)
     _cleanup(workspace, path, claim)
     return delivered
 
@@ -532,28 +573,51 @@ def run_local_review(
         raise LocalPhaseError("local candidate changed before Review")
     evidence = _execute_evidence(task, store, execute_evidence)
     old_report = previous.get("review_report")
+    assert task.spec_sha is not None
     if previous.get("reviewed_sha") == candidate and isinstance(old_report, dict):
-        report = _report_payload(parse_review_report(json.dumps(old_report)), candidate)
+        spec = workspace.read_at_commit(
+            task.spec_sha, spec_path(task), max_bytes=config.limits.max_spec_chars * 4
+        )
+        spec_criteria = parse_spec_criteria(spec).criteria
+        verdict, _prose = evaluate_structured_review(
+            json.dumps(old_report),
+            task_id=task.id,
+            round_number=claim.attempt,
+            spec_sha=task.spec_sha,
+            candidate_sha=candidate,
+            spec_criteria=spec_criteria,
+        )
+        report = verdict.as_task_review_report()
         path = _recover_delivery(workspace, task, previous, candidate, candidate)
         _cancel(cancel_check, "before Review report delivery")
-        delivered = _deliver_review(store, task, report, claim)
+        delivered = _deliver_review(
+            store,
+            task,
+            report,
+            claim,
+            review_json=verdict.as_review_json(),
+            spec_text=spec,
+        )
         _cleanup(workspace, path, claim)
         return delivered
     path = _provision(workspace, task, claim, Phase.REVIEW, candidate)
     spec = _read_spec(path, task, config)
-    assert task.spec_sha is not None
     if spec != workspace.read_at_commit(
         task.spec_sha, spec_path(task), max_bytes=config.limits.max_spec_chars * 4
     ):
         raise LocalPhaseError("local candidate changed its approved Spec")
+    spec_criteria = parse_spec_criteria(spec).criteria
     diff = workspace.diff_against(path, task.spec_sha, max_bytes=_MAX_DIFF_BYTES)
     instructions = config.resolve_instructions("review", path)
     claim.checkpoint(**config.instructions.evidence("review", instructions))
-    prompt = _prompt_sections(
-        task.number, task, spec, json.dumps(evidence, sort_keys=True), diff
-    ).replace(f"## Task #{task.number}:", f"## Local Task {task.id}:")
-    if instructions:
-        prompt += f"\n\n## Repository Review instructions\n\n{instructions}"
+    prompt = _local_review_prompt(
+        task,
+        spec=spec,
+        spec_criteria=spec_criteria,
+        evidence=json.dumps(evidence, sort_keys=True),
+        diff=diff,
+        instructions=instructions,
+    )
     before = workspace.capture_harness_state(path)
     _cancel(cancel_check, "before independent Review")
     claim.checkpoint(harness=harness_evidence(harness, profile="review"))
@@ -565,13 +629,44 @@ def run_local_review(
         workspace.assert_harness_state(path, before, read_only=True)
     saved = _save_review_output(claim, output)
     try:
-        parsed = parse_review_report(output)
-    except ReviewPhaseError as exc:
+        verdict, prose = evaluate_structured_review(
+            "" if output is None else str(output),
+            task_id=task.id,
+            round_number=claim.attempt,
+            spec_sha=task.spec_sha,
+            candidate_sha=candidate,
+            spec_criteria=spec_criteria,
+        )
+    except StructuredReviewParseError as exc:
+        raw_text = "" if output is None else str(output)
+        invalid = invalid_review_verdict(
+            task_id=task.id,
+            round_number=claim.attempt,
+            spec_sha=task.spec_sha,
+            candidate_sha=candidate,
+            error=str(exc),
+        )
+        write_task_text_artifact(store.repo_root, task.id, "review.md", raw_text)
+        write_task_json_artifact(
+            store.repo_root, task.id, "review.json", invalid.as_review_json()
+        )
+        claim.checkpoint(
+            review_verdict="NEEDS_HUMAN",
+            review_parse_status="invalid",
+        )
+        _sync_ledger(
+            store,
+            task,
+            spec_text=spec,
+            review_override=invalid.as_review_json(),
+        )
         raise ReviewPhaseError(f"{exc}; raw Review output saved at {saved}") from exc
-    report = _report_payload(parsed, candidate)
+    report = verdict.as_task_review_report()
     claim.checkpoint(
         reviewed_sha=candidate,
         review_report=report,
+        review_verdict=verdict.verdict,
+        review_parse_status=verdict.review_parse_status,
         finding_counts={
             level: sum(item["severity"] == level for item in report["findings"])
             for level in ("high", "medium", "low")
@@ -580,7 +675,15 @@ def run_local_review(
     if workspace.branch_sha(task.branch) != candidate:
         raise LocalPhaseError("local candidate changed during Review")
     _cancel(cancel_check, "before Review report delivery")
-    delivered = _deliver_review(store, task, report, claim)
+    delivered = _deliver_review(
+        store,
+        task,
+        report,
+        claim,
+        review_json=verdict.as_review_json(),
+        prose=prose,
+        spec_text=spec,
+    )
     _cleanup(workspace, path, claim)
     return delivered
 
@@ -660,9 +763,16 @@ def _begin(
                 harness_completed=False,
                 change_summary=None,
                 repair=None,
+                risk_report=None,
             )
         else:
-            clearing.update(reviewed_sha=None, review_report=None, finding_counts=None)
+            clearing.update(
+                reviewed_sha=None,
+                review_report=None,
+                review_verdict=None,
+                review_parse_status=None,
+                finding_counts=None,
+            )
         claim.checkpoint(**clearing)
     claim.checkpoint(
         local_task_id=task.id,
@@ -893,14 +1003,21 @@ def _deliver_spec(store, task, sha):
         spec_sha=sha,
         approval=None,
         review_report=None,
+        risk_report=None,
         integration=None,
     )
 
 
-def _deliver_candidate(store, task, sha):
-    if task.candidate_sha == sha:
+def _deliver_candidate(store, task, sha, *, risk_report=None):
+    if task.candidate_sha == sha and task.risk_report == risk_report:
         return task
-    return store.update(task, candidate_sha=sha, review_report=None, integration=None)
+    return store.update(
+        task,
+        candidate_sha=sha,
+        review_report=None,
+        risk_report=risk_report,
+        integration=None,
+    )
 
 
 def _execute_evidence(task, store, supplied):
@@ -940,51 +1057,98 @@ def _save_review_output(claim, output: object) -> Path:
     return saved
 
 
-def _report_payload(report, sha):
-    return {
-        "version": report.version,
-        "summary": report.summary,
-        "findings": [asdict(item) for item in report.findings],
-        "reviewed_sha": sha,
-        "completed": True,
-    }
+def _local_review_prompt(
+    task: LocalTask,
+    *,
+    spec: str,
+    spec_criteria: tuple[AcceptanceCriterion, ...],
+    evidence: str,
+    diff: str,
+    instructions: str,
+) -> str:
+    base = _prompt_sections(task.number, task, spec, evidence, diff).replace(
+        f"## Task #{task.number}:", f"## Local Task {task.id}:"
+    )
+    criteria_guidance = (
+        "\n\n## Structured Verdict Contract\n\n"
+        "Inspect the code, diff, and controller Verification output independently; "
+        "never trust any self-reported summary from the implementation Harness.\n"
+        "Output a JSON object (either bare or inside a single ```json fenced block) "
+        "containing:\n"
+        '- "schema_version": 1\n'
+        '- "version": 1\n'
+        '- "verdict": "PASS" | "FAIL" | "NEEDS_HUMAN"\n'
+        '- "criteria": array of objects {"id": "AC-1", "verify": '
+        '"unit"|"e2e"|"command"|"screenshot"|"inspection", "met": true|false, '
+        '"evidence": "...", "gap": null|"..."}\n'
+        '- "findings": array of structured findings (same fields as above)\n'
+        '- "summary": concise one-paragraph summary\n'
+    )
+    if spec_criteria:
+        listed = "\n".join(
+            f"- {item.id} (verify: {item.verify}): {item.text}"
+            for item in spec_criteria
+        )
+        criteria_guidance += (
+            "\nEvery Spec acceptance criterion below MUST appear in criteria[]:\n"
+            f"{listed}\n"
+        )
+    prompt = base + criteria_guidance
+    if instructions:
+        prompt += f"\n\n## Repository Review instructions\n\n{instructions}"
+    return prompt
 
 
-def _deliver_review(store, task, report, claim):
+def _deliver_review(
+    store,
+    task,
+    report,
+    claim,
+    *,
+    review_json: dict[str, Any],
+    prose: str | None = None,
+    spec_text: str | None = None,
+):
     if task.review_report != report:
         task = store.update(task, review_report=report)
-    lines = [
-        f"# Local Task {task.id}: {task.title}",
-        "",
-        f"Candidate: `{task.candidate_sha}`",
-        "",
-        "Independent Review completed. Findings are advisory; human integration is a separate decision.",
-        "",
-        report["summary"],
-        "",
-        f"## Findings ({len(report['findings'])})",
-    ]
-    for finding in report["findings"]:
-        lines.extend(
-            [
-                "",
-                f"### {finding['severity']}: {finding['file']}:{finding['line']}",
-                "",
-                finding["message"],
-                "",
-                f"Remediation: {finding['remediation']}",
-            ]
-        )
-    if not report["findings"]:
-        lines.extend(["", "No findings reported."])
-    path = store.save_report(task, "\n".join(lines) + "\n")
+    assert task.candidate_sha is not None
+    markdown = render_review_markdown(
+        task_id=task.id,
+        title=task.title,
+        candidate_sha=task.candidate_sha,
+        report=report,
+        prose=prose,
+    )
+    path = store.save_report(task, markdown)
+    write_task_text_artifact(store.repo_root, task.id, "review.md", markdown)
+    write_task_json_artifact(store.repo_root, task.id, "review.json", review_json)
     claim.checkpoint(
         reviewed_sha=task.candidate_sha,
         review_report=report,
         local_report_path=str(path),
         local_delivery_completed=True,
     )
+    _sync_ledger(store, task, spec_text=spec_text, review_override=review_json)
     return task
+
+
+def _sync_ledger(
+    store: LocalTaskStore,
+    task: LocalTask,
+    *,
+    spec_text: str | None = None,
+    review_override: dict[str, Any] | None = None,
+    risk_override: dict[str, Any] | None = None,
+) -> None:
+    lifecycle = TaskLifecycle(store.tasks_dir.parent, repo_root=store.repo_root)
+    sync_run_ledger(
+        store.repo_root,
+        task,
+        lifecycle=lifecycle,
+        spec_text=spec_text,
+        review_override=review_override,
+        risk_override=risk_override,
+    )
 
 
 def _cleanup(workspace, path, claim):

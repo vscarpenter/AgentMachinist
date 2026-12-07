@@ -121,7 +121,9 @@ AgentMachinist or the selected CLI checks each of these. See
   persisted consumed budget and an extra-work deadline. Existing custody,
   change-limit, and Verification checks still apply.
 - Explicit retry after a failed Task Run.
-- Fast-forward-only integration from the clean expected base.
+- Fast-forward-only integration from the clean expected base, plus explicit
+  `--ack-elevated` (or interactive terminal confirmation) for `ELEVATED`
+  candidates when `risk_policy.require_elevated_ack: true` is configured.
 
 Enforced means AgentMachinist checks it. It does not mean a hostile process
 running as your OS user cannot work around it.
@@ -134,8 +136,13 @@ Nothing below stops a determined process running as your OS user.
 - Repair must stay within the approved Spec and must not weaken tests or Gates.
   The prompt states this rule; passing checks cannot prove compliance with it.
 - The premise check before publication. No code performs it today.
-- Review findings. They are advice, and the reviewer is local software that may
-  use the same provider as Execute.
+- Review findings and structured `review.json` verdicts. Even with
+  controller-enforced overrides (`met: false` to `FAIL`, missing Spec `AC-n`
+  criteria to `NEEDS_HUMAN`, malformed JSON failing Review closed), Review is
+  advice from local software that may use the same provider as Execute.
+- Deterministic `risk_policy` banners when `require_elevated_ack` is off
+  (the default). `machinist.yaml` and `.machinist/**` are always checked as
+  immutable built-in patterns, surfacing edits to pipeline configuration.
 - A passing Gate, which proves what that suite covers and nothing more.
 
 ## Customizing this policy

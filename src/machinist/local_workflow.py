@@ -13,6 +13,7 @@ from typing import Any
 
 from machinist.cancellation import CancellationStore
 from machinist.config import MachinistConfig
+from machinist.criteria import check_spec_criteria
 from machinist.diagnostics import hidden_characters, sanitize_diagnostic
 from machinist.dispatch import TaskDispatcher
 from machinist.evidence import TaskEvidence
@@ -23,10 +24,17 @@ from machinist.lifecycle import (
     RunStatus,
     TaskLifecycle,
 )
-from machinist.local_tasks import LocalTask, LocalTaskStore
+from machinist.local_artifacts import (
+    extract_review_json,
+    read_task_json_artifact,
+    sync_run_ledger,
+    task_artifact_dir,
+)
+from machinist.local_tasks import LocalTask, LocalTaskError, LocalTaskStore
 from machinist.local_workspace import LocalWorkspace
 from machinist.process import run_supervised
 from machinist.publication import ready_candidate
+from machinist.risk import evaluate_git_risk, format_risk_banner
 from machinist.transitions import (
     LocalTransitionDecision,
     classify_local_task,
@@ -73,6 +81,7 @@ def check_spec(text: str) -> dict[str, Any]:
             name for name in _SPEC_SECTIONS if name.lower() not in sections
         ],
         "hidden_characters": hidden_characters(text),
+        "criteria": check_spec_criteria(text),
     }
 
 
@@ -142,7 +151,9 @@ class LocalWorkflow:
                 f"Created {task.id}. Recover with machinist status {task.id}."
             )
         with self.store.claim(task.id) as task:
-            return self.dispatcher.run_local_spec(task, store=self.store)
+            delivered = self.dispatcher.run_local_spec(task, store=self.store)
+            self._sync_task_ledger(delivered)
+            return delivered
 
     def require_clean_base(self) -> str:
         """Refuse a dirty or detached checkout before any local state is saved."""
@@ -210,6 +221,7 @@ class LocalWorkflow:
             or spec.evidence.get("spec_sha") != task.spec_sha
         ):
             task = self.dispatcher.run_local_spec(task, store=self.store)
+            self._sync_task_ledger(task)
             if not self._approved(task):
                 return task
         if not self._approved(task):
@@ -221,6 +233,7 @@ class LocalWorkflow:
             task = self.dispatcher.run_local_execute(
                 task, store=self.store, resume=resume
             )
+            self._sync_task_ledger(task)
         review = self.lifecycle.record(task.number, Phase.REVIEW)
         if (
             review is None
@@ -228,6 +241,7 @@ class LocalWorkflow:
             or review.evidence.get("reviewed_sha") != task.candidate_sha
         ):
             task = self.dispatcher.run_local_review(task, store=self.store)
+            self._sync_task_ledger(task)
         ready_candidate(task, self.workspace, self.lifecycle)
         return task
 
@@ -284,8 +298,13 @@ class LocalWorkflow:
                 spec_sha=None,
                 approval=None,
                 review_report=None,
+                risk_report=None,
             )
-            return self.dispatcher.run_local_spec(task, store=self.store, revise=True)
+            delivered = self.dispatcher.run_local_spec(
+                task, store=self.store, revise=True
+            )
+            self._sync_task_ledger(delivered)
+            return delivered
 
     def amend(self, task_id: str | int, feedback: str) -> LocalTask:
         if not feedback.strip():
@@ -311,8 +330,13 @@ class LocalWorkflow:
                 spec_sha=None,
                 approval=None,
                 review_report=None,
+                risk_report=None,
             )
-            return self.dispatcher.run_local_spec(task, store=self.store, revise=True)
+            delivered = self.dispatcher.run_local_spec(
+                task, store=self.store, revise=True
+            )
+            self._sync_task_ledger(delivered)
+            return delivered
 
     def retry(
         self, task_id: str | int, *, phase: Phase, resume: bool = True
@@ -333,12 +357,32 @@ class LocalWorkflow:
             self.lifecycle.retry(task.number, phase)
             self.cancellation.clear(task.number)
             if phase is Phase.SPEC:
-                return self.dispatcher.run_local_spec(task, store=self.store)
+                delivered = self.dispatcher.run_local_spec(task, store=self.store)
+                self._sync_task_ledger(delivered)
+                return delivered
             return self._continue(task, resume=resume)
 
-    def integrate(self, task_id: str | int) -> LocalTask:
+    def integrate(self, task_id: str | int, *, ack_elevated: bool = False) -> LocalTask:
         with self.store.claim(task_id) as task:
             candidate = ready_candidate(task, self.workspace, self.lifecycle)
+            risk = evaluate_git_risk(
+                self.repo_root,
+                self.workspace,
+                base_sha=task.base_sha,
+                spec_sha=task.spec_sha,
+                candidate_sha=candidate,
+                task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
+                policy=self.config.risk_policy,
+            ).as_dict()
+            if (
+                risk["tier"] == "elevated"
+                and self.config.risk_policy.require_elevated_ack
+                and not ack_elevated
+            ):
+                raise LocalWorkflowError(
+                    f"{format_risk_banner(risk)}. Elevated risk requires explicit "
+                    f"acknowledgement: rerun 'machinist integrate {task.id} --ack-elevated'."
+                )
             intent = {
                 "base_branch": task.base_branch,
                 "base_sha": task.base_sha,
@@ -366,8 +410,11 @@ class LocalWorkflow:
                     self.store.update(task, integration=None)
                 raise
             task = self.store.update(
-                task, integration={**intent, "observed_sha": observed}
+                task,
+                integration={**intent, "observed_sha": observed},
+                risk_report=risk,
             )
+            self._sync_task_ledger(task, completed_at=task.updated_at)
             return task
 
     @staticmethod
@@ -477,6 +524,9 @@ class LocalWorkflow:
             if task.spec_sha
             else None
         )
+        review_payload = self._status_review(task, records[Phase.REVIEW])
+        risk_payload = self._status_risk(task)
+        ledger_path = task_artifact_dir(self.repo_root, task.id) / "run.json"
         return {
             "id": task.id,
             "title": task.title,
@@ -496,6 +546,9 @@ class LocalWorkflow:
             "candidate_sha": task.candidate_sha,
             "spec": spec,
             "spec_check": check_spec(spec) if spec is not None else None,
+            "review": review_payload,
+            "risk": risk_payload,
+            "run_ledger": str(ledger_path) if ledger_path.is_file() else None,
             "report": str(self.store.report_path(task)) if task.review_report else None,
             "publication": task.publication,
             "integration": task.integration,
@@ -509,6 +562,67 @@ class LocalWorkflow:
             else None,
             "spec_revision": self._spec_revision(task, records[Phase.SPEC]),
         }
+
+    def _sync_task_ledger(
+        self, task: LocalTask, *, completed_at: str | None = None
+    ) -> None:
+        spec_text = None
+        if task.spec_sha:
+            try:
+                spec_text = self.workspace.read_at_commit(
+                    task.spec_sha,
+                    f".machinist/specs/task-{task.number}-spec.md",
+                    max_bytes=self.config.limits.max_spec_chars * 4,
+                )
+            except WorkspaceError:
+                spec_text = None
+        sync_run_ledger(
+            self.repo_root,
+            task,
+            lifecycle=self.lifecycle,
+            spec_text=spec_text,
+            completed_at=completed_at,
+        )
+
+    def _status_review(
+        self, task: LocalTask, record: RunRecord | None
+    ) -> dict[str, Any] | None:
+        if (
+            task.candidate_sha
+            and isinstance(task.review_report, dict)
+            and task.review_report.get("reviewed_sha") == task.candidate_sha
+        ):
+            extracted = extract_review_json(task.review_report)
+            if extracted is not None:
+                return extracted
+        if record is not None and record.status is not RunStatus.SUCCEEDED:
+            ev = TaskEvidence.load(record.evidence)
+            if ev.review_parse_status == "invalid":
+                try:
+                    return read_task_json_artifact(
+                        self.repo_root, task.id, "review.json"
+                    )
+                except LocalTaskError:
+                    return None
+        return None
+
+    def _status_risk(self, task: LocalTask) -> dict[str, Any] | None:
+        if not task.candidate_sha or not self._executed(task):
+            return None
+        if isinstance(task.risk_report, dict):
+            return dict(task.risk_report)
+        try:
+            return evaluate_git_risk(
+                self.repo_root,
+                self.workspace,
+                base_sha=task.base_sha,
+                spec_sha=task.spec_sha,
+                candidate_sha=task.candidate_sha,
+                task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
+                policy=self.config.risk_policy,
+            ).as_dict()
+        except WorkspaceError:
+            return None
 
     def _spec_revision(
         self, task: LocalTask, record: RunRecord | None

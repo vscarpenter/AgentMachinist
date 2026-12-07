@@ -106,6 +106,9 @@ verification, Task Run persistence, and read-only Review apply to both paths.
   read-only Review Task Run must validate and comment on the exact delivered
   implementation head before AgentMachinist marks it ready. Local Review produces its report before
   explicit integration or optional publication becomes eligible.
+- When `risk_policy.require_elevated_ack: true` is configured, local
+  `machinist integrate T1` refuses an `ELEVATED` candidate until the operator
+  passes `--ack-elevated` or confirms interactively in a terminal.
 
 “Enforced” here means AgentMachinist or the selected CLI checks it. It does not
 mean a hostile process with the same OS identity cannot work around it.
@@ -131,6 +134,20 @@ mean a hostile process with the same OS identity cannot work around it.
   advisory. It does not trace a gate through a manifest such as
   `package.json`, and it does not know a Harness's own project files, such as
   `.claude/settings.json`.
+- Deterministic `risk_policy` evaluation flags candidates that touch
+  `protected_paths` or exceed `max_diff_lines` / `max_files_changed` in
+  `risk.json`, `status`, and `inspect`. `machinist.yaml` and `.machinist/**`
+  are always appended as immutable built-in patterns (excluding `.machinist/runs/`
+  and the Task's own unmodified Spec commit). Unless `require_elevated_ack: true`
+  is explicitly enabled, risk banners remain advisory.
+- Local independent Review validates structured `review.json` verdicts
+  (`PASS`, `FAIL`, `NEEDS_HUMAN`) and stamps controller-owned Task and commit
+  identities. The controller deterministically overrides `verdict` to `FAIL`
+  when any criterion has `"met": false`, overrides to `NEEDS_HUMAN` with reason
+  `incomplete_criterion_coverage` when a Spec `AC-n` criterion is omitted, and
+  fails closed on malformed JSON (`review_parse_status: "invalid"`, verdict
+  `NEEDS_HUMAN`, raw output saved to `review.md`). Completed Review findings
+  remain advisory.
 - Removing common forge tokens, including `GH_TOKEN`, `GITHUB_TOKEN`, and
   `GITLAB_TOKEN`, askpass variables, and the SSH agent from
   the harness environment reduces ambient controller authority. Explicitly

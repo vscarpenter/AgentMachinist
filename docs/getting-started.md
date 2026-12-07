@@ -822,7 +822,26 @@ limits:
   max_changed_bytes: 5242880
   denied_paths: [.machinist, secrets]
   allow_binary: false
+risk_policy:
+  max_diff_lines: 400
+  max_files_changed: 15
+  require_elevated_ack: false
+  protected_paths:
+    - machinist.yaml
+    - ".machinist/**"
+    - ".github/workflows/**"
+    - "**/migrations/**"
+    - "**/auth/**"
+    - "**/billing/**"
 ```
+
+`risk_policy` computes deterministic `STANDARD` / `ELEVATED` blast-radius signals
+for local candidates from Git diff statistics and `protected_paths`.
+`machinist.yaml` and `.machinist/**` are always appended as immutable built-in
+patterns even if omitted. When `require_elevated_ack: true` is set, an elevated
+candidate requires `machinist integrate T1 --ack-elevated` (or interactive
+confirmation in a TTY) before local fast-forward integration. `machinist onboard`
+writes starter `risk_policy` defaults matched to detected repository manifests.
 
 Required command failures block candidate delivery and PR readiness. Ordinary
 advisory command failures are preserved as Evidence without blocking delivery,

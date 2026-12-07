@@ -23,6 +23,7 @@ from machinist.config import (
     HarnessPhase,
     MachinistConfig,
 )
+from machinist.criteria import check_spec_criteria, format_criteria_checklist
 from machinist.diagnostics import (
     describe_hidden_characters,
     hidden_characters,
@@ -43,6 +44,7 @@ from machinist.observability import build_run_report
 from machinist.phases.review import ReviewPhaseError, parse_review_report
 from machinist.process import run_supervised
 from machinist.publication import PublicationError, ready_candidate
+from machinist.risk import evaluate_git_risk, format_risk_banner
 from machinist.transitions import classify_local_task, with_pending_cancellation
 from machinist.verification import GateStatus
 from machinist.workspace import Workspace, WorkspaceError
@@ -108,6 +110,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             verification = _verification(execute, "execute")
         diff = None
         task_changes = None
+        risk = None
         review = None
 
         if task.candidate_sha and _current_approval(task):
@@ -122,6 +125,15 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                     candidate["verified"] = True
                     try:
                         diff, task_changes = _exact_diffs(root, workspace, task, config)
+                        risk = evaluate_git_risk(
+                            root,
+                            workspace,
+                            base_sha=task.base_sha,
+                            spec_sha=task.spec_sha,
+                            candidate_sha=task.candidate_sha,
+                            task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
+                            policy=config.risk_policy,
+                        ).as_dict()
                     except WorkspaceError as exc:
                         issues.append(f"Cannot inspect the exact candidate diff: {exc}")
                     review = _exact_review(task, records[Phase.REVIEW], issues)
@@ -231,6 +243,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             "candidate": candidate,
             "diff": diff,
             "task_changes": task_changes,
+            "risk": risk,
             "unplanned_paths": _unplanned_paths(spec, diff),
             "verification": verification,
             "review": review,
@@ -328,7 +341,14 @@ def render_local_inspection(
     if review is None:
         lines.append("No completed Review is bound to this exact candidate.")
     else:
-        lines.extend([f"Reviewed commit: {review['reviewed_sha']}", review["summary"]])
+        lines.append(f"Reviewed commit: {review['reviewed_sha']}")
+        if review.get("verdict"):
+            lines.append(f"Verdict: {review['verdict']}")
+        lines.append(review["summary"])
+        checklist = format_criteria_checklist(review)
+        if checklist:
+            lines.append("Criteria:")
+            lines.extend(f"  {item}" for item in checklist)
         for finding in review["findings"]:
             lines.extend(
                 [
@@ -389,6 +409,9 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
     candidate = payload["candidate"]
     if candidate["sha"]:
         lines.append(f"Candidate commit: {candidate['sha']}")
+    risk = payload.get("risk")
+    if isinstance(risk, dict):
+        lines.append(format_risk_banner(risk))
     changes = payload["task_changes"]
     if changes is None:
         lines.append("Task changes: no verified candidate diff is available.")
@@ -431,10 +454,16 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
         lines.append("Independent Review: no completed exact-candidate report.")
     else:
         counts = review["severity_counts"]
+        verdict_suffix = (
+            f" Verdict: {review['verdict']}." if review.get("verdict") else ""
+        )
         lines.append(
             f"Independent Review: {review['finding_count']} findings "
             f"({counts['high']} high, {counts['medium']} medium, {counts['low']} low); advisory."
+            f"{verdict_suffix}"
         )
+        for item in format_criteria_checklist(review)[:_MAX_SUMMARY_ITEMS]:
+            lines.append(f"  {item}")
         for finding in review["high_findings"]:
             lines.append(
                 f"  High: {_summary_text(finding['file'], limit=120)}:"
@@ -580,6 +609,7 @@ def _saved_spec(
         "truncated": False,
         "command": None,
         "hidden_characters": None,
+        "criteria": None,
     }
     if task.spec_sha is None:
         return result
@@ -612,6 +642,7 @@ def _saved_spec(
         ),
         # Counted in the committed text: the preview above is sanitized.
         hidden_characters=hidden_characters(raw),
+        criteria=check_spec_criteria(raw),
     )
     return result
 
@@ -818,7 +849,7 @@ def _exact_review(
         for finding in parsed.findings
         if finding.severity == "high"
     ][:_MAX_SUMMARY_ITEMS]
-    return {
+    result_review: dict[str, Any] = {
         "completed": True,
         "reviewed_sha": task.candidate_sha,
         "summary": _text(parsed.summary, limit=2_000),
@@ -830,6 +861,39 @@ def _exact_review(
         },
         "high_findings": high_findings,
     }
+    assert isinstance(raw, dict)
+    verdict = raw.get("verdict")
+    if isinstance(verdict, str):
+        result_review["verdict"] = verdict
+    raw_criteria = raw.get("criteria")
+    if isinstance(raw_criteria, list):
+        result_review["criteria"] = [
+            {
+                "id": _text(item.get("id"), limit=40),
+                "verify": _text(item.get("verify"), limit=40),
+                "met": bool(item.get("met")),
+                "evidence": _text(item.get("evidence"), limit=1_000),
+                "gap": _text(item["gap"], limit=500)
+                if isinstance(item.get("gap"), str)
+                else None,
+            }
+            for item in raw_criteria[:_MAX_ITEMS]
+            if isinstance(item, dict)
+        ]
+    override_reasons = raw.get("override_reasons")
+    if isinstance(override_reasons, list):
+        result_review["override_reasons"] = [
+            _text(reason, limit=100) for reason in override_reasons
+        ]
+    missing_criteria = raw.get("missing_criteria")
+    if isinstance(missing_criteria, list):
+        result_review["missing_criteria"] = [
+            _text(cid, limit=40) for cid in missing_criteria
+        ]
+    parse_status = raw.get("review_parse_status")
+    if isinstance(parse_status, str):
+        result_review["review_parse_status"] = parse_status
+    return result_review
 
 
 def _attempt(record: RunRecord, lifecycle: TaskLifecycle) -> dict[str, Any]:

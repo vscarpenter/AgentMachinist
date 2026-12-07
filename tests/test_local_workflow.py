@@ -714,11 +714,12 @@ def test_spec_check_flags_open_questions_and_missing_sections():
             "Out of scope",
         )
     )
-    assert check_spec(complete + "## Open questions\n\nNone.\n") == {
-        "open_questions": None,
-        "missing_sections": [],
-        "hidden_characters": None,
-    }
+    checked = check_spec(complete + "## Open questions\n\nNone.\n")
+    assert checked["open_questions"] is None
+    assert checked["missing_sections"] == []
+    assert checked["hidden_characters"] is None
+    assert checked["criteria"]["legacy_unstructured"] is True
+    assert checked["criteria"]["count"] == 0
     assert (
         check_spec(complete + "## Open questions\n\n- None\n")["open_questions"] is None
     )

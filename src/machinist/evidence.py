@@ -31,8 +31,11 @@ _PHASE_FIELDS = {
     "change_summary": frozenset({"execute"}),
     "verification_report": frozenset({"execute"}),
     "repair": frozenset({"execute"}),
+    "risk_report": frozenset({"execute"}),
     "reviewed_sha": frozenset({"review"}),
     "review_report": frozenset({"review"}),
+    "review_verdict": frozenset({"review"}),
+    "review_parse_status": frozenset({"review"}),
     "review_comment_id": frozenset({"review"}),
 }
 _SHA_FIELDS = frozenset(
@@ -59,6 +62,7 @@ _MAPPING_FIELDS = frozenset(
         "change_summary",
         "verification_report",
         "review_report",
+        "risk_report",
         "repair",
     }
 )
@@ -178,6 +182,18 @@ class TaskEvidence:
     @property
     def repair(self) -> dict[str, EvidenceValue] | None:
         return self._mapping("repair")
+
+    @property
+    def risk_report(self) -> dict[str, EvidenceValue] | None:
+        return self._mapping("risk_report")
+
+    @property
+    def review_verdict(self) -> str | None:
+        return self._string("review_verdict")
+
+    @property
+    def review_parse_status(self) -> str | None:
+        return self._string("review_parse_status")
 
     @property
     def harness(self) -> dict[str, EvidenceValue] | None:

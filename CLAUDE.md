@@ -52,6 +52,16 @@ never-merges rule only for that human-directed local operation.
 - `local_tasks.py` — controller-owned `T1` identities, safe atomic records,
   revision-checked updates, operation Claims, reports, and external provenance
   under `.machinist/runs/local/`. These IDs never alias legacy issue numbers.
+- `criteria.py` — Spec `## Acceptance Criteria` (`AC-n` + `verify` tag) parser
+  with legacy fallback, and deterministic structured Review verdict validator
+  (`PASS`/`FAIL`/`NEEDS_HUMAN`) enforcing consistency (`met: false` -> `FAIL`),
+  coverage (missing `AC-n` -> `NEEDS_HUMAN`), and fail-closed malformed output.
+- `risk.py` — deterministic `risk_policy` POSIX `**` glob matcher, diff-size
+  tripwire evaluator, immutable `machinist.yaml`/`.machinist/**` protection,
+  one-line risk banner formatting, and manifest-aware starter defaults.
+- `local_artifacts.py` — atomic projections for `.machinist/runs/local/<task>/`
+  (`run.json`, `review.json`, `review.md`, `risk.json`) derived from
+  authoritative `LocalTaskStore` and `TaskLifecycle` records.
 - `local_setup.py` — minimal foreground configuration in local runtime storage,
   shared read-only resolution for start/readiness, installed Harness and
   verification discovery, and local Git exclusion only during setup.
@@ -371,7 +381,23 @@ a GitHub Release tagged `v<version>`. The release workflow enforces
 tag/version equality, reruns the suite, smoke-tests the installed wheel
 (including packaged templates), and publishes last.
 
-## Current checkout (2026-12-06)
+## Current checkout (2026-12-07)
+
+- **Unreleased (Deterministic Factory Hardening Phases 1–2):** Spec prompt and
+  parser (`criteria.py`) add evidence-bound `## Acceptance Criteria` (`AC-n`
+  with `(verify: unit|e2e|command|screenshot|inspection)` and legacy fallback).
+  Local independent Review validates structured `review.json` verdicts with
+  deterministic controller overrides (`met: false` -> `FAIL`, missing Spec
+  criteria -> `NEEDS_HUMAN` with `incomplete_criterion_coverage`, malformed
+  output -> raw `review.md` + `review_parse_status: "invalid"` + `NEEDS_HUMAN`).
+  Optional `risk_policy` (`risk.py`) evaluates `max_diff_lines`,
+  `max_files_changed`, and `protected_paths` (always appending immutable
+  `machinist.yaml` and `.machinist/**`), projects `run.json`/`review.json`/
+  `review.md`/`risk.json` under `.machinist/runs/local/<task>/`, renders Risk
+  banners and criteria checklists in `status`/`inspect`, enforces
+  `integrate --ack-elevated` (or interactive TTY confirmation) when
+  `require_elevated_ack: true`, writes manifest-matched starter `risk_policy` on
+  `onboard`, and verifies contradictory `PASS` override in `rehearse`.
 
 - **0.22.0: simpler local CLI ergonomics.** `approve`, `retry`, `amend`,
   `cancel`, and `clean` accept positional `T1` via `resolve_cli_target` (as

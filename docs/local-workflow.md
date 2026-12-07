@@ -192,6 +192,28 @@ script was checked by the edited script. The line is advisory. `inspect T1
 `task_changes.control_path_count`. A gate that runs through a manifest, such as
 `npm test`, is not traced to `package.json`.
 
+### Acceptance criteria, structured Review, and risk tripwires
+
+Specs may declare stable `AC-n` criteria under `## Acceptance Criteria` with an
+explicit `(verify: unit|e2e|command|screenshot|inspection)` tag (targeting three
+to six criteria; Specs without `AC-n` tags remain valid under a legacy fallback
+recorded as `legacy_unstructured_spec` in `run.json`). Local independent Review
+validates structured `review.json` verdicts (`PASS`, `FAIL`, `NEEDS_HUMAN`) and
+enforces deterministic controller overrides: any criterion with `"met": false`
+forces `FAIL`, missing Spec criteria trigger `NEEDS_HUMAN` with reason
+`incomplete_criterion_coverage`, and unparsable Review output persists raw text
+to `review.md` with `review_parse_status: "invalid"` and verdict `NEEDS_HUMAN`.
+
+After Verification, the controller evaluates `risk_policy` (`max_diff_lines`,
+`max_files_changed`, and `protected_paths`, always enforcing `machinist.yaml`
+and `.machinist/**` as immutable built-in patterns) and writes `risk.json`,
+`review.json`, `review.md`, and `run.json` under `.machinist/runs/local/T1/`.
+`machinist status T1` and `machinist inspect T1` render the `Risk:` banner and
+the compact criterion checklist (`[PASS] AC-1 (unit)`). When
+`risk_policy.require_elevated_ack` is `true` and a candidate is `ELEVATED`,
+`machinist integrate T1` requires `--ack-elevated` (or interactive confirmation
+in a terminal) before fast-forwarding the local base branch.
+
 To compare commits directly:
 
 ```sh
