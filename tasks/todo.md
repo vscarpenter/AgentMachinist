@@ -1547,3 +1547,17 @@ user-facing behavior.
 Next for Dependabot bumps that touch `src/machinist/templates/github/`: run
 `machinist sync-workflows` on the PR branch before merging, or the seal goes
 stale again.
+
+## 0.23.0 release (2026-12-07)
+
+Vinny merged PR #92 (Deterministic Factory Hardening Phases 1–2) and asked to
+build and deploy `0.23.0`.
+
+- [x] Bumped `pyproject.toml` and `uv.lock` to `0.23.0`, dated `CHANGELOG.md`,
+  updated current-release statements across README/docs/HTML, and promoted the
+  two `data-release="unreleased"` blocks in `docs/index.html` and
+  `docs/first-run-guide.html` to `data-release="released"`.
+- [x] Verified with `scripts/verify.sh` (workflows, format, lint, types,
+  coverage, wheel + sdist build, and `smoke-wheel.sh`).
+- [x] Merged release prep PR and published GitHub Release `v0.23.0` to trigger
+  PyPI Trusted Publishing.
