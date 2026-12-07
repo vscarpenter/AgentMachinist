@@ -625,3 +625,19 @@ def _process_is_live(pid: int) -> bool:
     )
     state = result.stdout.strip()
     return bool(state) and not state.startswith("Z")
+
+
+def test_supervision_returns_when_the_child_exits_not_at_the_next_poll():
+    # A Task Run makes hundreds of short Git calls; sleeping out a whole poll
+    # after each one added tens of seconds of idle time per Task.
+    started = time.monotonic()
+
+    result = run_supervised(
+        [sys.executable, "-c", "print('done')"],
+        capture_output=True,
+        text=True,
+        poll_interval=5,
+    )
+
+    assert result.stdout == "done\n"
+    assert time.monotonic() - started < 2.5

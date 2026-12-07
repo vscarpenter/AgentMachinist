@@ -124,6 +124,14 @@ class TaskEvidence:
         return self._string("current_stage")
 
     @property
+    def progress_detail(self) -> str | None:
+        return self._string("progress_detail")
+
+    @property
+    def last_progress_at(self) -> str | None:
+        return self._string("last_progress_at")
+
+    @property
     def workspace_path(self) -> str | None:
         return self._string("workspace_path")
 

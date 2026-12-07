@@ -57,8 +57,10 @@ An interrupted operation reconciles that recorded result. The starting named
 branch and commit define the integration base; dirty, changed-base,
 changed-candidate, and non-fast-forward states fail. A local amendment requires
 and starts from the previous completed reviewed candidate, invalidates Approval,
-and creates a new Spec. It is disallowed once integration intent has been saved,
-including when a later integration precondition fails.
+and creates a new Spec. It is disallowed once integration has moved the base
+branch. A refused integration that left the base untouched clears its saved
+intent, so amendment stays available; a base branch that moved since the Task
+started is reported before any intent is saved.
 
 `publication.py` consumes the completed local candidate independently from the
 machine Phases. It checks exact successful Execute and Review Evidence, binds

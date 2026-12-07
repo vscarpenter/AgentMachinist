@@ -1381,6 +1381,19 @@ def test_status_without_any_configuration_points_at_start():
         assert "machinist onboard" in result.output
 
 
+@pytest.mark.parametrize(
+    "arguments", [["status", "--json"], ["status", "--json", "--watch"]]
+)
+def test_status_json_without_any_configuration_is_json(arguments):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        subprocess.run(["git", "init", "-q"], check=True)
+        result = runner.invoke(main, arguments)
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output) == {"configured": False, "tasks": []}
+
+
 def test_status_renders_rows(monkeypatch):
     from machinist.phases.status import StatusRow
 
@@ -3581,7 +3594,7 @@ def test_clean_manages_local_task_workshops_without_root_config(tmp_path):
         assert "Found 2 workspace(s)" in listed.output
         assert "clean --task T1" in listed.output
 
-        one = runner.invoke(main, ["clean", "--task", "T1", "--force"])
+        one = runner.invoke(main, ["clean", "T1", "--force"])
         assert one.exit_code == 0, one.output
         assert "T1" in one.output
         assert not first.exists()

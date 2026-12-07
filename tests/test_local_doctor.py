@@ -113,6 +113,10 @@ def test_pre_adoption_readiness_is_no_origin_no_task_no_writes_and_no_gates(repo
     assert checks["Review Harness compatibility"].level is CheckLevel.PASS
     assert checks["verification commands"].level is CheckLevel.PASS
     assert "not run" in checks["verification execution"].detail
+    # The fresh Workshop check proves the baseline that start will run.
+    assert checks["verification execution"].detail.index("--fresh-workshop") < checks[
+        "verification execution"
+    ].detail.index("--run-gates")
     assert tree(repo) == before
     assert git(repo, "remote") == ""
     assert not (repo / ".machinist").exists()
@@ -590,3 +594,13 @@ def test_readiness_names_the_resolved_harness_and_required_gate_commands(repo):
     assert checks["harness"].detail == "codex at /bin/codex"
     gate_command = resolve_local_config(repo, which=which).tests.command
     assert checks["test gate"].detail == f"1 required gate: {gate_command}"
+
+
+def test_git_author_warning_includes_inline_setup_command(repo):
+    git(repo, "config", "--unset", "user.email")
+
+    report = run_local_doctor(repo, which=which, runner=probe_runner([]))
+
+    check = checks_by_name(report)["Git author"]
+    assert check.level is CheckLevel.WARN
+    assert "git config" in check.detail

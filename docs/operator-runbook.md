@@ -32,8 +32,10 @@ externally. Local Review always runs.
 Failed Phases require `machinist retry --task T1 --phase execute` (or
 `--phase spec`/`--phase review`). Local retry runs immediately, clears
 cancellation, and resumes Execute edits by default; `--fresh` chooses a fresh
-Workshop. Local Execute resume requires the retained bytes to match the failure
-checkpoint. If you change the configured Gates, limits, instruction overlays,
+Workshop. Local Execute resume skips a completed Harness and reruns Gates on the
+same bytes, so it requires the retained bytes to match the failure checkpoint.
+When a Gate failed after the Harness finished, or resume is refused, the printed
+next action is `machinist retry --task T1 --phase execute --fresh`. If you change the configured Gates, limits, instruction overlays,
 or enabled repair settings, use
 `machinist retry --task T1 --phase execute --fresh`; those inputs invalidate
 the matching recovery checkpoint. Inspect retained local edits without changing

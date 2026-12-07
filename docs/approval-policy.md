@@ -22,8 +22,8 @@ Nothing else.
 
 It does not extend to:
 
-- A revised Spec. Revising the Spec invalidates the Approval. Approve the new
-  full SHA.
+- A new Spec commit from `revise` or `amend`. Approve the new full SHA.
+  `revise` runs only before Approval; after it, `amend` the finished candidate.
 - The same Spec in another repository. Local Approval records also belong to
   the original controller checkout.
 - Integration. `machinist integrate T1` is a separate human decision.

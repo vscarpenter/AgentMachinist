@@ -118,11 +118,12 @@ machinist inspect T1
 machinist integrate T1
 ```
 
-**Available since 0.16.0:** Completion output supplies the next activity and a command
-using your saved Task ID. Read the Spec before copying its exact Approval
+Completion output supplies the next activity and a command
+using your saved Task ID (in interactive terminals, `machinist start` also prompts for a missing objective or test command).
+Read the Spec before copying its exact Approval
 command, and inspect the candidate and Review report before integration.
-Successful integration reports completion and presents publication as optional,
-with an explicit `--provider github` or `--provider gitlab` command.
+Successful integration reports completion and presents publication as optional
+(`machinist publish T1` infers `github` or `gitlab` from `github.com` / `gitlab.com` origins; pass `--provider` for self-hosted instances).
 
 First start uses configured Harness profiles and required Verification Gates
 when present, otherwise it discovers an installed Harness with support for
@@ -149,20 +150,20 @@ changed-baseline cases.
 
 Integration is explicitly requested and requires the clean expected base and
 exact reviewed candidate to permit a fast-forward. It does not push or merge
-remotely. Use `machinist publish T1 --provider github` or
-`machinist publish T1 --provider gitlab` when you choose to share that candidate.
+remotely. Use `machinist publish T1` (or pass `--provider github` / `--provider gitlab`
+for custom hosts) when you choose to share that candidate.
 See the [local workflow guide](local-workflow.md) for issue import, file/stdin
 input, amendments, exact-SHA Approval, and publication recovery.
 
 With local configuration present, `machinist status` lists local Tasks and
 `machinist status T1 --json` reads one Task without forge requests. `machinist continue T1`
 advances eligible Phases but never grants Approval or silently retries a
-failure. Local retry runs immediately and resumes Execute by default:
+failure. Local `approve`, `retry`, `amend`, `cancel`, and `clean` also accept `T1` positionally (`--task T1` stays supported), and `retry T1` infers the stopped Phase automatically. Local retry runs immediately and resumes Execute by default:
 
 ```sh
-machinist retry --task T1 --phase execute
-machinist retry --task T1 --phase execute --fresh
-machinist amend --task T1 --feedback "Also name the rejected timezone value."
+machinist retry T1
+machinist retry T1 --phase execute --fresh
+machinist amend T1 --feedback "Also name the rejected timezone value."
 ```
 
 Local amendment requires a completed, verified and reviewed candidate and
@@ -777,6 +778,13 @@ Paths are ordered, UTF-8, repository-relative files. AgentMachinist rejects
 path escapes, duplicate resolutions, NUL bytes, excessive files, and an
 oversized combined overlay before invoking a harness.
 
+When the first local `start` creates saved settings and the committed `HEAD`
+has an `AGENTS.md` of at most 100,000 bytes, the saved settings list it under
+`paths` for all three Phases and the receipt says so. This happens only when no
+`instructions` were configured. `CLAUDE.md` is never added on its own. To stop
+using the file, run `machinist config set --local instructions.execute.paths
+'[]'` and the same for `spec` and `review`.
+
 ## Verification gates and change limits
 
 This repository's root `machinist.yaml` now uses ordered required check-only
@@ -999,9 +1007,14 @@ clears its cancellation marker.
 
 ## Notifications and safety limits
 
-Notification delivery belongs to the legacy GitHub command/watcher workflow.
-Foreground local commands print progress and results in the terminal.
-Notifications are best-effort and never turn a successful Task into a failure.
+The legacy GitHub watcher sends notifications as it works. Foreground local
+commands print progress in the terminal, and when `start`, `revise`, `approve`,
+`continue`, `retry`, or `amend` ends they send one notification through the same
+settings: `spec_ready` when a plan waits for Approval, `pr_ready` when a
+reviewed change waits for integration, and `failure` when the command stopped.
+The default events list holds only `failure`; add the others to hear about
+finished work. Notifications are best-effort and never turn a successful Task
+into a failure.
 Choose events from `failure`, `spec_ready`, `approval_stale`, and `pr_ready`:
 
 ```yaml

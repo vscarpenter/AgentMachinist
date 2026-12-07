@@ -80,12 +80,14 @@ from machinist.live_status import StatusSnapshot, iter_status_snapshots
 from machinist.local_cli import (
     amend_local,
     approve_local,
+    approve_local_missing_sha_hint,
     cancel_local,
     has_local_configuration,
     load_local_config,
     local_status,
     read_body_file,
     register_local_commands,
+    resolve_cli_target,
     retry_local,
     validate_task_id,
 )
@@ -560,13 +562,13 @@ _COMMAND_GROUPS: list[tuple[str, list[str]]] = [
         "Local Tasks — plan, check, and accept",
         [
             "start",
+            "status",
             "revise",
-            "inspect",
             "approve",
             "continue",
+            "inspect",
             "integrate",
             "publish",
-            "status",
             "amend",
             "retry",
             "cancel",
@@ -1261,9 +1263,16 @@ def rehearse(use_harness: bool, guided: bool = False) -> None:
         click.echo(
             f"Rehearsal paused at {result.stopped_at}; sample retained at {result.workspace}."
         )
+        sample = shlex.quote(str(result.workspace / "repository"))
         click.echo(
-            "Inspect the saved files, or rerun machinist rehearse --guided for a new sample."
+            f"Inspect it with: cd {sample} && machinist inspect {result.task_id}"
         )
+        click.echo(
+            "Read commands work there. Commands that run Phases would use your "
+            "configured Harness and its quota, because the fake Harness exists "
+            "only inside the rehearsal."
+        )
+        click.echo("Rerun machinist rehearse --guided for a new sample.")
         return
     click.echo(f"Rehearsal passed ({mode}).")
     click.echo("Next: in your project, run machinist doctor --local --fresh-workshop.")
@@ -1879,6 +1888,7 @@ def config_set(
 
 
 @main.command()
+@click.argument("target", required=False)
 @click.option(
     "--issue", "issue_target", type=int, help="Approve by source issue number."
 )
@@ -1886,20 +1896,20 @@ def config_set(
 @click.option("--task", "task_target", help="Approve a local Task such as T1.")
 @click.option("--spec-sha", help="Exact local Spec SHA displayed by start or status.")
 def approve(
+    target: str | None,
     issue_target: int | None,
     pr_target: int | None,
     task_target: str | None = None,
     spec_sha: str | None = None,
 ) -> None:
-    """Approve a local Spec with --task/--spec-sha, or a GitHub --issue/--pr."""
-    if task_target is not None:
+    """Approve a local Spec with T1/--spec-sha, or a GitHub --issue/--pr."""
+    _, resolved_task = resolve_cli_target(target, task_target, allow_issue_number=False)
+    if resolved_task is not None:
         if issue_target is not None or pr_target is not None:
             raise click.UsageError("--task cannot be combined with --issue or --pr")
         if spec_sha is None:
-            raise click.UsageError(
-                "local Approval requires --spec-sha from the displayed Spec"
-            )
-        approve_local(task_target, spec_sha)
+            raise click.UsageError(approve_local_missing_sha_hint(resolved_task))
+        approve_local(resolved_task, spec_sha)
         return
     if spec_sha is not None:
         raise click.UsageError("--spec-sha requires --task")
@@ -1940,14 +1950,14 @@ def approve(
 
 
 @main.command()
-@click.argument("issue_number", type=click.IntRange(min=1), required=False)
+@click.argument("target", required=False)
 @click.option(
     "--task", "task_target", help="Retry a local Task such as T1 in the foreground."
 )
 @click.option(
     "--phase",
     type=click.Choice([phase.value for phase in Phase]),
-    help="Failed Phase to retry.",
+    help="Failed Phase to retry (inferred automatically for local Tasks).",
 )
 @click.option(
     "--run",
@@ -1958,7 +1968,11 @@ def approve(
 @click.option(
     "--resume",
     is_flag=True,
-    help="Resume the retained Execute Workshop and preserve its manual changes.",
+    help=(
+        "Resume the retained Execute Workshop from its checkpoint: a completed "
+        "Harness is skipped and Verification reruns on the same bytes. Refused "
+        "if the retained bytes changed; use --fresh then."
+    ),
 )
 @click.option(
     "--fresh",
@@ -1979,7 +1993,7 @@ def approve(
 )
 @click.option("--model", help="Use this model for this local retry only; not saved.")
 def retry(
-    issue_number: int | None,
+    target: str | None,
     phase: str | None,
     run_now: bool,
     resume: bool,
@@ -1991,19 +2005,22 @@ def retry(
     """Make a failed Task Run eligible for one explicit retry."""
     if resume and fresh:
         raise click.UsageError("--resume and --fresh are mutually exclusive")
+    issue_number, resolved_task = resolve_cli_target(
+        target, task_target, allow_issue_number=True, min_issue_number=1
+    )
     choosing_harness = harness_name is not None or model is not None
-    if choosing_harness and task_target is None:
+    if choosing_harness and resolved_task is None:
         raise click.UsageError("--harness and --model apply only to local Tasks")
     # A resumed Execute would mix one Harness's retained edits with another's.
     if choosing_harness and phase == Phase.EXECUTE.value and not fresh:
         raise click.UsageError(
             "--harness and --model with --phase execute require --fresh"
         )
-    if task_target is not None:
+    if resolved_task is not None:
         if issue_number is not None:
             raise click.UsageError("--task cannot be combined with an issue number")
         retry_local(
-            task_target,
+            resolved_task,
             phase,
             resume=not fresh,
             harness_name=harness_name,
@@ -2476,7 +2493,7 @@ def _read_feedback_file(path: Path) -> str:
 
 
 @main.command()
-@click.argument("issue_number", type=int, required=False)
+@click.argument("target", required=False)
 @click.option(
     "--task",
     "task_target",
@@ -2489,21 +2506,24 @@ def _read_feedback_file(path: Path) -> str:
     help="Read operator feedback from a UTF-8 file.",
 )
 def amend(
-    issue_number: int | None,
+    target: str | None,
     feedback: str | None,
     feedback_file: Path | None,
     task_target: str | None = None,
 ) -> None:
     """Rework a reviewed local candidate or a GitHub PR from explicit feedback."""
-    if (task_target is None) == (issue_number is None):
-        raise click.UsageError("provide exactly one issue number or --task T<number>")
+    issue_number, resolved_task = resolve_cli_target(
+        target, task_target, allow_issue_number=True
+    )
+    if (resolved_task is None) == (issue_number is None):
+        raise click.UsageError("provide a Task ID like T1 or an issue number")
     if (feedback is None) == (feedback_file is None):
         raise click.UsageError("provide exactly one of --feedback or --feedback-file")
     if feedback_file is not None:
         feedback = _read_feedback_file(feedback_file)
     assert feedback is not None
-    if task_target is not None:
-        amend_local(task_target, feedback)
+    if resolved_task is not None:
+        amend_local(resolved_task, feedback)
         return
     assert issue_number is not None
     try:
@@ -2650,7 +2670,7 @@ def _deliver_notification(
 
 
 @main.command()
-@click.argument("issue_number", type=int, required=False)
+@click.argument("target", required=False)
 @click.option(
     "--task", "task_target", help="Cancel or clear cancellation for a local Task."
 )
@@ -2662,16 +2682,19 @@ def _deliver_notification(
 )
 @click.option("--clear", is_flag=True, help="Clear a prior cancellation request.")
 def cancel(
-    issue_number: int | None,
+    target: str | None,
     reason: str,
     clear: bool,
     task_target: str | None = None,
 ) -> None:
     """Cancel an active supervised Task or prevent its next dispatch."""
-    if (task_target is None) == (issue_number is None):
-        raise click.UsageError("provide exactly one issue number or --task T<number>")
-    if task_target is not None:
-        cancel_local(task_target, reason, clear=clear)
+    issue_number, resolved_task = resolve_cli_target(
+        target, task_target, allow_issue_number=True
+    )
+    if (resolved_task is None) == (issue_number is None):
+        raise click.UsageError("provide a Task ID like T1 or an issue number")
+    if resolved_task is not None:
+        cancel_local(resolved_task, reason, clear=clear)
         return
     assert issue_number is not None
     try:
@@ -2774,6 +2797,7 @@ def queue_show(as_json: bool) -> None:
 
 
 @main.command()
+@click.argument("target", required=False)
 @click.option(
     "--issue",
     "issue_number",
@@ -2793,9 +2817,14 @@ def queue_show(as_json: bool) -> None:
     "--force", is_flag=True, help="Force removal of uncommitted or dirty workspaces."
 )
 def clean(
-    issue_number: int | None, task_id: str | None, all_workspaces: bool, force: bool
+    target: str | None,
+    issue_number: int | None,
+    task_id: str | None,
+    all_workspaces: bool,
+    force: bool,
 ) -> None:
     """Remove retained or stale workspaces under workspace.root."""
+    _, task_id = resolve_cli_target(target, task_id, allow_issue_number=False)
     if issue_number is not None and task_id is not None:
         raise click.UsageError("--issue and --task cannot be combined")
     try:
@@ -3106,9 +3135,12 @@ def status(
             task_id, as_json=as_json, watch=watch_status, interval=status_interval
         )
         return
-    if not (local_only or all_repositories or watch_status) and not (
-        _root_config_present()
-    ):
+    unconfigured = not (local_only or all_repositories) and not _root_config_present()
+    if unconfigured and as_json:
+        # A JSON client gets JSON, even before the first local Task exists.
+        click.echo(json.dumps({"configured": False, "tasks": []}, sort_keys=True))
+        return
+    if unconfigured and not watch_status:
         click.echo(
             "No local Tasks. Start one with 'machinist start OBJECTIVE' in a Git "
             "repository. For GitHub automation, run 'machinist onboard'."

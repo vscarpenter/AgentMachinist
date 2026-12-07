@@ -9,14 +9,25 @@ committed source or raw logs.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from dataclasses import asdict
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from machinist.config import ConfigError
-from machinist.diagnostics import sanitize_diagnostic
+from machinist.cancellation import CancellationError, CancellationStore
+from machinist.config import (
+    CONFIG_FILENAME,
+    ConfigError,
+    HarnessPhase,
+    MachinistConfig,
+)
+from machinist.diagnostics import (
+    describe_hidden_characters,
+    hidden_characters,
+    sanitize_diagnostic,
+)
 from machinist.evidence import EvidenceError, TaskEvidence
 from machinist.lifecycle import (
     LifecycleError,
@@ -32,7 +43,7 @@ from machinist.observability import build_run_report
 from machinist.phases.review import ReviewPhaseError, parse_review_report
 from machinist.process import run_supervised
 from machinist.publication import PublicationError, ready_candidate
-from machinist.transitions import classify_local_task
+from machinist.transitions import classify_local_task, with_pending_cancellation
 from machinist.verification import GateStatus
 from machinist.workspace import Workspace, WorkspaceError
 
@@ -65,8 +76,14 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
         runs = build_run_report(lifecycle, issue=task.number)
         records: dict[Phase, RunRecord | None] = {phase: None for phase in Phase}
         records.update({record.phase: record for record in runs.current})
-        decision = classify_local_task(
-            task, records=records, claim_held=lifecycle.claim_held(task.number)
+        claim_held = lifecycle.claim_held(task.number)
+        decision = with_pending_cancellation(
+            classify_local_task(task, records=records, claim_held=claim_held),
+            task.id,
+            pending=CancellationStore(
+                root / ".machinist/runs/local", repo_root=root
+            ).requested(task.number),
+            claim_held=claim_held,
         )
         workspace = LocalWorkspace(root, config.workspace)
         issues: list[str] = []
@@ -104,7 +121,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                 else:
                     candidate["verified"] = True
                     try:
-                        diff, task_changes = _exact_diffs(root, workspace, task)
+                        diff, task_changes = _exact_diffs(root, workspace, task, config)
                     except WorkspaceError as exc:
                         issues.append(f"Cannot inspect the exact candidate diff: {exc}")
                     review = _exact_review(task, records[Phase.REVIEW], issues)
@@ -159,13 +176,15 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             )
         if issues:
             candidate["reviewed"] = False
+        # Clearing a pending cancellation does not repair Evidence, so it must
+        # not hide the problem the way a retry or a running Phase's cancel does.
         recovery_action = decision.next_action.startswith(
             (
                 "machinist retry --task ",
                 "machinist continue ",
                 "machinist cancel --task ",
             )
-        )
+        ) and not decision.next_action.endswith(" --clear")
         state = (
             "evidence unavailable" if issues and not recovery_action else decision.state
         )
@@ -193,20 +212,30 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                     ]
                 )
             )
+        # The run report groups attempts by Phase name; the trim below must
+        # keep the newest attempts across Phases, so order them by time first.
+        history = sorted(
+            runs.history,
+            key=lambda record: (record.started_at, record.phase.value, record.attempt),
+        )
         return {
             "schema_version": 1,
             "task_id": task.id,
             "title": _text(task.title, limit=500),
+            "base_branch": _text(task.base_branch, limit=500),
+            "base_sha": task.base_sha,
+            "branch": _text(task.branch, limit=500),
             "objective": _text(task.body, limit=4_000),
             "state": state,
             "spec": spec,
             "candidate": candidate,
             "diff": diff,
             "task_changes": task_changes,
+            "unplanned_paths": _unplanned_paths(spec, diff),
             "verification": verification,
             "review": review,
             "history": [
-                _attempt(record, lifecycle) for record in runs.history[-_MAX_HISTORY:]
+                _attempt(record, lifecycle) for record in history[-_MAX_HISTORY:]
             ],
             "history_total": len(runs.history),
             "corrupt": corrupt,
@@ -216,6 +245,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             "next_actions": next_actions,
         }
     except (
+        CancellationError,
         ConfigError,
         LocalTaskError,
         LifecycleError,
@@ -415,8 +445,122 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
             lines.append(
                 f"Showing {len(review['high_findings'])} of {counts['high']} high findings in this summary."
             )
+    control = (changes or {}).get("control_paths")
+    if control:
+        shown = ", ".join(
+            f"{_summary_text(entry['path'], limit=200)} ({entry['role']})"
+            for entry in control[:_MAX_SUMMARY_ITEMS]
+        )
+        more = changes["control_path_count"] - _MAX_SUMMARY_ITEMS
+        lines.append(
+            f"Control files changed (advisory): {shown}"
+            + (f" and {more} more" if more > 0 else "")
+        )
+    hidden = (payload.get("spec") or {}).get("hidden_characters")
+    if hidden:
+        lines.append(
+            "Hidden characters in the plan (advisory): "
+            + describe_hidden_characters(hidden)
+        )
+    unplanned = payload.get("unplanned_paths")
+    if unplanned:
+        shown = ", ".join(
+            _summary_text(path, limit=200) for path in unplanned[:_MAX_SUMMARY_ITEMS]
+        )
+        more = len(unplanned) - _MAX_SUMMARY_ITEMS
+        lines.append(
+            f"Not named in the plan (advisory): {shown}"
+            + (f" and {more} more" if more > 0 else "")
+        )
     lines.extend(_next_actions(payload))
     return lines
+
+
+# A file name has a stem of two or more characters and a short extension, so
+# "e.g." and version numbers such as 0.21.0 do not count as named files.
+_FILE_NAME = re.compile(r"[A-Za-z0-9_\-]{2,}\.[A-Za-z][A-Za-z0-9]{0,7}$")
+_PATH_TOKEN = re.compile(r"[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*")
+
+
+def _unplanned_paths(
+    spec: dict[str, Any], diff: dict[str, Any] | None
+) -> list[str] | None:
+    """Changed paths the plan never mentioned, by full path or file name.
+
+    Advisory only: an extra test file should not fail Execute. A plan that
+    names no files says nothing, so this stays quiet rather than flag everything.
+    """
+    text = spec.get("text") if isinstance(spec, dict) else None
+    if not text or diff is None:
+        return None
+    tokens = {
+        token.strip(".")
+        for token in _PATH_TOKEN.findall(text)
+        if "/" in token or _FILE_NAME.search(token.strip("."))
+    }
+    if not tokens:
+        return None
+    names = {PurePosixPath(token).name for token in tokens}
+    return [
+        path
+        for path in diff["changed_files"]
+        if path not in tokens and PurePosixPath(path).name not in names
+    ]
+
+
+# Shell punctuation and quotes that may sit beside a path in a gate command.
+_COMMAND_BREAKS = frozenset(" \t\n;&|()<>\"'`=")
+_SHELL_ESCAPE = re.compile(r"\\(.)")
+
+
+def _names_path(command: str, path: str) -> bool:
+    """True when a gate command names this path: bare, quoted, or escaped.
+
+    The path must stand between shell breaks, so a path that only ends or
+    starts a longer one does not count. Matching the text instead of shell
+    words finds a quoted path with spaces at any nesting depth.
+    """
+    for text in (command, _SHELL_ESCAPE.sub(r"\1", command)):
+        start = text.find(path)
+        while start != -1:
+            end = start + len(path)
+            before = text[:start].removesuffix("./")
+            if (not before or before[-1] in _COMMAND_BREAKS) and (
+                end == len(text) or text[end] in _COMMAND_BREAKS
+            ):
+                return True
+            start = text.find(path, start + 1)
+    return False
+
+
+def _control_paths(config: MachinistConfig, paths: list[str]) -> list[dict[str, str]]:
+    """Changed files that define the checks or instruct later Phases.
+
+    Advisory only. Gates run in the Workshop, so a candidate that edits a gate
+    script was checked by its own edit. A gate file is one a gate command names
+    as a path. A gate that runs through a manifest, such as ``npm test``, is not
+    traced to that manifest, because flagging every manifest edit would be noise.
+    """
+    commands = [gate.command for gate in config.resolved_verification_gates()]
+    instruction_files = {
+        path
+        for phase in HarnessPhase
+        for path in config.instructions.for_phase(phase).paths
+    }
+    found = []
+    for path in paths:
+        if any(_names_path(command, path) for command in commands):
+            role = "gate"
+        elif path in instruction_files:
+            role = "instructions"
+        elif path == CONFIG_FILENAME:
+            role = "configuration"
+        elif path.startswith(".github/workflows/") or path == ".gitlab-ci.yml":
+            role = "workflow"
+        else:
+            continue
+        found.append({"path": path, "role": role})
+    return found
 
 
 def _text(value: object, *, limit: int = 1_000) -> str:
@@ -435,6 +579,7 @@ def _saved_spec(
         "text": None,
         "truncated": False,
         "command": None,
+        "hidden_characters": None,
     }
     if task.spec_sha is None:
         return result
@@ -465,6 +610,8 @@ def _saved_spec(
                 f"{task.spec_sha}:.machinist/specs/task-{task.number}-spec.md",
             ]
         ),
+        # Counted in the committed text: the preview above is sanitized.
+        hidden_characters=hidden_characters(raw),
     )
     return result
 
@@ -494,7 +641,7 @@ def _bound_execute(task: LocalTask, record: RunRecord | None) -> bool:
 
 
 def _exact_diffs(
-    root: Path, local: LocalWorkspace, task: LocalTask
+    root: Path, local: LocalWorkspace, task: LocalTask, config: MachinistConfig
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     assert task.spec_sha and task.candidate_sha
     # Resolution validates exact commit references through the Workshop's
@@ -521,6 +668,8 @@ def _exact_diffs(
     task_refs = (task.base_sha, task.candidate_sha, "--")
     task_names = git._git(root, *controls, "--name-only", "-z", *task_refs)
     task_files = [name for name in task_names.split("\0") if name]
+    # Classified over every Task path, before the display list is trimmed.
+    control = _control_paths(config, task_files)
     text = _text(raw, limit=_MAX_DIFF_CHARS)
     diff = {
         "base_sha": task.spec_sha,
@@ -541,6 +690,11 @@ def _exact_diffs(
         "command": shlex.join(
             ["git", "diff", "--no-ext-diff", "--no-textconv", "--name-only", *task_refs]
         ),
+        "control_paths": [
+            {"path": _text(entry["path"], limit=500), "role": entry["role"]}
+            for entry in control[:_MAX_ITEMS]
+        ],
+        "control_path_count": len(control),
     }
     return diff, task_changes
 

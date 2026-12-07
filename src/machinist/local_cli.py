@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 import click
 
 from machinist.cancellation import CancellationError
-from machinist.config import ConfigError, MachinistConfig
+from machinist.config import ConfigError, MachinistConfig, NotificationEvent
+from machinist.diagnostics import describe_hidden_characters, hidden_characters
 from machinist.forge import (
     ForgeError,
     GitHubForgeClient,
@@ -25,8 +26,9 @@ from machinist.forge import (
 from machinist.gitlab import GitLabClient
 from machinist.harness import HarnessError
 from machinist.init_wizard import BUILT_IN_HARNESSES, HarnessChoice
-from machinist.lifecycle import LifecycleError, Phase
+from machinist.lifecycle import LifecycleError, Phase, TaskLifecycle
 from machinist.local_setup import (
+    AGENTS_FILE,
     ensure_local_config,
     find_repository_root,
     load_local_config,
@@ -36,6 +38,7 @@ from machinist.local_setup import (
 from machinist.local_tasks import LocalTaskError, LocalTaskStore
 from machinist.local_workflow import LocalWorkflow, LocalWorkflowError
 from machinist.managed_paths import ManagedPathError
+from machinist.notify import notify_event
 from machinist.phases.execute import ExecutePhaseError
 from machinist.phases.local import LocalPhaseError
 from machinist.phases.review import ReviewPhaseError
@@ -85,10 +88,53 @@ def local_errors() -> Iterator[None]:
         raise click.ClickException(str(exc)) from exc
 
 
+def is_task_id(value: str) -> bool:
+    """Return whether a CLI target token looks like a local Task ID (T1)."""
+    return _TASK_ID.fullmatch(value) is not None
+
+
 def validate_task_id(value: str) -> str:
-    if _TASK_ID.fullmatch(value) is None:
+    if not is_task_id(value):
         raise click.UsageError("local Task identifier must look like T1")
     return value
+
+
+def resolve_cli_target(
+    target: str | None,
+    task_target: str | None,
+    *,
+    allow_issue_number: bool = True,
+    min_issue_number: int = 1,
+) -> tuple[int | None, str | None]:
+    """Split an optional positional issue-or-Task target from ``--task``."""
+    if target is None:
+        return None, task_target
+    if is_task_id(target):
+        if task_target is not None:
+            raise click.UsageError(
+                "pass the Task ID either positionally or with --task, not both"
+            )
+        return None, target
+    if not allow_issue_number:
+        raise click.UsageError("local Task identifier must look like T1")
+    try:
+        issue_number = int(target)
+    except ValueError as exc:
+        raise click.UsageError(
+            f"'{target}' is not a valid issue number or local Task ID (such as T1)"
+        ) from exc
+    if issue_number < min_issue_number:
+        raise click.UsageError(
+            f"issue number must be >= {min_issue_number} or a local Task ID (such as T1)"
+        )
+    if task_target is not None:
+        raise click.UsageError("--task cannot be combined with an issue number")
+    return issue_number, task_target
+
+
+def stdin_is_interactive() -> bool:
+    """Return True when both stdin and stdout are interactive terminals."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
 
 
 def read_body_file(value: str, *, max_bytes: int = _MAX_BODY_BYTES) -> str:
@@ -157,15 +203,27 @@ def _render_status(
     ):
         if payload.get(key):
             click.echo(f"{label}: {payload[key]}")
+    cancellation = payload.get("cancellation")
+    if cancellation:
+        click.echo(f"Cancellation pending: {cancellation['reason']}")
     if payload.get("error"):
         click.echo(f"Error: {payload['error']}")
     if payload.get("log_dir"):
         click.echo(f"Logs: {payload['log_dir']}")
     if payload["state"] == "awaiting approval":
         click.echo("Read the Spec before approving it.")
-        click.echo(
-            f"Need a different plan? machinist revise {payload['id']} --feedback 'Describe the change'"
-        )
+        _render_spec_check(payload)
+        if payload.get("candidate_sha"):
+            # revise refuses once implementation exists, so do not offer it.
+            branch = payload.get("branch") or "its Task branch"
+            click.echo(
+                "This plan amends the reviewed candidate. Approve it to implement "
+                f"the change. The reviewed candidate stays on {branch}."
+            )
+        else:
+            click.echo(
+                f"Need a different plan? machinist revise {payload['id']} --feedback 'Describe the change'"
+            )
     elif payload["state"] == "ready to integrate":
         click.echo("Inspect the Review report and candidate diff before integrating.")
     elif payload["state"] == "baseline failed":
@@ -191,9 +249,115 @@ def _render_status(
         )
 
 
+# States a long foreground command can end in that are worth a notification.
+_FINISHED_NOTICES = {
+    "awaiting approval": (
+        NotificationEvent.SPEC_READY,
+        "plan ready",
+        "{id}: the plan is ready for your approval.",
+    ),
+    "ready to integrate": (
+        NotificationEvent.PR_READY,
+        "change ready",
+        "{id}: the change passed its checks and Review. Inspect it before integrating.",
+    ),
+}
+
+
+def _notify_finished(workflow: LocalWorkflow, payload: dict[str, Any]) -> None:
+    """Best-effort note that a foreground Phase ended; filtered by config."""
+    notice = _FINISHED_NOTICES.get(payload["state"])
+    if notice is None:
+        return
+    event, label, message = notice
+    notify_event(
+        workflow.config.notifications,
+        event,
+        f"AgentMachinist: {payload['id']} {label}",
+        message.format(id=payload["id"]),
+    )
+
+
+@contextmanager
+def _notify_if_stopped(workflow: LocalWorkflow, task_id: str | None) -> Iterator[None]:
+    try:
+        yield
+    except Exception as exc:
+        notify_event(
+            workflow.config.notifications,
+            NotificationEvent.FAILURE,
+            f"AgentMachinist: {task_id or 'Task'} stopped",
+            str(exc),
+        )
+        raise
+
+
+def _finish(workflow: LocalWorkflow, task_id: str, *, show_spec: bool = False) -> None:
+    payload = workflow.status(task_id)
+    _render_status(payload, show_spec=show_spec)
+    _notify_finished(workflow, payload)
+
+
+def _render_spec_check(payload: dict[str, Any]) -> None:
+    """One advisory receipt line for an unfinished plan; Approval stays open."""
+    check = payload.get("spec_check")
+    if not check:
+        return
+    if check.get("open_questions"):
+        click.echo(
+            "The plan still lists open questions. Settle them before approving, "
+            "or the implementation may stop where the plan is silent."
+        )
+    if check.get("missing_sections"):
+        click.echo(f"The plan is missing: {', '.join(check['missing_sections'])}.")
+    if check.get("hidden_characters"):
+        click.echo(
+            _hidden_text_line("The plan", check["hidden_characters"])
+            + " The Harness reads hidden text, so check where it starts before approving."
+        )
+
+
+def _hidden_text_line(subject: str, found: dict[str, Any]) -> str:
+    """Say how many characters of one text a terminal does not show."""
+    count = found["count"]
+    return (
+        f"{subject} carries {count} character{'' if count == 1 else 's'} "
+        f"a terminal does not show: {describe_hidden_characters(found)}."
+    )
+
+
+def _warn_hidden_text(label: str, text: str) -> None:
+    """Name hidden characters in text bound for the Harness; never alter it."""
+    found = hidden_characters(text)
+    if found:
+        click.echo(
+            _hidden_text_line(f"The {label}", found)
+            + " The Harness reads hidden text as written."
+        )
+
+
 def _existing_workflow() -> LocalWorkflow:
     root = find_repository_root(Path.cwd())
     return _workflow(load_local_config(root), root)
+
+
+def approve_local_missing_sha_hint(task_id: str) -> str:
+    """Build an exact-SHA Approval hint for a missing ``--spec-sha`` flag."""
+    try:
+        root = find_repository_root(Path.cwd())
+        task = LocalTaskStore(root).get(task_id)
+    except (ConfigError, LocalTaskError, OSError, ValueError):
+        task = None
+    if task is not None and task.spec_sha and _SHA.fullmatch(task.spec_sha):
+        return (
+            "local Approval requires --spec-sha from the displayed Spec.\n"
+            f"Read the plan with 'machinist status {task_id}', then run:\n"
+            f"  machinist approve {task_id} --spec-sha {task.spec_sha}"
+        )
+    return (
+        "local Approval requires --spec-sha from the displayed Spec "
+        f"(find it with 'machinist status {task_id}')."
+    )
 
 
 def approve_local(task_id: str, spec_sha: str) -> None:
@@ -204,10 +368,11 @@ def approve_local(task_id: str, spec_sha: str) -> None:
         )
     with local_errors():
         workflow = _existing_workflow()
-        task = workflow.approve(
-            task_id, expected_sha=spec_sha.lower(), actor=getpass.getuser()
-        )
-        _render_status(workflow.status(task.id))
+        with _notify_if_stopped(workflow, task_id):
+            task = workflow.approve(
+                task_id, expected_sha=spec_sha.lower(), actor=getpass.getuser()
+            )
+        _finish(workflow, task.id)
 
 
 def retry_local(
@@ -219,22 +384,44 @@ def retry_local(
     model: str | None = None,
 ) -> None:
     validate_task_id(task_id)
-    if phase is None:
-        raise click.UsageError("local retries require --phase spec, execute, or review")
     with local_errors():
         root = find_repository_root(Path.cwd())
+        if phase is None:
+            lifecycle = TaskLifecycle(root / ".machinist/runs/local", repo_root=root)
+            latest = lifecycle.latest(int(task_id[1:]))
+            if latest is None:
+                raise click.UsageError(
+                    f"{task_id} has no recorded Phase to retry; "
+                    "pass --phase spec, execute, or review"
+                )
+            resolved_phase = latest.phase
+        else:
+            resolved_phase = Phase(phase)
+        # Re-check after phase inference: a resumed Execute must never mix
+        # one Harness's retained edits with another Harness or model.
+        if (
+            (harness_name is not None or model is not None)
+            and resolved_phase is Phase.EXECUTE
+            and resume
+        ):
+            raise click.UsageError(
+                "--harness and --model with --phase execute require --fresh"
+            )
         config = retry_local_config(root, harness_name=harness_name, model=model)
         workflow = _workflow(config, root)
-        task = workflow.retry(task_id, phase=Phase(phase), resume=resume)
-        _render_status(workflow.status(task.id), show_spec=phase == "spec")
+        with _notify_if_stopped(workflow, task_id):
+            task = workflow.retry(task_id, phase=resolved_phase, resume=resume)
+        _finish(workflow, task.id, show_spec=resolved_phase is Phase.SPEC)
 
 
 def amend_local(task_id: str, feedback: str) -> None:
     validate_task_id(task_id)
+    _warn_hidden_text("feedback", feedback)
     with local_errors():
         workflow = _existing_workflow()
-        task = workflow.amend(task_id, feedback)
-        _render_status(workflow.status(task.id), show_spec=True)
+        with _notify_if_stopped(workflow, task_id):
+            task = workflow.amend(task_id, feedback)
+        _finish(workflow, task.id, show_spec=True)
 
 
 @click.command("revise")
@@ -257,10 +444,12 @@ def revise_command(
         raise click.UsageError(
             f"feedback must be nonempty text without NUL bytes and at most {_MAX_BODY_BYTES} characters"
         )
+    _warn_hidden_text("feedback", feedback)
     with local_errors():
         workflow = _existing_workflow()
-        task = workflow.revise(task_id, feedback)
-        _render_status(workflow.status(task.id), show_spec=True)
+        with _notify_if_stopped(workflow, task_id):
+            task = workflow.revise(task_id, feedback)
+        _finish(workflow, task.id, show_spec=True)
 
 
 def cancel_local(task_id: str, reason: str, *, clear: bool) -> None:
@@ -268,7 +457,16 @@ def cancel_local(task_id: str, reason: str, *, clear: bool) -> None:
     with local_errors():
         workflow = _existing_workflow()
         workflow.cancel(task_id, reason, clear=clear)
-        click.echo(f"{task_id}: cancellation {'cleared' if clear else 'requested'}.")
+        if clear:
+            click.echo(f"{task_id}: cancellation cleared.")
+        elif workflow.phase_running(task_id):
+            click.echo(f"{task_id}: cancellation requested.")
+        else:
+            click.echo(
+                f"{task_id}: No Phase is running. The cancellation stays pending and "
+                "stops the next Phase at its first checkpoint. Clear it with: "
+                f"machinist cancel --task {task_id} --clear"
+            )
 
 
 def has_local_configuration() -> bool:
@@ -298,7 +496,11 @@ def local_status(
                     else [task.id for task in LocalTaskStore(root).list()]
                 )
                 snapshots = [workflow.status(identifier) for identifier in identifiers]
-                payload = snapshots[0] if task_id else {"tasks": snapshots}
+                payload = (
+                    snapshots[0]
+                    if task_id
+                    else {"configured": True, "tasks": snapshots}
+                )
                 current = json.dumps(payload, sort_keys=True)
                 if current != previous:
                     if as_json and watch:
@@ -405,7 +607,12 @@ def start_command(
     if not from_issue and (provider or host):
         raise click.UsageError("--provider and --host require --from-issue")
     if not from_issue and (objective is None or not objective.strip()):
-        raise click.UsageError("provide an OBJECTIVE or --from-issue URL")
+        if objective is None and body_file != "-" and stdin_is_interactive():
+            objective = click.prompt(
+                "What should this Task change? (objective)", type=str
+            )
+        if objective is None or not objective.strip():
+            raise click.UsageError("provide an OBJECTIVE or --from-issue URL")
     with local_errors():
         source_target = (
             parse_issue_url(from_issue, provider=provider, host=host)
@@ -416,9 +623,27 @@ def start_command(
         first_setup = not (root / ".machinist/runs/local/config.yaml").is_file()
         # Check the checkout with unsaved settings first, so a refused start
         # leaves no local configuration behind.
-        config = resolve_local_config(
-            root, harness_name=harness_name, test_command=test_cmd
-        )
+        try:
+            config = resolve_local_config(
+                root, harness_name=harness_name, test_command=test_cmd
+            )
+        except ConfigError as exc:
+            if (
+                test_cmd is None
+                and body_file != "-"
+                and "--test-cmd" in str(exc)
+                and stdin_is_interactive()
+            ):
+                click.echo("No test command was auto-detected for this repository.")
+                test_cmd = click.prompt(
+                    "Test command to verify changes (for example: pytest, npm test)",
+                    type=str,
+                ).strip()
+                config = resolve_local_config(
+                    root, harness_name=harness_name, test_command=test_cmd
+                )
+            else:
+                raise
         _workflow(config, root).require_clean_base()
         config = ensure_local_config(
             root, harness_name=harness_name, test_command=test_cmd
@@ -428,12 +653,24 @@ def start_command(
                 "Verification runs in an isolated Workshop. Include dependency setup "
                 "in --test-cmd when needed, for example 'npm ci && npm test'."
             )
+            if AGENTS_FILE in config.instructions.execute.paths:
+                click.echo(
+                    f"Using {AGENTS_FILE} as instructions for every Phase. "
+                    "Change it with machinist config set --local."
+                )
         body = (
             read_body_file(body_file, max_bytes=config.limits.max_issue_body_chars)
             if body_file
             else ""
         )
+        _warn_hidden_text("objective", objective or "")
+        _warn_hidden_text("Task body", body)
         workflow = _workflow(config, root)
+        for waiting in workflow.open_candidates():
+            click.echo(
+                f"{waiting} is ready to integrate. This new plan starts from the "
+                "current base and will not include that change."
+            )
         click.echo(
             "Uses your coding assistant's model quota for planning, implementation, and Review."
         )
@@ -442,21 +679,25 @@ def start_command(
             issue = _forge_client(source_provider, repository, source_host).get_issue(
                 number
             )
-            task = workflow.start(
-                issue.title,
-                issue.body,
-                source={
-                    "provider": issue.provider,
-                    "host": issue.host,
-                    "repository": issue.repository,
-                    "number": issue.number,
-                    "url": issue.url,
-                },
-            )
+            _warn_hidden_text("imported issue title", issue.title)
+            _warn_hidden_text("imported issue body", issue.body)
+            with _notify_if_stopped(workflow, None):
+                task = workflow.start(
+                    issue.title,
+                    issue.body,
+                    source={
+                        "provider": issue.provider,
+                        "host": issue.host,
+                        "repository": issue.repository,
+                        "number": issue.number,
+                        "url": issue.url,
+                    },
+                )
         else:
             assert objective is not None
-            task = workflow.start(objective, body)
-        _render_status(workflow.status(task.id), show_spec=True)
+            with _notify_if_stopped(workflow, None):
+                task = workflow.start(objective, body)
+        _finish(workflow, task.id, show_spec=True)
 
 
 @click.command("continue")
@@ -466,8 +707,9 @@ def continue_command(task_id: str) -> None:
     validate_task_id(task_id)
     with local_errors():
         workflow = _existing_workflow()
-        task = workflow.continue_task(task_id)
-        _render_status(workflow.status(task.id), show_spec=True)
+        with _notify_if_stopped(workflow, task_id):
+            task = workflow.continue_task(task_id)
+        _finish(workflow, task.id, show_spec=True)
 
 
 @click.command("integrate")
@@ -481,19 +723,45 @@ def integrate_command(task_id: str) -> None:
         _render_status(workflow.status(task.id))
 
 
+_KNOWN_FORGE_HOSTS = {
+    "github.com": "github",
+    "gitlab.com": "gitlab",
+}
+
+
+def _resolve_publication_provider(
+    origin_host: str, explicit_provider: str | None
+) -> str:
+    """Resolve explicit provider or infer github.com/gitlab.com from origin."""
+    if explicit_provider is not None:
+        return explicit_provider
+    inferred = _KNOWN_FORGE_HOSTS.get(origin_host)
+    if inferred is None:
+        raise PublicationError(
+            f"cannot infer forge provider for origin host '{origin_host}'; "
+            "pass --provider github or --provider gitlab"
+        )
+    return inferred
+
+
 @click.command("publish")
 @click.argument("task_id")
-@click.option("--provider", required=True, type=click.Choice(["github", "gitlab"]))
+@click.option(
+    "--provider",
+    type=click.Choice(["github", "gitlab"]),
+    help="Forge provider (inferred automatically for github.com and gitlab.com).",
+)
 @click.option("--host", help="Expected publication host; must match Git origin.")
-def publish_command(task_id: str, provider: str, host: str | None) -> None:
-    """Publish a reviewed local Task to the explicitly selected forge."""
+def publish_command(task_id: str, provider: str | None, host: str | None) -> None:
+    """Publish a reviewed local Task to your Git forge."""
     validate_task_id(task_id)
     with local_errors():
         workflow = _existing_workflow()
         origin_host, repository = origin_target(workflow.workspace.origin_url())
         if host is not None and normalize_host(host) != origin_host:
             raise ForgeError("--host does not match the Git origin host")
-        forge = _forge_client(provider, repository, origin_host)
+        resolved_provider = _resolve_publication_provider(origin_host, provider)
+        forge = _forge_client(resolved_provider, repository, origin_host)
         task = publish_task(
             task_id,
             store=workflow.store,

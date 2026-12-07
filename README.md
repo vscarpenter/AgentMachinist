@@ -75,8 +75,10 @@ machinist doctor --local --fresh-workshop
 machinist start "Reject unknown timezone names in parse_timezone with a ValueError" --test-cmd "uv run pytest"
 ```
 
-Read the saved plan (Spec). If it needs a correction, keep the same Task and
-ask for a new plan before approving:
+Run `machinist start` with no arguments in a terminal to be prompted for your
+objective and (if none was auto-detected) test command. Read the saved plan
+(Spec). If it needs a correction, keep the same Task and ask for a new plan
+before approving:
 
 ```sh
 machinist revise T1 --feedback "Keep the public API unchanged."
@@ -130,17 +132,17 @@ version, so run `machinist sync-workflows` after each upgrade.
 
 | Command | Purpose |
 | --- | --- |
-| `machinist start [<objective>] [--body-file <path>] [--from-issue <url>]` | Save a local Task, generate its Spec, and stop for exact human Approval. |
+| `machinist start [<objective>] [--body-file <path>] [--from-issue <url>]` | Save a local Task, generate its Spec, and stop for exact human Approval (prompts in a terminal if omitted). |
 | `machinist revise <Tn> --feedback <text>` | Correct an initial local Spec before implementation; read and approve its new exact SHA. |
-| `machinist approve --task <Tn> --spec-sha <sha>` | Approve one local Spec and continue Execute, verification, and Review in the foreground. |
+| `machinist approve [--task] <Tn> --spec-sha <sha>` | Approve one local Spec and continue Execute, verification, and Review in the foreground. |
 | `machinist continue <Tn>` | Continue eligible local work or show the next required human action. |
 | `machinist status <Tn> [--json]` | Inspect one local Task and its next action without forge access. |
 | `machinist inspect <Tn> [--json]` | Read the local plan, candidate diff, Verification, Review, and next action together. |
 | `machinist integrate <Tn>` | Explicitly fast-forward a clean local base to the exact reviewed candidate. |
-| `machinist publish <Tn> --provider github\|gitlab [--host <host>]` | Publish the reviewed local candidate as a PR or MR with recoverable intent. |
-| `machinist retry --task <Tn> --phase spec\|execute\|review [--fresh]` | Explicitly retry a failed local Phase in the foreground. |
-| `machinist retry --task <Tn> --phase execute --fresh --harness <name> [--model <id>]` | Retry once with another installed Harness or model; the choice is not saved. |
-| `machinist amend --task <Tn> --feedback <text>` | Turn feedback on a reviewed candidate into a new Spec that needs fresh Approval. |
+| `machinist publish <Tn> [--provider github\|gitlab] [--host <host>]` | Publish the reviewed local candidate as a PR or MR (`github.com` and `gitlab.com` origins infer `--provider`). |
+| `machinist retry [--task] <Tn> [--phase spec\|execute\|review] [--fresh]` | Explicitly retry a failed local Phase in the foreground (infers the latest recorded Phase when `--phase` is omitted). |
+| `machinist retry [--task] <Tn> [--phase execute] --fresh --harness <name> [--model <id>]` | Retry once with another installed Harness or model; the choice is not saved. |
+| `machinist amend [--task] <Tn> --feedback <text>` | Turn feedback on a reviewed candidate into a new Spec that needs fresh Approval. |
 | `machinist init [--yes]` | Create config, spec storage, labels, managed issue form, and workflows; asks setup questions in a terminal (`--yes` hands-free, `--no-input` skips without auto-enabling test command). |
 | `machinist onboard [--setup-pr] [--yes]` | Run guided setup in place or deliver only managed setup files on a draft PR; `--yes` accepts defaults + detected test command. |
 | `machinist rehearse [--guided] [--harness]` | Try the local workflow free with a fake Harness; guided mode pauses for your decisions. Paid Harness use is opt-in. |

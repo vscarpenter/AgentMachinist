@@ -30,7 +30,8 @@ _Avoid_: Plan, proposal
 **Approval**:
 A human decision authorizing one exact Spec commit for Execute. Local Approval
 binds repository, Task, Spec SHA, actor, and time. The legacy GitHub flow requires
-its trusted workflow marker and label. Revising the Spec invalidates Approval.
+its trusted workflow marker and label. A new Spec commit, from revision or
+amendment, needs its own Approval; `revise` itself runs only before Approval.
 _Avoid_: Review approval, permission
 
 **Gate**:
