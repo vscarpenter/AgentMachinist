@@ -136,9 +136,9 @@ version, so run `machinist sync-workflows` after each upgrade.
 | `machinist revise <Tn> --feedback <text>` | Correct an initial local Spec before implementation; read and approve its new exact SHA. |
 | `machinist approve [--task] <Tn> --spec-sha <sha>` | Approve one local Spec and continue Execute, verification, and Review in the foreground. |
 | `machinist continue <Tn>` | Continue eligible local work or show the next required human action. |
-| `machinist status <Tn> [--json]` | Inspect one local Task and its next action without forge access. |
-| `machinist inspect <Tn> [--json]` | Read the local plan, candidate diff, Verification, Review, and next action together. |
-| `machinist integrate <Tn>` | Explicitly fast-forward a clean local base to the exact reviewed candidate. |
+| `machinist status <Tn> [--json]` | Inspect one local Task, its Risk banner, Review criteria checklist, and next action without forge access (`--json` includes full `review` and `risk` objects). |
+| `machinist inspect <Tn> [--json]` | Read the local plan, candidate diff, Risk banner, Verification, Review verdict/criteria, and next action together. |
+| `machinist integrate <Tn> [--ack-elevated]` | Explicitly fast-forward a clean local base to the exact reviewed candidate (`--ack-elevated` acknowledges elevated `risk_policy` tripwires when `require_elevated_ack: true`). |
 | `machinist publish <Tn> [--provider github\|gitlab] [--host <host>]` | Publish the reviewed local candidate as a PR or MR (`github.com` and `gitlab.com` origins infer `--provider`). |
 | `machinist retry [--task] <Tn> [--phase spec\|execute\|review] [--fresh]` | Explicitly retry a failed local Phase in the foreground (infers the latest recorded Phase when `--phase` is omitted). |
 | `machinist retry [--task] <Tn> [--phase execute] --fresh --harness <name> [--model <id>]` | Retry once with another installed Harness or model; the choice is not saved. |
