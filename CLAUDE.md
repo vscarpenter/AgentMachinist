@@ -17,8 +17,8 @@ Task → Spec commit → human Approval → Execute → verification → Review
 
 Python 3.12 or newer (tested on 3.12 to 3.14), Click CLI (`machinist`),
 pydantic config, packaged with hatchling, packaged for PyPI as `agentmachinist`
-(current release: 0.21.0).
-This guide describes the 0.21.0 package and workflow.
+(current release: 0.22.0).
+This guide describes the 0.22.0 package and workflow.
 This repository dogfoods itself: the root `machinist.yaml` configures the
 pipeline for this repo (`spec_source: github-actions`, ordered workflow,
 format, lint, type, and coverage/test gates from `scripts/verify.sh`).
@@ -373,7 +373,7 @@ tag/version equality, reruns the suite, smoke-tests the installed wheel
 
 ## Current checkout (2026-12-06)
 
-- **Unreleased: simpler local CLI ergonomics.** `approve`, `retry`, `amend`,
+- **0.22.0: simpler local CLI ergonomics.** `approve`, `retry`, `amend`,
   `cancel`, and `clean` accept positional `T1` via `resolve_cli_target` (as
   well as `--task T1`), `retry T1` infers the latest recorded Phase via
   `TaskLifecycle.latest` when `--phase` is omitted (while preserving the
@@ -382,7 +382,7 @@ tag/version equality, reruns the suite, smoke-tests the installed wheel
   `--spec-sha` prints the stored exact SHA hint, interactive TTY `start`
   prompts for a missing objective or undetected `--test-cmd`, and `doctor --local`
   prints inline `git config` guidance in the `Git author` WARN check.
-- **Unreleased: hidden text and control files.** Two
+- **0.22.0: hidden text and control files.** Two
   advisory facts from a review of Nova Spivack's EOS article. The plan receipt
   (`start`, `revise`, `amend`, `status`) and `inspect` count characters a
   terminal does not show in the exact Spec, as `spec_check.hidden_characters`
@@ -394,7 +394,7 @@ tag/version equality, reruns the suite, smoke-tests the installed wheel
   through a manifest, and a Harness's own project files such as
   `.claude/settings.json`. See `tasks/hidden-text-and-control-files-spec.md`.
 
-- **Unreleased, merged in PR #88: client JSON and local dead ends.** The
+- **0.22.0, merged in PR #88: client JSON and local dead ends.** The
   Mac app's upstream proposals U1 to U4 and U6 ship: `status --json` carries
   `progress`, Task branches, `cancellation`, and `spec_check`; an unconfigured
   repository prints `{"configured": false, "tasks": []}`; `inspect` history is
@@ -407,8 +407,7 @@ tag/version equality, reruns the suite, smoke-tests the installed wheel
   committed `AGENTS.md` attached on first local setup. `run_supervised` now
   waits on the child with the poll interval as a timeout instead of sleeping a
   full poll after every command, which cut one workflow test from 75.7 to 6.5
-  seconds. U5 (`--json` receipts for write commands) was not built. The version
-  stays 0.21.0 until a release.
+  seconds. U5 (`--json` receipts for write commands) was not built.
 
 - **0.21.0 makes local decisions easier to read and refreshes dependencies.**
   `inspect T1` opens with a bounded decision summary: changed paths, Gate

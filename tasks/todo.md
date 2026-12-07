@@ -1523,3 +1523,27 @@ Assumptions: both lines are advisory, so nothing refuses Approval or
 integration. `inspect` classifies control files with the saved local
 configuration at the time it runs. One role per path, in the order gate,
 instructions, configuration, workflow.
+
+## 0.22.0 release (2026-12-06)
+
+Vinny asked to build and deploy the latest version, and chose a full PyPI
+release as 0.22.0. PyPI served 0.21.0, and `main` carried 26 unreleased
+commits. Assumption: a minor bump, because positional Task targets, the
+`status --json` keys, and the hidden-character and control-file lines are new
+user-facing behavior.
+
+- [x] Found `main` failing its own gate. Dependabot PR #86 bumped setup-uv in
+  the template and in the projected `machinist-spec.yml`, and left the old
+  managed-file digest on line 1. The drift gate and one workflow test failed;
+  the other 2,030 tests passed.
+- [x] `fix(ci)` commit `0d4b688`: the file was removed and regenerated with
+  `machinist sync-workflows`, because sync refuses to overwrite a file whose
+  seal does not match its body. Only the digest line changed.
+- [x] Release prep: version 0.22.0 in `pyproject.toml` and `uv.lock`, the dated
+  changelog section with a dependency note, and the current-release statements
+  the docs test checks. The two `data-release="unreleased"` blocks in
+  `docs/index.html` and `docs/first-run-guide.html` now read as released.
+
+Next for Dependabot bumps that touch `src/machinist/templates/github/`: run
+`machinist sync-workflows` on the PR branch before merging, or the seal goes
+stale again.

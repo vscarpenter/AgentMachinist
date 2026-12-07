@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.22.0 — 2026-12-06
 
 - Simplified local CLI onboarding and day-to-day commands: `approve`, `retry`,
   `amend`, `cancel`, and `clean` now accept positional Task IDs (`T1`) alongside
@@ -112,6 +112,11 @@
   because resume reruns the same Gates on the same bytes. Every local Execute
   resume refusal now ends with that command, and the `--resume` help describes
   what resume reuses instead of promising to preserve manual edits.
+- Refresh dependencies. The lockfile moves to pydantic 2.14.4 and PyYAML
+  6.0.4, and the pinned development tools move to Ruff 0.17.6. Runtime
+  requirements keep their existing minimums. The managed Spec workflow
+  template now pins `astral-sh/setup-uv` v10.4.0. If your repository runs Spec
+  in GitHub Actions, run `machinist sync-workflows` to adopt it.
 
 ## 0.21.0 — 2026-11-15
 
