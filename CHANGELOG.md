@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- Evidence-bound Specs and structured Review verdicts (Deterministic Factory
+  Hardening Phase 1): the Spec prompt template now asks for three to six
+  `## Acceptance Criteria` items using stable `AC-n` IDs and `(verify: unit |
+  e2e | command | screenshot | inspection)` tags; legacy Specs without `AC-n`
+  tags remain valid and record `legacy_unstructured_spec` in `run.json`. Local
+  independent Review validates structured `review.json` verdicts (`PASS`,
+  `FAIL`, `NEEDS_HUMAN`) and applies deterministic controller overrides when any
+  criterion has `"met": false` (`FAIL`), when any Spec `AC-n` is missing
+  (`NEEDS_HUMAN` with `incomplete_criterion_coverage`), or when Review JSON is
+  malformed (persisting raw text to `review.md` and `review_parse_status:
+  "invalid"` with verdict `NEEDS_HUMAN`). `machinist status T1` prints the
+  compact criterion checklist, `status T1 --json` includes the full `review`
+  object, and `machinist rehearse` verifies that an unmet `AC-2` forces `FAIL`
+  even when the fake payload claims `PASS`.
+- Deterministic risk-tier tripwires and incremental run ledger (Deterministic
+  Factory Hardening Phase 2): added optional `risk_policy` configuration
+  (`max_diff_lines`, `max_files_changed`, `require_elevated_ack`,
+  `protected_paths`, always enforcing `machinist.yaml` and `.machinist/**` as
+  immutable built-in tripwires). After Verification, the controller evaluates
+  product diff stats and writes `risk.json` alongside `run.json`, `review.json`,
+  and `review.md` under `.machinist/runs/local/<task>/`. `status` and `inspect`
+  display the `Risk:` banner, `machinist integrate T1 --ack-elevated` (or TTY
+  confirmation) gates elevated candidates when `require_elevated_ack: true`, and
+  `machinist onboard` writes starter `risk_policy` defaults matched to detected
+  repository manifests.
+
 ## 0.22.0 — 2026-12-06
 
 - Simplified local CLI onboarding and day-to-day commands: `approve`, `retry`,

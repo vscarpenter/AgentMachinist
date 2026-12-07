@@ -101,6 +101,7 @@ def render_starter_config(
     spec_source: str | None = None,
     notification_backend: str | None = None,
     notification_events: list[str] | None = None,
+    risk_policy: dict[str, Any] | None = None,
 ) -> str:
     """Render the model-owned sparse starter projection as stable YAML."""
     try:
@@ -111,6 +112,7 @@ def render_starter_config(
             spec_source=spec_source,
             notification_backend=notification_backend,
             notification_events=notification_events,
+            risk_policy=risk_policy,
         )
     except ValidationError as exc:
         raise ConfigError(f"generated machinist.yaml is invalid: {exc}") from exc
@@ -118,6 +120,7 @@ def render_starter_config(
     lines.extend(_starter_github_lines(projection["github"]))
     lines.extend(_starter_workspace_lines(projection))
     lines.extend(_starter_notification_lines(projection.get("notifications")))
+    lines.extend(_starter_risk_policy_lines(projection.get("risk_policy")))
     return "\n".join(lines) + "\n"
 
 
@@ -182,6 +185,22 @@ def _starter_notification_lines(notifications: object) -> list[str]:
         lines.append(f"  backend: {notifications['backend']}")
     if "events" in notifications:
         lines.append(f"  events: [{', '.join(notifications['events'])}]")
+    return lines
+
+
+def _starter_risk_policy_lines(risk_policy: object) -> list[str]:
+    if not isinstance(risk_policy, dict):
+        return []
+    lines = [
+        "",
+        "risk_policy:",
+        f"  max_diff_lines: {risk_policy['max_diff_lines']}",
+        f"  max_files_changed: {risk_policy['max_files_changed']}",
+        f"  require_elevated_ack: {str(risk_policy['require_elevated_ack']).lower()}",
+        "  protected_paths:",
+    ]
+    for pattern in risk_policy.get("protected_paths", ()):
+        lines.append(f"    - {json.dumps(pattern)}")
     return lines
 
 

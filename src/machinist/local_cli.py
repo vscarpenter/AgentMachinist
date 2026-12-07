@@ -16,6 +16,7 @@ import click
 
 from machinist.cancellation import CancellationError
 from machinist.config import ConfigError, MachinistConfig, NotificationEvent
+from machinist.criteria import format_criteria_checklist
 from machinist.diagnostics import describe_hidden_characters, hidden_characters
 from machinist.forge import (
     ForgeError,
@@ -44,6 +45,7 @@ from machinist.phases.local import LocalPhaseError
 from machinist.phases.review import ReviewPhaseError
 from machinist.process import ProcessSupervisionError
 from machinist.publication import PublicationError, origin_target, publish_task
+from machinist.risk import format_risk_banner
 from machinist.runtime_paths import RuntimePathError, read_text_file
 from machinist.verification import VerificationError
 from machinist.workspace import WorkspaceError
@@ -163,6 +165,9 @@ def _render_status(
         return
     click.echo(f"{payload['id']}: {payload['title']}")
     click.echo(f"State: {payload['state']}")
+    risk = payload.get("risk")
+    if isinstance(risk, dict):
+        click.echo(format_risk_banner(risk))
     description = {
         "awaiting approval": "Plan ready for your approval.",
         "approved": "Plan approved. Implementation is ready to continue.",
@@ -203,6 +208,17 @@ def _render_status(
     ):
         if payload.get(key):
             click.echo(f"{label}: {payload[key]}")
+    review = payload.get("review")
+    if isinstance(review, dict) and isinstance(review.get("verdict"), str):
+        overrides = review.get("override_reasons") or []
+        suffix = (
+            f" (override: {', '.join(str(reason) for reason in overrides)})"
+            if overrides
+            else ""
+        )
+        click.echo(f"Review verdict: {review['verdict']}{suffix}")
+        for item in format_criteria_checklist(review):
+            click.echo(f"  {item}")
     cancellation = payload.get("cancellation")
     if cancellation:
         click.echo(f"Cancellation pending: {cancellation['reason']}")
@@ -315,6 +331,10 @@ def _render_spec_check(payload: dict[str, Any]) -> None:
             _hidden_text_line("The plan", check["hidden_characters"])
             + " The Harness reads hidden text, so check where it starts before approving."
         )
+    criteria = check.get("criteria")
+    if isinstance(criteria, dict):
+        for warning in criteria.get("warnings") or ():
+            click.echo(f"Spec criteria warning: {warning}")
 
 
 def _hidden_text_line(subject: str, found: dict[str, Any]) -> str:
@@ -714,12 +734,38 @@ def continue_command(task_id: str) -> None:
 
 @click.command("integrate")
 @click.argument("task_id")
-def integrate_command(task_id: str) -> None:
+@click.option(
+    "--ack-elevated",
+    is_flag=True,
+    help="Acknowledge elevated risk tripwires before local integration.",
+)
+def integrate_command(task_id: str, ack_elevated: bool) -> None:
     """Explicitly integrate the reviewed local candidate into its original base."""
     validate_task_id(task_id)
     with local_errors():
         workflow = _existing_workflow()
-        task = workflow.integrate(task_id)
+        if not ack_elevated and workflow.config.risk_policy.require_elevated_ack:
+            snapshot = workflow.status(task_id)
+            risk = snapshot.get("risk")
+            if (
+                isinstance(risk, dict)
+                and risk.get("tier") == "elevated"
+                and stdin_is_interactive()
+            ):
+                click.echo(format_risk_banner(risk))
+                if not click.confirm(
+                    f"Acknowledge elevated risk and integrate {task_id}?",
+                    default=False,
+                ):
+                    raise click.ClickException(
+                        f"Elevated-risk integration of {task_id} declined."
+                    )
+                ack_elevated = True
+        task = (
+            workflow.integrate(task_id, ack_elevated=True)
+            if ack_elevated
+            else workflow.integrate(task_id)
+        )
         _render_status(workflow.status(task.id))
 
 

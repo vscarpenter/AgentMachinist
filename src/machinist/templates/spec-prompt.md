@@ -34,6 +34,14 @@ Two or three sentences: what will be built and why.
 Numbered, testable requirements derived from the issue. If the issue is
 ambiguous, state the interpretation you chose.
 
+## Acceptance Criteria
+Three to six concrete, verifiable criteria using stable IDs (`AC-1`, `AC-2`, ...)
+and an explicit verification method tag `(verify: <method>)` on each bullet,
+where `<method>` is one of `unit`, `e2e`, `command`, `screenshot`, or
+`inspection`. Example:
+- [AC-1] Invalid input raises `ValueError` with the offending value in the message. (verify: unit)
+- [AC-2] CLI exits with code 2 and prints guidance without a traceback. (verify: command)
+
 ## Proposed approach
 The design: which files change or are created, what each change does, and
 how the pieces fit. Reference real paths in this repository.

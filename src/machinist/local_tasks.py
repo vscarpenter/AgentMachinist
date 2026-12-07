@@ -66,6 +66,7 @@ class LocalTask:
     candidate_sha: str | None = None
     approval: dict[str, Any] | None = None
     review_report: dict[str, Any] | None = None
+    risk_report: dict[str, Any] | None = None
     integration: dict[str, Any] | None = None
     publication: dict[str, Any] | None = None
     source: dict[str, Any] | None = None
@@ -78,6 +79,7 @@ class LocalTask:
 
 
 _TASK_FIELDS = frozenset(field.name for field in fields(LocalTask))
+_OPTIONAL_COMPAT_FIELDS = frozenset({"risk_report"})
 _IMMUTABLE_FIELDS = frozenset(
     {
         "number",
@@ -303,13 +305,17 @@ class LocalTaskStore:
             raise LocalTaskNotFound(f"local Task T{number} does not exist")
         payload = self._read_json(path)
         _version(payload)
-        if set(payload) != _TASK_FIELDS | {"version", "repository_id"}:
+        expected = _TASK_FIELDS | {"version", "repository_id"}
+        required = expected - _OPTIONAL_COMPAT_FIELDS
+        actual = set(payload)
+        if not (required <= actual <= expected):
             raise LocalTaskError(f"invalid local Task T{number} record fields")
         if payload["repository_id"] != index["repository_id"]:
             raise LocalTaskError(
                 f"local Task T{number} has a different repository identity"
             )
-        task = LocalTask(**{name: payload[name] for name in _TASK_FIELDS})
+        values: dict[str, Any] = {name: payload.get(name) for name in _TASK_FIELDS}
+        task = LocalTask(**values)
         _validate_task(task)
         if task.number != number or number >= index["next_number"]:
             raise LocalTaskError(
@@ -476,7 +482,14 @@ def _validate_task(task: LocalTask) -> None:
         raise LocalTaskError("local Task updated_at precedes created_at")
     if task.feedback is not None and not isinstance(task.feedback, str):
         raise LocalTaskError("local Task feedback must be text")
-    for name in ("approval", "review_report", "integration", "publication", "source"):
+    for name in (
+        "approval",
+        "review_report",
+        "risk_report",
+        "integration",
+        "publication",
+        "source",
+    ):
         value = getattr(task, name)
         if value is not None and not isinstance(value, dict):
             raise LocalTaskError(f"local Task {name} must be a JSON object")

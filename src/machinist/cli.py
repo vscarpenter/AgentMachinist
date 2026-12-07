@@ -11,6 +11,7 @@ import time
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
 import click
 import yaml
@@ -156,6 +157,7 @@ from machinist.repository_custody import (
     RepositoryCustodyError,
     bind_repository,
 )
+from machinist.risk import detect_starter_risk_policy
 from machinist.runtime_paths import RuntimePathError
 from machinist.service import (
     LaunchdService,
@@ -488,6 +490,7 @@ def _render_init_config(
     spec_source: str | None = None,
     notification_backend: str | None = None,
     notification_events: list[str] | None = None,
+    risk_policy: dict[str, Any] | None = None,
 ) -> str:
     """Render the model-owned sparse starter config for Click callers."""
     try:
@@ -498,6 +501,7 @@ def _render_init_config(
             spec_source=spec_source,
             notification_backend=notification_backend,
             notification_events=notification_events,
+            risk_policy=risk_policy,
         )
     except ConfigError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -706,6 +710,7 @@ def init(
     no_input: bool = False,
     yes: bool = False,
     show_receipt: bool = True,
+    include_risk_policy: bool = False,
 ) -> None:
     """Set up machinist.yaml, .machinist/, and GitHub workflows in this repository.
 
@@ -762,6 +767,9 @@ def init(
             notification_backend=notifications,
             notification_events=None,
         )
+    starter_risk = (
+        detect_starter_risk_policy(repo_root) if include_risk_policy else None
+    )
     template_text = _render_init_config(
         harness_name=answers.harness_name,
         test_command=answers.test_command,
@@ -769,6 +777,7 @@ def init(
         spec_source=answers.spec_source,
         notification_backend=answers.notification_backend,
         notification_events=answers.notification_events,
+        risk_policy=starter_risk,
     )
     planned_config = MachinistConfig.model_validate(
         strict_yaml_load(template_text) or {}
@@ -1083,6 +1092,7 @@ def onboard(
         "no_input": no_input,
         "yes": yes,
         "show_receipt": not setup_pr,
+        "include_risk_policy": True,
     }
     repo_root = _repository_root(Path.cwd())
 

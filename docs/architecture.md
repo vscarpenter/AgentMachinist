@@ -28,7 +28,14 @@ Phases make no remote-head query before optional publication.
 ## Local lifecycle and optional publication
 
 `local_tasks.py` stores monotonic local IDs (`T1`), revision-checked records,
-operation Claims, and reports under `.machinist/runs/local/`. Imported issues
+operation Claims, and reports under `.machinist/runs/local/`. `criteria.py`
+parses Spec `AC-n` verification tags and enforces deterministic Review verdict
+invariants (consistency on `met: false`, criterion coverage, and fail-closed
+parsing). `risk.py` evaluates `risk_policy` protected-path globs and diff-size
+ceilings with immutable `machinist.yaml` and `.machinist/**` tripwires.
+`local_artifacts.py` atomically projects `run.json`, `review.json`, `review.md`,
+and `risk.json` under `.machinist/runs/local/<task>/` from authoritative
+`LocalTaskStore` and `TaskLifecycle` state. Imported issues
 are provenance; they do not determine local identity or grant Approval.
 `local_setup.py` supplies minimal runtime settings without forge setup. First
 start copies applicable root configuration into

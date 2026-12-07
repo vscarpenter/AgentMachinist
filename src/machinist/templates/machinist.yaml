@@ -95,3 +95,25 @@ limits:
   max_changed_bytes: 5242880
   denied_paths: [.machinist]
   allow_binary: false
+
+# Deterministic risk-tier tripwires for local candidates.
+# machinist.yaml and .machinist/** are always enforced as immutable built-in patterns.
+risk_policy:
+  max_diff_lines: 400
+  max_files_changed: 15
+  require_elevated_ack: false
+  protected_paths:
+    - machinist.yaml
+    - ".machinist/**"
+    - ".github/workflows/**"
+    - .gitlab-ci.yml
+    - "**/migrations/**"
+    - "**/auth/**"
+    - "**/billing/**"
+    - "infra/**"
+    - "terraform/**"
+    - pyproject.toml
+    - uv.lock
+    - package.json
+    - package-lock.json
+    - Cargo.lock
