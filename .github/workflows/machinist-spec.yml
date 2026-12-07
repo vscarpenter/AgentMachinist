@@ -1,4 +1,4 @@
-# agentmachinist-managed-sha256: f8e77e13d500909f96970d9a4dce22e21e0722bd6e6cb8e844969e9a51d0a81c
+# agentmachinist-managed-sha256: 247d8d00e9f154a672d9ea0fee654eb2f38098fbb000cf4bbc2737257cac9fa3
 # AgentMachinist — Phase 1 in CI: generate a spec and open a draft PR
 # when an issue receives the configured trigger label.
 #
