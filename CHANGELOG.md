@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.23.0 — 2026-12-07
 
 - Evidence-bound Specs and structured Review verdicts (Deterministic Factory
   Hardening Phase 1): the Spec prompt template now asks for three to six

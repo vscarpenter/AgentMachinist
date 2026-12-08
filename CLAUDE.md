@@ -17,8 +17,8 @@ Task → Spec commit → human Approval → Execute → verification → Review
 
 Python 3.12 or newer (tested on 3.12 to 3.14), Click CLI (`machinist`),
 pydantic config, packaged with hatchling, packaged for PyPI as `agentmachinist`
-(current release: 0.22.0).
-This guide describes the 0.22.0 package and workflow.
+(current release: 0.23.0).
+This guide describes the 0.23.0 package and workflow.
 This repository dogfoods itself: the root `machinist.yaml` configures the
 pipeline for this repo (`spec_source: github-actions`, ordered workflow,
 format, lint, type, and coverage/test gates from `scripts/verify.sh`).
@@ -383,7 +383,7 @@ tag/version equality, reruns the suite, smoke-tests the installed wheel
 
 ## Current checkout (2026-12-07)
 
-- **Unreleased (Deterministic Factory Hardening Phases 1–2):** Spec prompt and
+- **0.23.0, merged in PR #92: Deterministic Factory Hardening Phases 1–2.** Spec prompt and
   parser (`criteria.py`) add evidence-bound `## Acceptance Criteria` (`AC-n`
   with `(verify: unit|e2e|command|screenshot|inspection)` and legacy fallback).
   Local independent Review validates structured `review.json` verdicts with
