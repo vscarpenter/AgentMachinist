@@ -267,7 +267,18 @@ class TaskDispatcher:
                 ),
             )
 
-    def run_local_execute(self, task, *, store, resume: bool = False):
+    def run_local_execute(
+        self,
+        task,
+        *,
+        store,
+        resume: bool = False,
+        rework_context=None,
+        rework_round: int = 1,
+        preserve_failed_round: bool = False,
+        repeat_succeeded: bool = False,
+        expected_branch_override: str | None = None,
+    ):
         """Execute the exact local Approval, allowing a newly approved amendment."""
         from machinist.phases.local import run_local_execute
 
@@ -288,13 +299,25 @@ class TaskDispatcher:
                     cancel_check=self.cancellation.check(task.number),
                     test_runner=self._test_runner,
                     resume=resume,
+                    rework_context=rework_context,
+                    rework_round=rework_round,
+                    preserve_failed_round=preserve_failed_round,
+                    expected_branch_override=expected_branch_override,
                 ),
+                repeat_succeeded=repeat_succeeded,
                 repeat_succeeded_if=lambda prior: (
                     prior.evidence.get("approved_sha") != task.spec_sha
                 ),
             )
 
-    def run_local_review(self, task, *, store):
+    def run_local_review(
+        self,
+        task,
+        *,
+        store,
+        capture_evidence: bool = False,
+        rework_round: int | None = None,
+    ):
         """Review one immutable local candidate, repeating only for a new head."""
         from machinist.phases.local import run_local_review
 
@@ -314,6 +337,8 @@ class TaskDispatcher:
                     claim=claim,
                     cancel_check=self.cancellation.check(task.number),
                     test_runner=self._test_runner,
+                    capture_evidence=capture_evidence,
+                    rework_round=rework_round,
                 ),
                 repeat_succeeded_if=lambda prior: (
                     prior.evidence.get("reviewed_sha") != task.candidate_sha

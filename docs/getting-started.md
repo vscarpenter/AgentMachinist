@@ -833,6 +833,15 @@ risk_policy:
     - "**/migrations/**"
     - "**/auth/**"
     - "**/billing/**"
+evidence:
+  screenshot_cmd: null
+  timeout_seconds: 120
+rework:
+  max_rounds: 0
+  on_cap: needs_human
+  stop_on_repeat_failure: true
+  trigger_on_gate_fail: true
+  trigger_on_review_fail: true
 ```
 
 `risk_policy` computes deterministic `STANDARD` / `ELEVATED` blast-radius signals
@@ -842,6 +851,26 @@ patterns even if omitted. When `require_elevated_ack: true` is set, an elevated
 candidate requires `machinist integrate T1 --ack-elevated` (or interactive
 confirmation in a TTY) before local fast-forward integration. `machinist onboard`
 writes starter `risk_policy` defaults matched to detected repository manifests.
+
+`evidence` (source checkout, post-0.23.0) configures an optional deterministic
+`screenshot_cmd` (interpolating `{output_dir}` and setting
+`MACHINIST_EVIDENCE_OUTPUT_DIR` / `MACHINIST_EVIDENCE_STAGE`). When configured
+and a Spec declares a `(verify: screenshot)` criterion — or when you pass
+`--capture-evidence` to `machinist approve` or `machinist continue` — the
+controller captures before (`base_sha`) and after (`candidate_sha`) outputs in
+disposable Workshops under `.machinist/runs/local/<task>/evidence/{before,after}/`
+and shares them read-only with independent Review. `machinist doctor --local
+--run-gates` verifies that a configured `screenshot_cmd` entry point is
+executable.
+
+`rework` (source checkout, post-0.23.0) enables opt-in bounded fresh-session
+rework (`max_rounds: 1..3`; default `0` preserves manual retry). It is mutually
+exclusive with `verification.repair.max_attempts > 0`, and `on_cap` is
+immutably `needs_human`. Each failed round is preserved on an auditable local
+branch (`<branch_prefix><task>-r<n>`), the next round starts a brand-new
+Implementation Harness session with zero conversational carry-over, identical
+consecutive failures halt early (`repeated_failure_signature`), and Review
+`NEEDS_HUMAN` verdicts escalate immediately without auto-rework.
 
 Required command failures block candidate delivery and PR readiness. Ordinary
 advisory command failures are preserved as Evidence without blocking delivery,

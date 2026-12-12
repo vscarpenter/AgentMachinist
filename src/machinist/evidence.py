@@ -32,11 +32,18 @@ _PHASE_FIELDS = {
     "verification_report": frozenset({"execute"}),
     "repair": frozenset({"execute"}),
     "risk_report": frozenset({"execute"}),
+    "rework_round": frozenset({"execute", "review"}),
+    "rework_parent_sha": frozenset({"execute"}),
+    "rework_failed_sha": frozenset({"execute"}),
+    "rework_branch": frozenset({"execute", "review"}),
+    "rework_trigger": frozenset({"execute"}),
+    "rework_fingerprint": frozenset({"execute", "review"}),
     "reviewed_sha": frozenset({"review"}),
     "review_report": frozenset({"review"}),
     "review_verdict": frozenset({"review"}),
     "review_parse_status": frozenset({"review"}),
     "review_comment_id": frozenset({"review"}),
+    "visual_evidence": frozenset({"review"}),
 }
 _SHA_FIELDS = frozenset(
     {
@@ -46,10 +53,12 @@ _SHA_FIELDS = frozenset(
         "push_intended_sha",
         "push_observed_sha",
         "reviewed_sha",
+        "rework_parent_sha",
+        "rework_failed_sha",
     }
 )
 _POSITIVE_INTEGER_FIELDS = frozenset(
-    {"pr_number", "review_comment_id", "completion_comment_id"}
+    {"pr_number", "review_comment_id", "completion_comment_id", "rework_round"}
 )
 _NONNEGATIVE_INTEGER_FIELDS = frozenset({"feedback_characters"})
 _BOOLEAN_FIELDS = frozenset(
@@ -64,6 +73,7 @@ _MAPPING_FIELDS = frozenset(
         "review_report",
         "risk_report",
         "repair",
+        "visual_evidence",
     }
 )
 
@@ -194,6 +204,26 @@ class TaskEvidence:
     @property
     def review_parse_status(self) -> str | None:
         return self._string("review_parse_status")
+
+    @property
+    def visual_evidence(self) -> dict[str, EvidenceValue] | None:
+        return self._mapping("visual_evidence")
+
+    @property
+    def rework_round(self) -> int | None:
+        return self._positive_integer("rework_round")
+
+    @property
+    def rework_failed_sha(self) -> str | None:
+        return self._sha("rework_failed_sha")
+
+    @property
+    def rework_branch(self) -> str | None:
+        return self._string("rework_branch")
+
+    @property
+    def rework_fingerprint(self) -> str | None:
+        return self._string("rework_fingerprint")
 
     @property
     def harness(self) -> dict[str, EvidenceValue] | None:

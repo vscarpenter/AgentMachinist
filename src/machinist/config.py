@@ -1170,6 +1170,49 @@ class RiskPolicyConfig(StrictModel):
         return normalized
 
 
+class EvidenceConfig(StrictModel):
+    """Optional deterministic visual-evidence capture before independent Review."""
+
+    screenshot_cmd: str | None = None
+    timeout_seconds: int = Field(default=120, strict=True, ge=1, le=3600)
+
+    @field_validator("screenshot_cmd")
+    @classmethod
+    def _safe_screenshot_cmd(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or "\x00" in value
+            or "\n" in value
+            or "\r" in value
+        ):
+            raise ValueError(
+                "evidence.screenshot_cmd must be a non-empty single-line command"
+            )
+        if len(value.encode("utf-8")) > 4096:
+            raise ValueError("evidence.screenshot_cmd cannot exceed 4096 bytes")
+        return value.strip()
+
+
+class ReworkConfig(StrictModel):
+    """Opt-in bounded fresh-session rework after gate or Review failures."""
+
+    max_rounds: int = Field(default=0, strict=True, ge=0, le=3)
+    on_cap: Literal["needs_human"] = "needs_human"
+    stop_on_repeat_failure: bool = True
+    trigger_on_gate_fail: bool = True
+    trigger_on_review_fail: bool = True
+
+    @field_validator("on_cap", mode="before")
+    @classmethod
+    def _immutable_on_cap(cls, value: Any) -> Any:
+        if value != "needs_human":
+            raise ValueError("rework.on_cap is immutable and must be 'needs_human'")
+        return value
+
+
 class MachinistConfig(StrictModel):
     version: Literal[1] = 1
     harness: HarnessConfig = Field(default_factory=HarnessConfig)
@@ -1184,6 +1227,8 @@ class MachinistConfig(StrictModel):
     notifications: NotificationConfig = Field(default_factory=NotificationConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     risk_policy: RiskPolicyConfig = Field(default_factory=RiskPolicyConfig)
+    evidence: EvidenceConfig = Field(default_factory=EvidenceConfig)
+    rework: ReworkConfig = Field(default_factory=ReworkConfig)
 
     @field_validator("version", mode="before")
     @classmethod
@@ -1199,6 +1244,11 @@ class MachinistConfig(StrictModel):
         if self.tests.command is not None and self.verification.gates:
             raise ValueError(
                 "configure either legacy tests.command or verification.gates, not both"
+            )
+        if self.rework.max_rounds > 0 and self.verification.repair.max_attempts > 0:
+            raise ValueError(
+                "configure either verification.repair.max_attempts or "
+                "rework.max_rounds, not both"
             )
         return self
 

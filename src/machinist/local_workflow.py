@@ -5,7 +5,9 @@ from __future__ import annotations
 import getpass
 import re
 import shlex
+import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from difflib import unified_diff
 from pathlib import Path
@@ -17,6 +19,13 @@ from machinist.criteria import check_spec_criteria
 from machinist.diagnostics import hidden_characters, sanitize_diagnostic
 from machinist.dispatch import TaskDispatcher
 from machinist.evidence import TaskEvidence
+from machinist.integration_queue import (
+    IntegrationConflictError,
+    IntegrationGateFailedError,
+    IntegrationLock,
+    QueueDrainResult,
+    rebase_and_reverify,
+)
 from machinist.lifecycle import (
     LifecycleError,
     Phase,
@@ -29,18 +38,30 @@ from machinist.local_artifacts import (
     read_task_json_artifact,
     sync_run_ledger,
     task_artifact_dir,
+    write_task_json_artifact,
 )
 from machinist.local_tasks import LocalTask, LocalTaskError, LocalTaskStore
 from machinist.local_workspace import LocalWorkspace
+from machinist.phases.execute import ExecutePhaseError
+from machinist.phases.review import ReviewPhaseError
 from machinist.process import run_supervised
 from machinist.publication import ready_candidate
+from machinist.rework import (
+    ReworkPromptContext,
+    extract_gate_failure_details,
+    failure_fingerprint,
+    is_rework_eligible_gate_failure,
+    rework_branch_name,
+)
 from machinist.risk import evaluate_git_risk, format_risk_banner
 from machinist.transitions import (
     LocalTransitionDecision,
     classify_local_task,
+    local_fresh_execute_command,
     local_retry_command,
     with_pending_cancellation,
 )
+from machinist.visual_evidence import load_visual_evidence
 from machinist.workspace import WorkspaceError
 
 _MAX_REVISION_CHARS = 20_000
@@ -103,6 +124,7 @@ class LocalWorkflow:
     ) -> None:
         self.config = config
         self._progress = progress
+        self._test_runner = test_runner
         self.repo_root = repo_root.resolve()
         self.store = store or LocalTaskStore(self.repo_root)
         self.workspace = workspace or LocalWorkspace(self.repo_root, config.workspace)
@@ -176,6 +198,7 @@ class LocalWorkflow:
         *,
         expected_sha: str,
         actor: str | None = None,
+        capture_evidence: bool = False,
     ) -> LocalTask:
         """Approve the displayed immutable Spec, then execute and review locally."""
         with self.store.claim(task_id) as task:
@@ -196,6 +219,7 @@ class LocalWorkflow:
             )
             if self.workspace.branch_sha(task.branch) != expected_branch:
                 raise LocalWorkflowError("Spec branch changed; refusing stale Approval")
+            self._refuse_needs_human(task)
             task = self.store.update(
                 task,
                 approval={
@@ -206,13 +230,23 @@ class LocalWorkflow:
                     "approved_at": datetime.now(UTC).isoformat(),
                 },
             )
-            return self._continue(task)
+            return self._continue(task, capture_evidence=capture_evidence)
 
-    def continue_task(self, task_id: str | int) -> LocalTask:
+    def continue_task(
+        self, task_id: str | int, *, capture_evidence: bool = False
+    ) -> LocalTask:
         with self.store.claim(task_id) as task:
-            return self._continue(task)
+            return self._continue(task, capture_evidence=capture_evidence)
 
-    def _continue(self, task: LocalTask, *, resume: bool = False) -> LocalTask:
+    def _continue(
+        self,
+        task: LocalTask,
+        *,
+        resume: bool = False,
+        capture_evidence: bool = False,
+        force_execute: bool = False,
+        expected_branch_override: str | None = None,
+    ) -> LocalTask:
         spec = self.lifecycle.record(task.number, Phase.SPEC)
         if (
             task.spec_sha is None
@@ -229,21 +263,377 @@ class LocalWorkflow:
                 f"Approval required: inspect the Spec, then run machinist approve "
                 f"--task {task.id} --spec-sha {task.spec_sha}"
             )
-        if not self._executed(task):
-            task = self.dispatcher.run_local_execute(
-                task, store=self.store, resume=resume
+        self._refuse_needs_human(task)
+
+        rework_cfg = self.config.rework
+        if rework_cfg.max_rounds == 0:
+            if force_execute or not self._executed(task):
+                task = self.dispatcher.run_local_execute(
+                    task,
+                    store=self.store,
+                    resume=resume,
+                    rework_round=(
+                        self._next_rework_round_number(task, force_execute=True)
+                        if force_execute
+                        else 1
+                    ),
+                    repeat_succeeded=force_execute,
+                    expected_branch_override=expected_branch_override,
+                )
+                self._sync_task_ledger(task)
+            review = self.lifecycle.record(task.number, Phase.REVIEW)
+            if (
+                review is None
+                or review.status is not RunStatus.SUCCEEDED
+                or review.evidence.get("reviewed_sha") != task.candidate_sha
+            ):
+                task = self.dispatcher.run_local_review(
+                    task, store=self.store, capture_evidence=capture_evidence
+                )
+                self._sync_task_ledger(task)
+            ready_candidate(task, self.workspace, self.lifecycle)
+            return task
+
+        return self._continue_with_rework(
+            task,
+            resume=resume,
+            capture_evidence=capture_evidence,
+            force_execute=force_execute,
+            expected_branch_override=expected_branch_override,
+        )
+
+    def _continue_with_rework(
+        self,
+        task: LocalTask,
+        *,
+        resume: bool,
+        capture_evidence: bool,
+        force_execute: bool,
+        expected_branch_override: str | None,
+    ) -> LocalTask:
+        rework_cfg = self.config.rework
+        rework_rounds_used = 0
+        previous_fingerprint: str | None = None
+        round_branches: list[str] = []
+        rework_context: ReworkPromptContext | None = None
+        round_number = self._next_rework_round_number(task, force_execute=force_execute)
+        first_iteration = True
+
+        while True:
+            need_execute = (
+                rework_context is not None
+                or (first_iteration and force_execute)
+                or not self._executed(task)
             )
-            self._sync_task_ledger(task)
-        review = self.lifecycle.record(task.number, Phase.REVIEW)
-        if (
-            review is None
-            or review.status is not RunStatus.SUCCEEDED
-            or review.evidence.get("reviewed_sha") != task.candidate_sha
-        ):
-            task = self.dispatcher.run_local_review(task, store=self.store)
-            self._sync_task_ledger(task)
-        ready_candidate(task, self.workspace, self.lifecycle)
+            if need_execute:
+                try:
+                    task = self.dispatcher.run_local_execute(
+                        task,
+                        store=self.store,
+                        resume=resume and first_iteration and rework_context is None,
+                        rework_context=rework_context,
+                        rework_round=round_number,
+                        preserve_failed_round=rework_cfg.trigger_on_gate_fail,
+                        repeat_succeeded=(
+                            rework_context is not None
+                            or (first_iteration and force_execute)
+                        ),
+                        expected_branch_override=(
+                            expected_branch_override
+                            if first_iteration and rework_context is None
+                            else None
+                        ),
+                    )
+                    self._sync_task_ledger(task)
+                except ExecutePhaseError as exc:
+                    if not rework_cfg.trigger_on_gate_fail:
+                        raise
+                    task = self.store.get(task.id)
+                    exec_rec = self.lifecycle.record(task.number, Phase.EXECUTE)
+                    if exec_rec is None:
+                        raise
+                    exec_ev = TaskEvidence.load(exec_rec.evidence)
+                    failed_sha = exec_ev.rework_failed_sha
+                    v_report = exec_ev.verification_report
+                    if (
+                        failed_sha is None
+                        or not isinstance(v_report, dict)
+                        or not is_rework_eligible_gate_failure(v_report)
+                    ):
+                        raise
+                    round_branch = exec_ev.rework_branch or rework_branch_name(
+                        self.config.workspace.branch_prefix, task.id, round_number
+                    )
+                    if round_branch not in round_branches:
+                        round_branches.append(round_branch)
+                    failing_gates, gate_tail = extract_gate_failure_details(v_report)
+                    fp = exec_ev.rework_fingerprint or failure_fingerprint(
+                        trigger="gate_fail", failing_gates=failing_gates
+                    )
+                    if (
+                        rework_cfg.stop_on_repeat_failure
+                        and previous_fingerprint is not None
+                        and fp == previous_fingerprint
+                    ):
+                        return self._escalate_needs_human(
+                            task,
+                            reason="repeated_failure_signature",
+                            summary=(
+                                f"Round {round_number} repeated the exact same "
+                                f"Verification gate failure: {exc}"
+                            ),
+                            rounds_used=rework_rounds_used,
+                            round_branches=round_branches,
+                            last_fingerprint=fp,
+                        )
+                    if rework_rounds_used >= rework_cfg.max_rounds:
+                        return self._escalate_needs_human(
+                            task,
+                            reason="rework_round_cap_reached",
+                            summary=(
+                                f"Verification gate still failed after "
+                                f"{rework_rounds_used} rework round(s): {exc}"
+                            ),
+                            rounds_used=rework_rounds_used,
+                            round_branches=round_branches,
+                            last_fingerprint=fp,
+                        )
+                    rework_rounds_used += 1
+                    previous_fingerprint = fp
+                    next_round = round_number + 1
+                    diff_stat = self.workspace.product_diff_stat(
+                        task.base_sha, failed_sha
+                    )
+                    rework_context = ReworkPromptContext(
+                        round_number=next_round,
+                        trigger="gate_fail",
+                        parent_sha=failed_sha,
+                        round_branch=round_branch,
+                        diff_stat=diff_stat,
+                        gate_failure_tail=gate_tail,
+                    )
+                    if self._progress is not None:
+                        self._progress(
+                            f"{task.id}: Verification failed on round {round_number} "
+                            f"(preserved at {round_branch}); starting fresh-session "
+                            f"rework round {next_round} "
+                            f"({rework_rounds_used}/{rework_cfg.max_rounds})."
+                        )
+                    self.lifecycle.retry(task.number, Phase.EXECUTE)
+                    round_number = next_round
+                    first_iteration = False
+                    continue
+
+            review_rec = self.lifecycle.record(task.number, Phase.REVIEW)
+            if (
+                review_rec is None
+                or review_rec.status is not RunStatus.SUCCEEDED
+                or review_rec.evidence.get("reviewed_sha") != task.candidate_sha
+            ):
+                try:
+                    task = self.dispatcher.run_local_review(
+                        task,
+                        store=self.store,
+                        capture_evidence=capture_evidence,
+                        rework_round=round_number,
+                    )
+                    self._sync_task_ledger(task)
+                except ReviewPhaseError as exc:
+                    task = self.store.get(task.id)
+                    return self._escalate_needs_human(
+                        task,
+                        reason="review_parse_invalid",
+                        summary=str(exc),
+                        rounds_used=rework_rounds_used,
+                        round_branches=round_branches,
+                        last_fingerprint=previous_fingerprint,
+                    )
+
+            report = task.review_report if isinstance(task.review_report, dict) else {}
+            verdict = report.get("verdict")
+            if verdict == "NEEDS_HUMAN":
+                overrides = report.get("override_reasons")
+                reason = (
+                    str(overrides[0])
+                    if isinstance(overrides, list) and overrides
+                    else "review_needs_human"
+                )
+                return self._escalate_needs_human(
+                    task,
+                    reason=reason,
+                    summary=str(
+                        report.get("summary")
+                        or "Independent Review returned NEEDS_HUMAN."
+                    ),
+                    rounds_used=rework_rounds_used,
+                    round_branches=round_branches,
+                    last_fingerprint=previous_fingerprint,
+                )
+
+            if verdict == "FAIL" and rework_cfg.trigger_on_review_fail:
+                assert task.candidate_sha is not None
+                round_branch = rework_branch_name(
+                    self.config.workspace.branch_prefix, task.id, round_number
+                )
+                self.workspace.retain_commit_ref(task.candidate_sha, round_branch)
+                if round_branch not in round_branches:
+                    round_branches.append(round_branch)
+
+                raw_criteria = report.get("criteria")
+                unmet = tuple(
+                    dict(item)
+                    for item in (raw_criteria or ())
+                    if isinstance(item, dict) and item.get("met") is False
+                )
+                raw_findings = report.get("findings")
+                findings = tuple(
+                    dict(item)
+                    for item in (raw_findings or ())
+                    if isinstance(item, dict)
+                )
+                failing_ids = [
+                    str(item["id"]) for item in unmet if isinstance(item.get("id"), str)
+                ]
+                fp = failure_fingerprint(
+                    trigger="review_fail", failing_criterion_ids=failing_ids
+                )
+                if (
+                    rework_cfg.stop_on_repeat_failure
+                    and previous_fingerprint is not None
+                    and fp == previous_fingerprint
+                ):
+                    return self._escalate_needs_human(
+                        task,
+                        reason="repeated_failure_signature",
+                        summary=(
+                            f"Round {round_number} repeated the exact same Review "
+                            f"failure ({', '.join(failing_ids) or 'FAIL'})."
+                        ),
+                        rounds_used=rework_rounds_used,
+                        round_branches=round_branches,
+                        last_fingerprint=fp,
+                    )
+                if rework_rounds_used >= rework_cfg.max_rounds:
+                    return self._escalate_needs_human(
+                        task,
+                        reason="rework_round_cap_reached",
+                        summary=(
+                            f"Review returned FAIL ({', '.join(failing_ids) or 'FAIL'}) "
+                            f"after {rework_rounds_used} rework round(s)."
+                        ),
+                        rounds_used=rework_rounds_used,
+                        round_branches=round_branches,
+                        last_fingerprint=fp,
+                    )
+                rework_rounds_used += 1
+                previous_fingerprint = fp
+                next_round = round_number + 1
+                diff_stat = self.workspace.product_diff_stat(
+                    task.base_sha, task.candidate_sha
+                )
+                rework_context = ReworkPromptContext(
+                    round_number=next_round,
+                    trigger="review_fail",
+                    parent_sha=task.candidate_sha,
+                    round_branch=round_branch,
+                    diff_stat=diff_stat,
+                    unmet_criteria=unmet,
+                    findings=findings,
+                    review_summary=(
+                        str(report.get("summary"))
+                        if isinstance(report.get("summary"), str)
+                        else None
+                    ),
+                )
+                if self._progress is not None:
+                    self._progress(
+                        f"{task.id}: Review returned FAIL on round {round_number} "
+                        f"(preserved at {round_branch}); starting fresh-session "
+                        f"rework round {next_round} "
+                        f"({rework_rounds_used}/{rework_cfg.max_rounds})."
+                    )
+                round_number = next_round
+                first_iteration = False
+                continue
+
+            if rework_rounds_used > 0 or task.rework is not None:
+                task = self.store.update(
+                    task,
+                    rework={
+                        "status": "recovered"
+                        if rework_rounds_used > 0
+                        else "completed",
+                        "rounds_used": rework_rounds_used,
+                        "max_rounds": rework_cfg.max_rounds,
+                        "round_branches": list(round_branches),
+                    },
+                )
+                self._sync_task_ledger(task)
+            ready_candidate(task, self.workspace, self.lifecycle)
+            return task
+
+    def _next_rework_round_number(
+        self, task: LocalTask, *, force_execute: bool = False
+    ) -> int:
+        existing_attempts = len(self.lifecycle.history(task.number, Phase.EXECUTE))
+        candidate_round = max(1, existing_attempts + 1)
+        # If Round 1 Execute already succeeded and we are only running Review now,
+        # align with the latest Execute round rather than advancing early.
+        if not force_execute and self._executed(task) and existing_attempts > 0:
+            latest_exec = self.lifecycle.record(task.number, Phase.EXECUTE)
+            if latest_exec is not None:
+                ev_round = TaskEvidence.load(latest_exec.evidence).rework_round
+                candidate_round = ev_round or existing_attempts
+        while (force_execute or not self._executed(task)) and self.workspace.branch_sha(
+            rework_branch_name(
+                self.config.workspace.branch_prefix, task.id, candidate_round
+            )
+        ) is not None:
+            candidate_round += 1
+        return candidate_round
+
+    def _escalate_needs_human(
+        self,
+        task: LocalTask,
+        *,
+        reason: str,
+        summary: str,
+        rounds_used: int,
+        round_branches: list[str],
+        last_fingerprint: str | None,
+    ) -> LocalTask:
+        retry_cmd = local_fresh_execute_command(task.id)
+        rework_payload: dict[str, Any] = {
+            "status": "needs_human",
+            "reason": reason,
+            "summary": summary,
+            "rounds_used": rounds_used,
+            "max_rounds": self.config.rework.max_rounds,
+            "round_branches": list(round_branches),
+            "retry_command": retry_cmd,
+        }
+        if last_fingerprint is not None:
+            rework_payload["last_fingerprint"] = last_fingerprint
+        task = self.store.update(task, rework=rework_payload)
+        self._sync_task_ledger(task)
+        if self._progress is not None:
+            self._progress(
+                f"{task.id}: escalated to needs_human ({reason}): {summary}\n"
+                f"Next: {retry_cmd}"
+            )
         return task
+
+    @staticmethod
+    def _refuse_needs_human(task: LocalTask) -> None:
+        if isinstance(task.rework, dict) and task.rework.get("status") == "needs_human":
+            reason = str(task.rework.get("reason") or "needs_human")
+            retry_cmd = str(
+                task.rework.get("retry_command") or local_fresh_execute_command(task.id)
+            )
+            raise LocalWorkflowError(
+                f"{task.id} is escalated to needs_human ({reason}); "
+                f"ordinary continuation is blocked until explicit retry: {retry_cmd}"
+            )
 
     def revise(self, task_id: str | int, feedback: str) -> LocalTask:
         """Refine an initial saved Spec; keep history and require fresh Approval."""
@@ -299,6 +689,7 @@ class LocalWorkflow:
                 approval=None,
                 review_report=None,
                 risk_report=None,
+                rework=None,
             )
             delivered = self.dispatcher.run_local_spec(
                 task, store=self.store, revise=True
@@ -331,6 +722,7 @@ class LocalWorkflow:
                 approval=None,
                 review_report=None,
                 risk_report=None,
+                rework=None,
             )
             delivered = self.dispatcher.run_local_spec(
                 task, store=self.store, revise=True
@@ -339,9 +731,115 @@ class LocalWorkflow:
             return delivered
 
     def retry(
-        self, task_id: str | int, *, phase: Phase, resume: bool = True
+        self,
+        task_id: str | int,
+        *,
+        phase: Phase,
+        resume: bool = True,
+        onto_head: bool = False,
     ) -> LocalTask:
         with self.store.claim(task_id) as task:
+            if onto_head:
+                if phase is not Phase.EXECUTE:
+                    raise LocalWorkflowError(
+                        "--onto-head applies only to the Execute phase"
+                    )
+                if not task.spec_sha or not task.approval:
+                    raise LocalWorkflowError(
+                        f"{task.id} requires an approved Spec before retrying --onto-head"
+                    )
+                if task.integration and task.integration.get("observed_sha"):
+                    raise LocalWorkflowError(
+                        f"{task.id} is already integrated; create a new Task instead"
+                    )
+                base_branch = self.require_clean_base()
+                if base_branch != task.base_branch:
+                    raise LocalWorkflowError(
+                        f"check out base branch {task.base_branch!r} before retrying --onto-head"
+                    )
+                new_base_sha = self.workspace.branch_sha(task.base_branch)
+                if new_base_sha is None:
+                    raise LocalWorkflowError(
+                        f"base branch {task.base_branch!r} has no commit"
+                    )
+                spec_text = self.workspace.read_at_commit(
+                    task.spec_sha,
+                    f".machinist/specs/task-{task.number}-spec.md",
+                    max_bytes=self.config.limits.max_spec_chars * 4,
+                )
+                expected_branch_sha = task.candidate_sha or task.spec_sha
+                old_spec_sha = task.spec_sha
+                replayed_spec_sha = self.workspace.replay_spec_onto(
+                    task_number=task.number,
+                    branch=task.branch,
+                    expected_branch_sha=expected_branch_sha,
+                    new_base_sha=new_base_sha,
+                    spec_text=spec_text,
+                )
+                self.lifecycle.run(
+                    task.number,
+                    Phase.SPEC,
+                    lambda claim: claim.checkpoint(
+                        spec_sha=replayed_spec_sha,
+                        local_task_id=task.id,
+                        local_repository=task.repository,
+                        local_delivery_completed=True,
+                    ),
+                    repeat_succeeded=True,
+                )
+                for retry_phase in (Phase.EXECUTE, Phase.REVIEW):
+                    phase_rec = self.lifecycle.record(task.number, retry_phase)
+                    if phase_rec is not None and phase_rec.status in {
+                        RunStatus.FAILED,
+                        RunStatus.CANCELLED,
+                        RunStatus.ABANDONED,
+                    }:
+                        self.lifecycle.retry(task.number, retry_phase)
+                self.cancellation.clear(task.number)
+                task = self.store.update(
+                    task,
+                    spec_sha=replayed_spec_sha,
+                    onto_base_sha=new_base_sha,
+                    candidate_sha=None,
+                    approval={
+                        **task.approval,
+                        "spec_sha": replayed_spec_sha,
+                        "replayed_from_spec_sha": old_spec_sha,
+                    },
+                    integration=None,
+                    rework=None,
+                    review_report=None,
+                    risk_report=None,
+                )
+                return self._continue(task, resume=False, force_execute=True)
+
+            rework_needs_human = (
+                isinstance(task.rework, dict)
+                and task.rework.get("status") == "needs_human"
+            )
+            if rework_needs_human and phase is Phase.EXECUTE:
+                for retry_phase in (Phase.EXECUTE, Phase.REVIEW):
+                    phase_rec = self.lifecycle.record(task.number, retry_phase)
+                    if phase_rec is not None and phase_rec.status in {
+                        RunStatus.FAILED,
+                        RunStatus.CANCELLED,
+                        RunStatus.ABANDONED,
+                    }:
+                        self.lifecycle.retry(task.number, retry_phase)
+                self.cancellation.clear(task.number)
+                prior_branch = task.candidate_sha or task.spec_sha
+                task = self.store.update(
+                    task,
+                    rework=None,
+                    review_report=None,
+                    risk_report=None,
+                )
+                return self._continue(
+                    task,
+                    resume=False,
+                    force_execute=True,
+                    expected_branch_override=prior_branch,
+                )
             latest = self.lifecycle.latest(task.number)
             if latest is None or latest.status in {
                 RunStatus.SUCCEEDED,
@@ -356,19 +854,40 @@ class LocalWorkflow:
                 )
             self.lifecycle.retry(task.number, phase)
             self.cancellation.clear(task.number)
+            if rework_needs_human:
+                task = self.store.update(
+                    task,
+                    rework=None,
+                    review_report=None,
+                    risk_report=None,
+                )
             if phase is Phase.SPEC:
                 delivered = self.dispatcher.run_local_spec(task, store=self.store)
                 self._sync_task_ledger(delivered)
                 return delivered
             return self._continue(task, resume=resume)
 
-    def integrate(self, task_id: str | int, *, ack_elevated: bool = False) -> LocalTask:
-        with self.store.claim(task_id) as task:
+    def integrate(
+        self,
+        task_id: str | int,
+        *,
+        ack_elevated: bool = False,
+        rebase: bool = False,
+        _lock_held: bool = False,
+    ) -> LocalTask:
+        started_at = time.monotonic()
+        lock_ctx = (
+            nullcontext()
+            if _lock_held
+            else IntegrationLock(self.repo_root).acquire(task_id=str(task_id))
+        )
+        with lock_ctx, self.store.claim(task_id) as task:
             candidate = ready_candidate(task, self.workspace, self.lifecycle)
+            effective_base = task.onto_base_sha or task.base_sha
             risk = evaluate_git_risk(
                 self.repo_root,
                 self.workspace,
-                base_sha=task.base_sha,
+                base_sha=effective_base,
                 spec_sha=task.spec_sha,
                 candidate_sha=candidate,
                 task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
@@ -379,43 +898,282 @@ class LocalWorkflow:
                 and self.config.risk_policy.require_elevated_ack
                 and not ack_elevated
             ):
+                flag_hint = (
+                    f"machinist integrate {task.id} --rebase --ack-elevated"
+                    if rebase
+                    else f"machinist integrate {task.id} --ack-elevated"
+                )
                 raise LocalWorkflowError(
                     f"{format_risk_banner(risk)}. Elevated risk requires explicit "
-                    f"acknowledgement: rerun 'machinist integrate {task.id} --ack-elevated'."
+                    f"acknowledgement: rerun '{flag_hint}'."
                 )
+
+            actual_base = self.workspace.branch_sha(task.base_branch)
+            if actual_base not in (effective_base, candidate):
+                if not rebase:
+                    raise LocalWorkflowError(
+                        self._moved_base_message(task, actual_base)
+                    )
+                if actual_base is None:
+                    raise LocalWorkflowError(
+                        f"base branch {task.base_branch!r} has no commit to rebase onto"
+                    )
+                return self._integrate_rebased(
+                    task,
+                    candidate=candidate,
+                    old_base_sha=effective_base,
+                    new_base_sha=actual_base,
+                    ack_elevated=ack_elevated,
+                    started_at=started_at,
+                )
+
             intent = {
                 "base_branch": task.base_branch,
-                "base_sha": task.base_sha,
+                "base_sha": effective_base,
                 "candidate_sha": candidate,
             }
-            if task.integration is not None and any(
-                task.integration.get(key) != value for key, value in intent.items()
+            if (
+                task.integration is not None
+                and task.integration.get("status")
+                not in {"needs_rebase", "integration_gate_failed"}
+                and any(
+                    task.integration.get(key) != value for key, value in intent.items()
+                )
             ):
                 raise LocalWorkflowError("integration intent changed")
-            actual_base = self.workspace.branch_sha(task.base_branch)
-            if actual_base not in (task.base_sha, candidate):
-                raise LocalWorkflowError(self._moved_base_message(task, actual_base))
             task = self.store.update(task, integration=intent)
             try:
                 observed = self.workspace.integrate(
                     task.branch,
                     base_branch=task.base_branch,
-                    expected_base_sha=task.base_sha,
+                    expected_base_sha=effective_base,
                     expected_candidate_sha=candidate,
                 )
             except WorkspaceError:
                 # A refusal before the ref update integrated nothing. Dropping
                 # the intent keeps amend available after the checkout is fixed.
-                if self._base_unmoved(task):
+                if self.workspace.branch_sha(task.base_branch) == effective_base:
                     self.store.update(task, integration=None)
                 raise
+            elapsed = round(max(0.0, time.monotonic() - started_at), 3)
             task = self.store.update(
                 task,
-                integration={**intent, "observed_sha": observed},
+                integration={
+                    **intent,
+                    "status": "integrated",
+                    "reverified_base_sha": effective_base,
+                    "integrated_sha": observed,
+                    "observed_sha": observed,
+                    "duration_seconds": elapsed,
+                },
                 risk_report=risk,
             )
+            write_task_json_artifact(self.repo_root, task.id, "risk.json", risk)
             self._sync_task_ledger(task, completed_at=task.updated_at)
             return task
+
+    def _integrate_rebased(
+        self,
+        task: LocalTask,
+        *,
+        candidate: str,
+        old_base_sha: str,
+        new_base_sha: str,
+        ack_elevated: bool,
+        started_at: float,
+    ) -> LocalTask:
+        assert task.spec_sha is not None
+        self.workspace.assert_clean_base_for_integration(task.base_branch, new_base_sha)
+        expected_spec = self.workspace.read_at_commit(
+            task.spec_sha,
+            f".machinist/specs/task-{task.number}-spec.md",
+            max_bytes=self.config.limits.max_spec_chars * 4,
+        )
+        try:
+            rebased = rebase_and_reverify(
+                repo_root=self.repo_root,
+                workspace=self.workspace,
+                config=self.config,
+                task_id=task.id,
+                task_number=task.number,
+                old_base_sha=old_base_sha,
+                new_base_sha=new_base_sha,
+                candidate_sha=candidate,
+                expected_spec=expected_spec,
+                test_runner=self._test_runner,
+                cancel_check=self.cancellation.check(task.number),
+            )
+        except IntegrationConflictError as exc:
+            task = self.store.update(
+                task,
+                integration={
+                    "status": "needs_rebase",
+                    "base_branch": task.base_branch,
+                    "base_sha": old_base_sha,
+                    "target_base_sha": new_base_sha,
+                    "candidate_sha": candidate,
+                    "conflicting_paths": list(exc.conflicting_paths),
+                },
+            )
+            self._sync_task_ledger(task)
+            listed = ", ".join(exc.conflicting_paths) or "(unknown)"
+            raise LocalWorkflowError(
+                f"{task.id} rebase conflicted on: {listed}. Base checkout left "
+                f"untouched. Re-implement onto current HEAD with: "
+                f"machinist retry --task {task.id} --phase execute --onto-head"
+            ) from exc
+        except IntegrationGateFailedError as exc:
+            task = self.store.update(
+                task,
+                integration={
+                    "status": "integration_gate_failed",
+                    "base_branch": task.base_branch,
+                    "base_sha": old_base_sha,
+                    "reverified_base_sha": new_base_sha,
+                    "candidate_sha": candidate,
+                    "rebased_sha": exc.rebased_sha,
+                    "verification_report": exc.verification_report,
+                    "log_dir": exc.log_dir,
+                },
+            )
+            self._sync_task_ledger(task)
+            raise LocalWorkflowError(
+                f"{task.id}: {exc}. Base checkout left untouched. Re-implement "
+                f"onto current HEAD with: "
+                f"machinist retry --task {task.id} --phase execute --onto-head"
+            ) from exc
+
+        rebased_risk = evaluate_git_risk(
+            self.repo_root,
+            self.workspace,
+            base_sha=new_base_sha,
+            spec_sha=None,
+            candidate_sha=rebased.rebased_sha,
+            task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
+            policy=self.config.risk_policy,
+        ).as_dict()
+        if (
+            rebased_risk["tier"] == "elevated"
+            and self.config.risk_policy.require_elevated_ack
+            and not ack_elevated
+        ):
+            raise LocalWorkflowError(
+                f"{format_risk_banner(rebased_risk)}. Rebased diff is elevated "
+                f"risk and requires explicit acknowledgement: rerun "
+                f"'machinist integrate {task.id} --rebase --ack-elevated'."
+            )
+
+        intent = {
+            "base_branch": task.base_branch,
+            "base_sha": old_base_sha,
+            "reverified_base_sha": new_base_sha,
+            "candidate_sha": candidate,
+            "rebased_sha": rebased.rebased_sha,
+        }
+        task = self.store.update(task, integration=intent)
+        try:
+            observed = self.workspace.integrate_commit(
+                rebased.rebased_sha,
+                base_branch=task.base_branch,
+                expected_base_sha=new_base_sha,
+            )
+        except WorkspaceError:
+            if self.workspace.branch_sha(task.base_branch) == new_base_sha:
+                self.store.update(task, integration=None)
+            raise
+        elapsed = round(max(0.0, time.monotonic() - started_at), 3)
+        task = self.store.update(
+            task,
+            integration={
+                **intent,
+                "status": "integrated",
+                "integrated_sha": observed,
+                "observed_sha": observed,
+                "duration_seconds": elapsed,
+            },
+            risk_report=rebased_risk,
+        )
+        write_task_json_artifact(self.repo_root, task.id, "risk.json", rebased_risk)
+        self._sync_task_ledger(task, completed_at=task.updated_at)
+        return task
+
+    def integrate_queue(
+        self, *, ack_elevated: bool = False, keep_going: bool = False
+    ) -> QueueDrainResult:
+        """Drain all ``ready to integrate`` Tasks FIFO under ``integration.lock``."""
+        with IntegrationLock(self.repo_root).acquire(task_id="queue"):
+            ready_tasks: list[LocalTask] = []
+            for task in self.store.list():
+                records = {
+                    phase: self.lifecycle.record(task.number, phase) for phase in Phase
+                }
+                claim_held = self.lifecycle.claim_held(task.number)
+                decision = classify_local_task(
+                    task, records=records, claim_held=claim_held
+                )
+                if decision.state == "ready to integrate":
+                    ready_tasks.append(task)
+
+            ready_tasks.sort(
+                key=lambda item: (
+                    (
+                        str(item.approval.get("approved_at"))
+                        if isinstance(item.approval, dict)
+                        and isinstance(item.approval.get("approved_at"), str)
+                        else item.created_at
+                    ),
+                    item.number,
+                )
+            )
+
+            integrated: list[str] = []
+            skipped_elevated: list[tuple[str, str]] = []
+            failed: list[tuple[str, str]] = []
+
+            for task in ready_tasks:
+                effective_base = task.onto_base_sha or task.base_sha
+                if task.candidate_sha is None:
+                    continue
+                risk = evaluate_git_risk(
+                    self.repo_root,
+                    self.workspace,
+                    base_sha=effective_base,
+                    spec_sha=task.spec_sha,
+                    candidate_sha=task.candidate_sha,
+                    task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
+                    policy=self.config.risk_policy,
+                ).as_dict()
+                if risk["tier"] == "elevated" and not ack_elevated:
+                    banner = format_risk_banner(risk)
+                    skipped_elevated.append((task.id, banner))
+                    if self._progress is not None:
+                        self._progress(
+                            f"Skipping {task.id} ({banner}); integrate manually "
+                            f"with 'machinist integrate {task.id} --rebase --ack-elevated'."
+                        )
+                    continue
+                try:
+                    self.integrate(
+                        task.id,
+                        ack_elevated=ack_elevated,
+                        rebase=True,
+                        _lock_held=True,
+                    )
+                    integrated.append(task.id)
+                    if self._progress is not None:
+                        self._progress(f"Integrated {task.id}.")
+                except (LocalWorkflowError, WorkspaceError) as exc:
+                    failed.append((task.id, str(exc)))
+                    if self._progress is not None:
+                        self._progress(f"Failed to integrate {task.id}: {exc}")
+                    if not keep_going:
+                        break
+
+            return QueueDrainResult(
+                integrated=tuple(integrated),
+                skipped_elevated=tuple(skipped_elevated),
+                failed=tuple(failed),
+            )
 
     @staticmethod
     def _nothing_to_retry(task: LocalTask, latest: RunRecord | None) -> str:
@@ -454,10 +1212,12 @@ class LocalWorkflow:
     @staticmethod
     def _moved_base_message(task: LocalTask, actual_base: str | None) -> str:
         found = actual_base[:12] if actual_base else "no commit"
+        expected = (task.onto_base_sha or task.base_sha)[:12]
         return (
             f"base branch {task.base_branch} moved since {task.id} started "
-            f"(expected {task.base_sha[:12]}, found {found}), so the candidate "
-            "cannot fast-forward. To take the reviewed change anyway, merge it "
+            f"(expected {expected}, found {found}), so the candidate "
+            f"cannot fast-forward. To rebase and re-run Verification gates safely: "
+            f"machinist integrate {task.id} --rebase. To take the reviewed change "
             f"yourself: git merge {task.branch}. To share it for review: "
             f"machinist publish {task.id} --provider github. To plan against "
             "the current base: machinist start OBJECTIVE"
@@ -526,6 +1286,7 @@ class LocalWorkflow:
         )
         review_payload = self._status_review(task, records[Phase.REVIEW])
         risk_payload = self._status_risk(task)
+        visual_payload = load_visual_evidence(self.repo_root, task.id)
         ledger_path = task_artifact_dir(self.repo_root, task.id) / "run.json"
         return {
             "id": task.id,
@@ -548,6 +1309,8 @@ class LocalWorkflow:
             "spec_check": check_spec(spec) if spec is not None else None,
             "review": review_payload,
             "risk": risk_payload,
+            "rework": dict(task.rework) if isinstance(task.rework, dict) else None,
+            "visual_evidence": visual_payload,
             "run_ledger": str(ledger_path) if ledger_path.is_file() else None,
             "report": str(self.store.report_path(task)) if task.review_report else None,
             "publication": task.publication,

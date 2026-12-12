@@ -149,11 +149,20 @@ def build_run_ledger(
 
     integrated_sha: str | None = None
     reverified_base_sha: str | None = None
+    integration_status: str | None = None
+    integration_failed_gates: list[str] = []
     if isinstance(task.integration, dict):
-        if isinstance(task.integration.get("observed_sha"), str):
+        if isinstance(task.integration.get("status"), str):
+            integration_status = task.integration["status"]
+        if isinstance(task.integration.get("integrated_sha"), str):
+            integrated_sha = task.integration["integrated_sha"]
+        elif isinstance(task.integration.get("observed_sha"), str):
             integrated_sha = task.integration["observed_sha"]
         if isinstance(task.integration.get("reverified_base_sha"), str):
             reverified_base_sha = task.integration["reverified_base_sha"]
+        integ_report = task.integration.get("verification_report")
+        if isinstance(integ_report, dict):
+            integration_failed_gates = _failing_gate_commands(integ_report)
 
     if completed_at is None and integrated_sha is not None:
         completed_at = task.updated_at
@@ -166,7 +175,21 @@ def build_run_ledger(
         review_parse_status=review_parse_status,
     )
     rounds = _build_rounds(lifecycle, task, review_override=review_override)
-    phase_durations = _phase_durations(lifecycle, task.number)
+    phase_durations = _phase_durations(lifecycle, task)
+
+    rework_state = getattr(task, "rework", None)
+    needs_human_reason: str | None = None
+    if isinstance(rework_state, dict) and rework_state.get("status") == "needs_human":
+        if isinstance(rework_state.get("reason"), str):
+            needs_human_reason = rework_state["reason"]
+
+    review_override_reasons: list[str] = []
+    if review_source is not None and isinstance(
+        review_source.get("override_reasons"), list
+    ):
+        review_override_reasons = [
+            str(item) for item in review_source["override_reasons"]
+        ]
 
     return {
         "schema_version": 1,
@@ -179,10 +202,15 @@ def build_run_ledger(
         "candidate_sha": task.candidate_sha,
         "reverified_base_sha": reverified_base_sha,
         "integrated_sha": integrated_sha,
+        "integration_status": integration_status,
+        "integration_failed_gates": integration_failed_gates,
         "outcome": outcome,
+        "needs_human_reason": needs_human_reason,
+        "rework": dict(rework_state) if isinstance(rework_state, dict) else None,
         "advisory_notes": advisory_notes,
         "review_parse_status": review_parse_status,
         "review_verdict": review_verdict,
+        "review_override_reasons": review_override_reasons,
         "risk_tier": risk_source.get("tier") if risk_source else None,
         "tripwires": list(risk_source.get("tripwires", ())) if risk_source else [],
         "rounds": rounds,
@@ -256,8 +284,17 @@ def _derive_outcome(
     review_verdict: str | None,
     review_parse_status: str | None,
 ) -> str:
+    if isinstance(task.integration, dict):
+        integ_status = task.integration.get("status")
+        if integ_status == "needs_rebase":
+            return "needs_rebase"
+        if integ_status == "integration_gate_failed":
+            return "integration_gate_failed"
     if integrated_sha is not None:
         return "integrated"
+    rework_state = getattr(task, "rework", None)
+    if isinstance(rework_state, dict) and rework_state.get("status") == "needs_human":
+        return "needs_human"
     if review_parse_status == "invalid" or review_verdict == "NEEDS_HUMAN":
         return "needs_human"
     for phase in (Phase.SPEC, Phase.EXECUTE, Phase.REVIEW):
@@ -281,43 +318,103 @@ def _derive_outcome(
     return "created"
 
 
-def _build_rounds(
+def collect_round_records(
     lifecycle: TaskLifecycle,
-    task: LocalTask,
+    task_number: int,
     *,
     review_override: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    execute_attempts = list(lifecycle.history(task.number, Phase.EXECUTE))
-    review_attempts = list(lifecycle.history(task.number, Phase.REVIEW))
-    count = max(len(execute_attempts), len(review_attempts))
+    """Pair Execute and Review attempts into ordered round summaries."""
+    execute_attempts = list(lifecycle.history(task_number, Phase.EXECUTE))
+    review_attempts = list(lifecycle.history(task_number, Phase.REVIEW))
+    if not execute_attempts and not review_attempts:
+        return []
+
+    paired: list[tuple[int, RunRecord | None, RunRecord | None]] = []
+    used_reviews: set[int] = set()
+
+    for idx, exec_rec in enumerate(execute_attempts):
+        exec_ev = TaskEvidence.load(exec_rec.evidence)
+        round_num = exec_ev.rework_round or (idx + 1)
+        matched_idx: int | None = None
+        for r_idx, rev_rec in enumerate(review_attempts):
+            if r_idx in used_reviews:
+                continue
+            rev_ev = TaskEvidence.load(rev_rec.evidence)
+            if rev_ev.rework_round is not None:
+                if rev_ev.rework_round == round_num:
+                    matched_idx = r_idx
+                    break
+            elif (
+                exec_ev.implementation_sha is not None
+                and rev_ev.reviewed_sha is not None
+                and exec_ev.implementation_sha == rev_ev.reviewed_sha
+            ):
+                matched_idx = r_idx
+                break
+        if (
+            matched_idx is None
+            and exec_rec.status is RunStatus.SUCCEEDED
+            and idx < len(review_attempts)
+            and idx not in used_reviews
+        ):
+            rev_ev = TaskEvidence.load(review_attempts[idx].evidence)
+            if rev_ev.rework_round is None and (
+                exec_ev.implementation_sha is None
+                or rev_ev.reviewed_sha is None
+                or exec_ev.implementation_sha == rev_ev.reviewed_sha
+            ):
+                matched_idx = idx
+        rev_match = None
+        if matched_idx is not None:
+            used_reviews.add(matched_idx)
+            rev_match = review_attempts[matched_idx]
+        paired.append((round_num, exec_rec, rev_match))
+
+    next_round = (max((r for r, _, _ in paired), default=0)) + 1
+    for r_idx, rev_rec in enumerate(review_attempts):
+        if r_idx in used_reviews:
+            continue
+        rev_ev = TaskEvidence.load(rev_rec.evidence)
+        round_num = rev_ev.rework_round or next_round
+        next_round = max(next_round, round_num + 1)
+        paired.append((round_num, None, rev_rec))
+
+    paired.sort(key=lambda item: item[0])
+
     rounds: list[dict[str, Any]] = []
-    for index in range(count):
-        execute_rec = execute_attempts[index] if index < len(execute_attempts) else None
-        review_rec = review_attempts[index] if index < len(review_attempts) else None
-        exec_ev = TaskEvidence.load(execute_rec.evidence) if execute_rec else None
-        rev_ev = TaskEvidence.load(review_rec.evidence) if review_rec else None
+    for pos, (round_num, execute_rec, review_rec) in enumerate(paired):
+        round_exec_ev = TaskEvidence.load(execute_rec.evidence) if execute_rec else None
+        round_rev_ev = TaskEvidence.load(review_rec.evidence) if review_rec else None
 
         impl_harness = (
-            exec_ev.harness.get("name")
-            if exec_ev and isinstance(exec_ev.harness, dict)
+            round_exec_ev.harness.get("name")
+            if round_exec_ev and isinstance(round_exec_ev.harness, dict)
             else None
         )
         rev_harness = (
-            rev_ev.harness.get("name")
-            if rev_ev and isinstance(rev_ev.harness, dict)
+            round_rev_ev.harness.get("name")
+            if round_rev_ev and isinstance(round_rev_ev.harness, dict)
             else None
         )
         gate_status = None
-        if exec_ev and isinstance(exec_ev.verification_report, dict):
+        verification_report = (
+            dict(round_exec_ev.verification_report)
+            if round_exec_ev and isinstance(round_exec_ev.verification_report, dict)
+            else None
+        )
+        if verification_report is not None:
             gate_status = (
-                "pass" if exec_ev.verification_report.get("success") is True else "fail"
+                "pass" if verification_report.get("success") is True else "fail"
             )
 
         verdict = None
+        criteria_total = 0
+        criteria_passed = 0
         failed_criteria: list[str] = []
         raw_review = (
             dict(review_override)
-            if review_override is not None and index == count - 1
+            if review_override is not None and pos == len(paired) - 1
             else (
                 review_rec.evidence.get("review_report")
                 if review_rec
@@ -330,6 +427,16 @@ def _build_rounds(
                 verdict = raw_review["verdict"]
             raw_criteria = raw_review.get("criteria")
             if isinstance(raw_criteria, list):
+                criteria_total = sum(
+                    1
+                    for item in raw_criteria
+                    if isinstance(item, dict) and isinstance(item.get("id"), str)
+                )
+                criteria_passed = sum(
+                    1
+                    for item in raw_criteria
+                    if isinstance(item, dict) and item.get("met") is True
+                )
                 failed_criteria = [
                     str(item["id"])
                     for item in raw_criteria
@@ -337,8 +444,8 @@ def _build_rounds(
                     and item.get("met") is False
                     and isinstance(item.get("id"), str)
                 ]
-        elif rev_ev and rev_ev.review_verdict:
-            verdict = rev_ev.review_verdict
+        elif round_rev_ev and round_rev_ev.review_verdict:
+            verdict = round_rev_ev.review_verdict
 
         duration = 0.0
         has_duration = False
@@ -349,11 +456,19 @@ def _build_rounds(
 
         rounds.append(
             {
-                "round": index + 1,
+                "round": round_num,
                 "implement_harness": impl_harness,
                 "review_harness": rev_harness,
                 "gate_status": gate_status,
+                "failing_gates": (
+                    _failing_gate_commands(verification_report)
+                    if verification_report is not None
+                    else []
+                ),
+                "verification_report": verification_report,
                 "review_verdict": verdict,
+                "criteria_total": criteria_total,
+                "criteria_passed": criteria_passed,
                 "failed_criteria": failed_criteria,
                 "duration_seconds": round(duration, 3) if has_duration else None,
             }
@@ -361,14 +476,70 @@ def _build_rounds(
     return rounds
 
 
-def _phase_durations(lifecycle: TaskLifecycle, task_number: int) -> dict[str, float]:
+def _build_rounds(
+    lifecycle: TaskLifecycle,
+    task: LocalTask,
+    *,
+    review_override: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    details = collect_round_records(
+        lifecycle, task.number, review_override=review_override
+    )
+    return [
+        {
+            "round": item["round"],
+            "implement_harness": item["implement_harness"],
+            "review_harness": item["review_harness"],
+            "gate_status": item["gate_status"],
+            "failing_gates": item["failing_gates"],
+            "review_verdict": item["review_verdict"],
+            "failed_criteria": item["failed_criteria"],
+            "duration_seconds": item["duration_seconds"],
+        }
+        for item in details
+    ]
+
+
+def _failing_gate_commands(report: Mapping[str, Any]) -> list[str]:
+    gates = report.get("gates")
+    if not isinstance(gates, list):
+        return []
+    commands: list[str] = []
+    for gate in gates:
+        if not isinstance(gate, Mapping):
+            continue
+        if gate.get("required", True) and gate.get("status") != "passed":
+            cmd = gate.get("command") or gate.get("name")
+            if isinstance(cmd, str) and cmd.strip():
+                commands.append(cmd.strip())
+    return commands
+
+
+def _phase_durations(lifecycle: TaskLifecycle, task: LocalTask) -> dict[str, float]:
     totals: dict[str, float] = {}
+    verify_total = 0.0
+    has_verify = False
     for phase in Phase:
+        history = lifecycle.history(task.number, phase)
         durations = [
             float(record.duration_seconds)
-            for record in lifecycle.history(task_number, phase)
+            for record in history
             if record.duration_seconds is not None
         ]
         if durations:
             totals[phase.value] = round(sum(durations), 3)
+        if phase is Phase.EXECUTE:
+            for record in history:
+                report = record.evidence.get("verification_report")
+                if isinstance(report, dict):
+                    dur = report.get("duration_seconds")
+                    if isinstance(dur, (int, float)) and not isinstance(dur, bool):
+                        verify_total += float(dur)
+                        has_verify = True
+    if has_verify:
+        totals["verify"] = round(verify_total, 3)
+    if isinstance(task.integration, dict):
+        integ_dur = task.integration.get("duration_seconds")
+        if isinstance(integ_dur, (int, float)) and not isinstance(integ_dur, bool):
+            totals["integrate"] = round(float(integ_dur), 3)
     return totals

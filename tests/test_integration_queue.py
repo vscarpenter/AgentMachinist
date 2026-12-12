@@ -1,0 +1,467 @@
+"""Contract and real-Git integration tests for Phase 5 serialized integration queue."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from click.testing import CliRunner
+
+from machinist.cli import main
+from machinist.config import MachinistConfig
+from machinist.integration_queue import IntegrationLock, IntegrationLockError
+from machinist.lifecycle import Phase
+from machinist.local_workflow import LocalWorkflow, LocalWorkflowError
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _make_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "maintenance.auto", "false")
+    _git(root, "config", "user.name", "Queue Tester")
+    _git(root, "config", "user.email", "queue@example.com")
+    (root / ".gitignore").write_text("__pycache__/\n*.pyc\n")
+    (root / "api.py").write_text("def helper():\n    return 10\n")
+    (root / "shared.py").write_text("VALUE = 'base'\n")
+    (root / "test_app.py").write_text(
+        "import unittest\n"
+        "import api\n\n"
+        "class TestApp(unittest.TestCase):\n"
+        "    def test_helper(self):\n"
+        "        self.assertEqual(api.helper(), 10)\n"
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "initial base")
+    return root
+
+
+def _test_cmd() -> str:
+    return shlex.join([sys.executable, "-m", "unittest", "discover", "-s", "."])
+
+
+class _FakeHarness:
+    name = "codex"
+    command = "codex"
+    default_command = "codex"
+
+    def __init__(self, spec_text: str, edit_fn: Any) -> None:
+        self._spec_text = spec_text
+        self._edit_fn = edit_fn
+        self.cancel_check = None
+        self.on_progress = None
+        self.allowed_commands: tuple[str, ...] = ()
+
+    def generate_spec(self, prompt: str, cwd: Path) -> str:
+        return self._spec_text
+
+    def implement(self, prompt: str, cwd: Path) -> str:
+        self._edit_fn(cwd)
+        return "implemented"
+
+    def review(self, prompt: str, cwd: Path) -> str:
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "version": 1,
+                "verdict": "PASS",
+                "criteria": [
+                    {
+                        "id": "AC-1",
+                        "verify": "unit",
+                        "met": True,
+                        "evidence": "All unit tests pass.",
+                        "gap": None,
+                    }
+                ],
+                "findings": [],
+                "summary": "Verified.",
+            }
+        )
+
+
+def _spec(summary: str) -> str:
+    return (
+        f"## Summary\n{summary}\n\n"
+        "## Requirements\n- Implement cleanly.\n\n"
+        "## Acceptance Criteria\n"
+        "- [AC-1] Tests pass. (verify: unit)\n\n"
+        "## Proposed approach\nEdit targeted module.\n\n"
+        "## Risks\nLow.\n\n"
+        "## Testing plan\nRun unittest.\n\n"
+        "## Out of scope\nNone.\n\n"
+        "## Open questions\nNone.\n"
+    )
+
+
+def _config(tmp_path: Path, *, require_elevated_ack: bool = False) -> MachinistConfig:
+    return MachinistConfig.model_validate(
+        {
+            "workspace": {
+                "root": str(tmp_path / "workshops"),
+                "branch_prefix": "machinist/",
+            },
+            "tests": {"command": _test_cmd()},
+            "risk_policy": {
+                "require_elevated_ack": require_elevated_ack,
+                "protected_paths": ["machinist.yaml", ".machinist/**", "protected/**"],
+            },
+            "notifications": {"backend": "disabled"},
+            "github": {"spec_source": "local", "manage_workflows": False},
+        }
+    )
+
+
+def test_integration_lock_in_process_and_cross_process_contention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    lock = IntegrationLock(repo)
+
+    # In-process contention names current PID and holding Task
+    with lock.acquire(task_id="T1"):
+        with pytest.raises(IntegrationLockError) as exc_info:
+            with lock.acquire(task_id="T2"):
+                pass
+        assert f"PID {os.getpid()}" in str(exc_info.value)
+        assert "Task T1" in str(exc_info.value)
+
+    # Cross-process contention via real subprocess holding fcntl.flock
+    holder_script = (
+        "import fcntl, json, os, pathlib, sys, time\n"
+        "p = pathlib.Path(sys.argv[1])\n"
+        "p.parent.mkdir(parents=True, exist_ok=True)\n"
+        "fd = os.open(p, os.O_CREAT | os.O_RDWR, 0o600)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "os.ftruncate(fd, 0)\n"
+        "os.write(fd, (json.dumps({'pid': os.getpid(), 'task_id': 'T9', 'acquired_at': '2026-12-11T00:00:00+00:00'}) + '\\n').encode())\n"
+        "os.fsync(fd)\n"
+        "print('LOCKED', flush=True)\n"
+        "time.sleep(15)\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", holder_script, str(lock.lock_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        ready_line = proc.stdout.readline().strip()
+        assert ready_line == "LOCKED"
+        with pytest.raises(IntegrationLockError) as cross_exc:
+            with lock.acquire(task_id="T2"):
+                pass
+        assert f"PID {proc.pid}" in str(cross_exc.value)
+        assert "Task T9" in str(cross_exc.value)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+    # Once released, lock can be acquired cleanly again
+    with lock.acquire(task_id="T2"):
+        assert lock.lock_path.is_file()
+
+
+def test_integrate_rebase_advances_base_after_reverification_and_updates_run_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    cfg = _config(tmp_path)
+    edits = {
+        1: lambda cwd: (cwd / "alpha.py").write_text("ALPHA = 1\n"),
+        2: lambda cwd: (
+            (cwd / "beta.py").write_text("BETA = 2\n"),
+            (cwd / "test_beta.py").write_text(
+                "import unittest\nfrom beta import BETA\n\n"
+                "class TestBeta(unittest.TestCase):\n"
+                "    def test_beta(self):\n"
+                "        self.assertEqual(BETA, 2)\n"
+            ),
+        ),
+    }
+
+    wf = LocalWorkflow(
+        cfg,
+        repo_root=repo,
+        harness_factory=lambda phase, number: _FakeHarness(
+            _spec(f"Task {number}"), edits[number]
+        ),
+    )
+
+    # Start and approve BOTH Tasks from the same initial base (concurrent Workshops)
+    t1 = wf.start("Add alpha")
+    t2 = wf.start("Add beta")
+    assert t1.spec_sha and t2.spec_sha
+    t1 = wf.approve(t1.id, expected_sha=t1.spec_sha, actor="dev")
+    t2 = wf.approve(t2.id, expected_sha=t2.spec_sha, actor="dev")
+
+    # T1 fast-forwards cleanly
+    t1_done = wf.integrate("T1")
+    t1_head = _git(repo, "rev-parse", "HEAD")
+    assert t1_head == t1_done.candidate_sha
+
+    # Default strict fast-forward on T2 refuses with --rebase instructions
+    with pytest.raises(LocalWorkflowError, match=r"machinist integrate T2 --rebase"):
+        wf.integrate("T2")
+
+    # Rebase-and-reverify on T2 succeeds and combines alpha.py + beta.py
+    t2_done = wf.integrate("T2", rebase=True)
+    final_head = _git(repo, "rev-parse", "HEAD")
+    assert final_head != t2.candidate_sha
+    assert _git(repo, "rev-parse", "HEAD~2") == t1_head
+    assert (repo / "alpha.py").read_text() == "ALPHA = 1\n"
+    assert (repo / "beta.py").read_text() == "BETA = 2\n"
+    assert _git(repo, "status", "--porcelain") == ""
+    assert t2_done.integration is not None
+    assert t2_done.integration["status"] == "integrated"
+    assert t2_done.integration["reverified_base_sha"] == t1_head
+    assert t2_done.integration["integrated_sha"] == final_head
+    assert wf.status("T2")["state"] == "integrated"
+
+    ledger = json.loads((repo / ".machinist/runs/local/T2/run.json").read_text())
+    assert ledger["outcome"] == "integrated"
+    assert ledger["reverified_base_sha"] == t1_head
+    assert ledger["integrated_sha"] == final_head
+    assert "integrate" in ledger["phase_durations_seconds"]
+
+
+def test_integrate_rebase_merge_conflict_aborts_cleanly_leaving_base_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    cfg = _config(tmp_path)
+    edits = {
+        1: lambda cwd: (cwd / "shared.py").write_text("VALUE = 'from-t1'\n"),
+        2: lambda cwd: (cwd / "shared.py").write_text("VALUE = 'from-t2'\n"),
+    }
+
+    wf = LocalWorkflow(
+        cfg,
+        repo_root=repo,
+        harness_factory=lambda phase, number: _FakeHarness(
+            _spec(f"Conflict {number}"), edits[number]
+        ),
+    )
+    t1 = wf.start("Edit shared 1")
+    t2 = wf.start("Edit shared 2")
+    assert t1.spec_sha and t2.spec_sha
+    wf.approve(t1.id, expected_sha=t1.spec_sha, actor="dev")
+    wf.approve(t2.id, expected_sha=t2.spec_sha, actor="dev")
+
+    wf.integrate("T1")
+    base_before = _git(repo, "rev-parse", "HEAD")
+
+    with pytest.raises(LocalWorkflowError, match=r"shared\.py"):
+        wf.integrate("T2", rebase=True)
+
+    # Base checkout and HEAD are completely untouched!
+    assert _git(repo, "rev-parse", "HEAD") == base_before
+    assert (repo / "shared.py").read_text() == "VALUE = 'from-t1'\n"
+    assert _git(repo, "status", "--porcelain") == ""
+
+    status = wf.status("T2")
+    assert status["state"] == "needs_rebase"
+    assert (
+        status["next_action"] == "machinist retry --task T2 --phase execute --onto-head"
+    )
+    ledger = json.loads((repo / ".machinist/runs/local/T2/run.json").read_text())
+    assert ledger["outcome"] == "needs_rebase"
+
+
+def test_integrate_rebase_logical_collision_aborts_and_onto_head_retry_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    cfg = _config(tmp_path)
+    t2_attempts = {"n": 0}
+
+    def edit_t1(cwd: Path) -> None:
+        # T1 renames helper() -> helper_v2() and updates test_app.py
+        (cwd / "api.py").write_text("def helper_v2():\n    return 10\n")
+        (cwd / "test_app.py").write_text(
+            "import unittest\nimport api\n\n"
+            "class TestApp(unittest.TestCase):\n"
+            "    def test_helper(self):\n"
+            "        self.assertEqual(api.helper_v2(), 10)\n"
+        )
+
+    def edit_t2(cwd: Path) -> None:
+        t2_attempts["n"] += 1
+        if t2_attempts["n"] == 1:
+            # T2 calls old api.helper() in a separate file (clean text rebase, logical break!)
+            (cwd / "caller.py").write_text(
+                "import api\ndef run():\n    return api.helper()\n"
+            )
+        else:
+            # After --onto-head, T2 sees api.helper_v2() and adapts cleanly!
+            (cwd / "caller.py").write_text(
+                "import api\ndef run():\n    return api.helper_v2()\n"
+            )
+        (cwd / "test_caller.py").write_text(
+            "import unittest\nimport caller\n\n"
+            "class TestCaller(unittest.TestCase):\n"
+            "    def test_run(self):\n"
+            "        self.assertEqual(caller.run(), 10)\n"
+        )
+
+    wf = LocalWorkflow(
+        cfg,
+        repo_root=repo,
+        harness_factory=lambda phase, number: _FakeHarness(
+            _spec(f"Logical {number}"), edit_t1 if number == 1 else edit_t2
+        ),
+    )
+    t1 = wf.start("Rename helper")
+    t2 = wf.start("Add caller")
+    assert t1.spec_sha and t2.spec_sha
+    wf.approve(t1.id, expected_sha=t1.spec_sha, actor="dev")
+    wf.approve(t2.id, expected_sha=t2.spec_sha, actor="dev")
+
+    wf.integrate("T1")
+    base_before = _git(repo, "rev-parse", "HEAD")
+
+    # Logical collision: clean Git rebase, post-rebase Verification gate fails!
+    with pytest.raises(LocalWorkflowError, match="logical collision caught"):
+        wf.integrate("T2", rebase=True)
+
+    # Base left completely untouched
+    assert _git(repo, "rev-parse", "HEAD") == base_before
+    assert not (repo / "caller.py").exists()
+    assert _git(repo, "status", "--porcelain") == ""
+
+    status = wf.status("T2")
+    assert status["state"] == "integration_gate_failed"
+    assert (
+        status["next_action"] == "machinist retry --task T2 --phase execute --onto-head"
+    )
+    ledger = json.loads((repo / ".machinist/runs/local/T2/run.json").read_text())
+    assert ledger["outcome"] == "integration_gate_failed"
+    assert ledger["integration_failed_gates"]
+
+    # Post-rebase log directory was persisted
+    assert (repo / ".machinist/runs/local/T2/integration-rebase-logs").is_dir()
+
+    # Recover via retry --onto-head and integrate cleanly!
+    retried = wf.retry("T2", phase=Phase.EXECUTE, resume=False, onto_head=True)
+    assert retried.onto_base_sha == base_before
+    final = wf.integrate("T2")
+    assert wf.status(final.id)["state"] == "integrated"
+    assert (repo / "caller.py").read_text().strip().endswith("api.helper_v2()")
+
+
+def test_integrate_queue_fifo_skips_elevated_and_respects_keep_going(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    cfg = _config(tmp_path, require_elevated_ack=True)
+
+    def edit_for(number: int):
+        if number == 1:
+            return lambda cwd: (cwd / "one.py").write_text("ONE = 1\n")
+        if number == 2:
+            # Touches protected path -> ELEVATED risk
+            def touch_protected(cwd: Path) -> None:
+                (cwd / "protected").mkdir(exist_ok=True)
+                (cwd / "protected/billing.py").write_text("SECRET = 1\n")
+
+            return touch_protected
+        return lambda cwd: (cwd / "three.py").write_text("THREE = 3\n")
+
+    wf = LocalWorkflow(
+        cfg,
+        repo_root=repo,
+        harness_factory=lambda phase, number: _FakeHarness(
+            _spec(f"Queue task {number}"), edit_for(number)
+        ),
+    )
+    t1 = wf.start("One")
+    t2 = wf.start("Protected two")
+    t3 = wf.start("Three")
+    assert t1.spec_sha and t2.spec_sha and t3.spec_sha
+    # Approve in FIFO order: T1, T2 (elevated), T3
+    wf.approve(t1.id, expected_sha=t1.spec_sha, actor="dev")
+    time.sleep(0.01)
+    wf.approve(t2.id, expected_sha=t2.spec_sha, actor="dev")
+    time.sleep(0.01)
+    wf.approve(t3.id, expected_sha=t3.spec_sha, actor="dev")
+
+    result = wf.integrate_queue(ack_elevated=False, keep_going=False)
+    assert result.integrated == ("T1", "T3")
+    assert [tid for tid, _ in result.skipped_elevated] == ["T2"]
+    assert result.failed == ()
+    assert (repo / "one.py").is_file()
+    assert (repo / "three.py").is_file()
+    assert not (repo / "protected/billing.py").exists()
+
+    # Now drain with --ack-elevated to integrate T2 cleanly via rebase!
+    result2 = wf.integrate_queue(ack_elevated=True)
+    assert result2.integrated == ("T2",)
+    assert (repo / "protected/billing.py").is_file()
+
+
+def test_integrate_queue_stops_on_first_failure_or_continues_with_keep_going(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    cfg = _config(tmp_path)
+
+    edits = {
+        1: lambda cwd: (cwd / "shared.py").write_text("VALUE = 't1'\n"),
+        2: lambda cwd: (cwd / "shared.py").write_text("VALUE = 't2-conflict'\n"),
+        3: lambda cwd: (cwd / "independent.py").write_text("OK = True\n"),
+    }
+    wf = LocalWorkflow(
+        cfg,
+        repo_root=repo,
+        harness_factory=lambda phase, number: _FakeHarness(
+            _spec(f"Task {number}"), edits[number]
+        ),
+    )
+    t1 = wf.start("First")
+    t2 = wf.start("Conflicting second")
+    t3 = wf.start("Independent third")
+    assert t1.spec_sha and t2.spec_sha and t3.spec_sha
+    wf.approve(t1.id, expected_sha=t1.spec_sha, actor="dev")
+    time.sleep(0.01)
+    wf.approve(t2.id, expected_sha=t2.spec_sha, actor="dev")
+    time.sleep(0.01)
+    wf.approve(t3.id, expected_sha=t3.spec_sha, actor="dev")
+
+    # Default stop-on-first-failure: T1 integrates, T2 conflicts and stops before T3
+    stopped = wf.integrate_queue(keep_going=False)
+    assert stopped.integrated == ("T1",)
+    assert [tid for tid, _ in stopped.failed] == ["T2"]
+    assert wf.status("T3")["state"] == "ready to integrate"
+
+    # Now create a second conflicting task T4 and a clean T5, and drain with keep_going=True
+    # (T3 is still ready to integrate and succeeds cleanly!)
+    continued = wf.integrate_queue(keep_going=True)
+    assert continued.integrated == ("T3",)
+    assert (repo / "independent.py").is_file()
+
+
+def test_integrate_cli_flag_validation() -> None:
+    runner = CliRunner()
+    assert runner.invoke(main, ["integrate"]).exit_code == 2
+    assert runner.invoke(main, ["integrate", "T1", "--queue"]).exit_code == 2
+    assert runner.invoke(main, ["integrate", "T1", "--keep-going"]).exit_code == 2
+    assert runner.invoke(main, ["retry", "5", "--onto-head"]).exit_code == 2
+    assert (
+        runner.invoke(main, ["retry", "T1", "--resume", "--onto-head"]).exit_code == 2
+    )

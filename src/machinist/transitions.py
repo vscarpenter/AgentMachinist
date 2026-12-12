@@ -108,6 +108,16 @@ def classify_local_task(
             "awaiting approval",
             f"machinist approve --task {task.id} --spec-sha {task.spec_sha}",
         )
+    rework_state = getattr(task, "rework", None)
+    if (
+        not claim_held
+        and isinstance(rework_state, dict)
+        and rework_state.get("status") == "needs_human"
+    ):
+        return LocalTransitionDecision(
+            "needs_human",
+            local_fresh_execute_command(task.id),
+        )
     pending = phase_state(Phase.EXECUTE)
     if pending:
         return pending
@@ -133,10 +143,29 @@ def classify_local_task(
         return LocalTransitionDecision(
             "awaiting review", f"machinist continue {task.id}"
         )
-    if task.integration and task.integration.get("observed_sha") == task.candidate_sha:
-        return LocalTransitionDecision(
-            "integrated", "Local integration complete. Publication is optional."
-        )
+    if isinstance(task.integration, dict):
+        integration_status = task.integration.get("status")
+        if integration_status == "needs_rebase":
+            return LocalTransitionDecision(
+                "needs_rebase",
+                f"machinist retry --task {task.id} --phase execute --onto-head",
+            )
+        if integration_status == "integration_gate_failed":
+            return LocalTransitionDecision(
+                "integration_gate_failed",
+                f"machinist retry --task {task.id} --phase execute --onto-head",
+            )
+        if (
+            integration_status == "integrated"
+            and isinstance(
+                task.integration.get("integrated_sha")
+                or task.integration.get("observed_sha"),
+                str,
+            )
+        ) or task.integration.get("observed_sha") == task.candidate_sha:
+            return LocalTransitionDecision(
+                "integrated", "Local integration complete. Publication is optional."
+            )
     return LocalTransitionDecision(
         "ready to integrate", f"machinist integrate {task.id}"
     )
