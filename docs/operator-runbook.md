@@ -165,6 +165,22 @@ any environmental or Spec ambiguity, and rerun explicitly with
 `machinist retry --task T1 --phase execute --fresh` (or revise/start a new Task
 if the Spec itself needs changes).
 
+### Rebase-and-reverify (`needs_rebase` / `integration_gate_failed`) recovery
+
+Local integration acquires a non-blocking OS lock at
+`.machinist/runs/local/integration.lock` and reports the holding PID and Task on
+contention. When `machinist integrate T1 --rebase` hits a merge conflict, the
+controller aborts the rebase in its ephemeral clone, leaves the base checkout
+untouched, and marks the Task `needs_rebase` with the exact conflicting paths.
+When a clean rebase fails post-rebase Verification (a logical collision), the
+controller leaves the base untouched, keeps the logs under
+`.machinist/runs/local/T1/integration-rebase-logs/`, and marks the Task
+`integration_gate_failed`. In either case, replay the approved Spec onto the
+current base `HEAD` and re-run Execute + Review with
+`machinist retry --task T1 --phase execute --onto-head`. Use `machinist stats`
+to track recurring gate or rebase failures and `machinist kaizen add` to log
+process fixes in `.machinist/kaizen.md`.
+
 ### Bounded repair recovery
 
 Repair defaults off. Enable `verification.repair.max_attempts: 1` deliberately

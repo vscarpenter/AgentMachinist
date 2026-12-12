@@ -143,10 +143,29 @@ def classify_local_task(
         return LocalTransitionDecision(
             "awaiting review", f"machinist continue {task.id}"
         )
-    if task.integration and task.integration.get("observed_sha") == task.candidate_sha:
-        return LocalTransitionDecision(
-            "integrated", "Local integration complete. Publication is optional."
-        )
+    if isinstance(task.integration, dict):
+        integration_status = task.integration.get("status")
+        if integration_status == "needs_rebase":
+            return LocalTransitionDecision(
+                "needs_rebase",
+                f"machinist retry --task {task.id} --phase execute --onto-head",
+            )
+        if integration_status == "integration_gate_failed":
+            return LocalTransitionDecision(
+                "integration_gate_failed",
+                f"machinist retry --task {task.id} --phase execute --onto-head",
+            )
+        if (
+            integration_status == "integrated"
+            and isinstance(
+                task.integration.get("integrated_sha")
+                or task.integration.get("observed_sha"),
+                str,
+            )
+        ) or task.integration.get("observed_sha") == task.candidate_sha:
+            return LocalTransitionDecision(
+                "integrated", "Local integration complete. Publication is optional."
+            )
     return LocalTransitionDecision(
         "ready to integrate", f"machinist integrate {task.id}"
     )

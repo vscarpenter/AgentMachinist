@@ -301,7 +301,7 @@ def run_local_execute(
         risk = evaluate_git_risk(
             store.repo_root,
             workspace,
-            base_sha=task.base_sha,
+            base_sha=task.onto_base_sha or task.base_sha,
             spec_sha=spec_sha,
             candidate_sha=implementation_sha,
             task_spec_path=spec_path(task),
@@ -481,7 +481,7 @@ def run_local_execute(
     risk = evaluate_git_risk(
         store.repo_root,
         workspace,
-        base_sha=task.base_sha,
+        base_sha=task.onto_base_sha or task.base_sha,
         spec_sha=spec_sha,
         candidate_sha=implementation_sha,
         task_spec_path=spec_path(task),

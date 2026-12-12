@@ -5,7 +5,9 @@ from __future__ import annotations
 import getpass
 import re
 import shlex
+import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from difflib import unified_diff
 from pathlib import Path
@@ -17,6 +19,13 @@ from machinist.criteria import check_spec_criteria
 from machinist.diagnostics import hidden_characters, sanitize_diagnostic
 from machinist.dispatch import TaskDispatcher
 from machinist.evidence import TaskEvidence
+from machinist.integration_queue import (
+    IntegrationConflictError,
+    IntegrationGateFailedError,
+    IntegrationLock,
+    QueueDrainResult,
+    rebase_and_reverify,
+)
 from machinist.lifecycle import (
     LifecycleError,
     Phase,
@@ -29,6 +38,7 @@ from machinist.local_artifacts import (
     read_task_json_artifact,
     sync_run_ledger,
     task_artifact_dir,
+    write_task_json_artifact,
 )
 from machinist.local_tasks import LocalTask, LocalTaskError, LocalTaskStore
 from machinist.local_workspace import LocalWorkspace
@@ -114,6 +124,7 @@ class LocalWorkflow:
     ) -> None:
         self.config = config
         self._progress = progress
+        self._test_runner = test_runner
         self.repo_root = repo_root.resolve()
         self.store = store or LocalTaskStore(self.repo_root)
         self.workspace = workspace or LocalWorkspace(self.repo_root, config.workspace)
@@ -720,9 +731,88 @@ class LocalWorkflow:
             return delivered
 
     def retry(
-        self, task_id: str | int, *, phase: Phase, resume: bool = True
+        self,
+        task_id: str | int,
+        *,
+        phase: Phase,
+        resume: bool = True,
+        onto_head: bool = False,
     ) -> LocalTask:
         with self.store.claim(task_id) as task:
+            if onto_head:
+                if phase is not Phase.EXECUTE:
+                    raise LocalWorkflowError(
+                        "--onto-head applies only to the Execute phase"
+                    )
+                if not task.spec_sha or not task.approval:
+                    raise LocalWorkflowError(
+                        f"{task.id} requires an approved Spec before retrying --onto-head"
+                    )
+                if task.integration and task.integration.get("observed_sha"):
+                    raise LocalWorkflowError(
+                        f"{task.id} is already integrated; create a new Task instead"
+                    )
+                base_branch = self.require_clean_base()
+                if base_branch != task.base_branch:
+                    raise LocalWorkflowError(
+                        f"check out base branch {task.base_branch!r} before retrying --onto-head"
+                    )
+                new_base_sha = self.workspace.branch_sha(task.base_branch)
+                if new_base_sha is None:
+                    raise LocalWorkflowError(
+                        f"base branch {task.base_branch!r} has no commit"
+                    )
+                spec_text = self.workspace.read_at_commit(
+                    task.spec_sha,
+                    f".machinist/specs/task-{task.number}-spec.md",
+                    max_bytes=self.config.limits.max_spec_chars * 4,
+                )
+                expected_branch_sha = task.candidate_sha or task.spec_sha
+                old_spec_sha = task.spec_sha
+                replayed_spec_sha = self.workspace.replay_spec_onto(
+                    task_number=task.number,
+                    branch=task.branch,
+                    expected_branch_sha=expected_branch_sha,
+                    new_base_sha=new_base_sha,
+                    spec_text=spec_text,
+                )
+                self.lifecycle.run(
+                    task.number,
+                    Phase.SPEC,
+                    lambda claim: claim.checkpoint(
+                        spec_sha=replayed_spec_sha,
+                        local_task_id=task.id,
+                        local_repository=task.repository,
+                        local_delivery_completed=True,
+                    ),
+                    repeat_succeeded=True,
+                )
+                for retry_phase in (Phase.EXECUTE, Phase.REVIEW):
+                    phase_rec = self.lifecycle.record(task.number, retry_phase)
+                    if phase_rec is not None and phase_rec.status in {
+                        RunStatus.FAILED,
+                        RunStatus.CANCELLED,
+                        RunStatus.ABANDONED,
+                    }:
+                        self.lifecycle.retry(task.number, retry_phase)
+                self.cancellation.clear(task.number)
+                task = self.store.update(
+                    task,
+                    spec_sha=replayed_spec_sha,
+                    onto_base_sha=new_base_sha,
+                    candidate_sha=None,
+                    approval={
+                        **task.approval,
+                        "spec_sha": replayed_spec_sha,
+                        "replayed_from_spec_sha": old_spec_sha,
+                    },
+                    integration=None,
+                    rework=None,
+                    review_report=None,
+                    risk_report=None,
+                )
+                return self._continue(task, resume=False, force_execute=True)
+
             rework_needs_human = (
                 isinstance(task.rework, dict)
                 and task.rework.get("status") == "needs_human"
@@ -777,13 +867,27 @@ class LocalWorkflow:
                 return delivered
             return self._continue(task, resume=resume)
 
-    def integrate(self, task_id: str | int, *, ack_elevated: bool = False) -> LocalTask:
-        with self.store.claim(task_id) as task:
+    def integrate(
+        self,
+        task_id: str | int,
+        *,
+        ack_elevated: bool = False,
+        rebase: bool = False,
+        _lock_held: bool = False,
+    ) -> LocalTask:
+        started_at = time.monotonic()
+        lock_ctx = (
+            nullcontext()
+            if _lock_held
+            else IntegrationLock(self.repo_root).acquire(task_id=str(task_id))
+        )
+        with lock_ctx, self.store.claim(task_id) as task:
             candidate = ready_candidate(task, self.workspace, self.lifecycle)
+            effective_base = task.onto_base_sha or task.base_sha
             risk = evaluate_git_risk(
                 self.repo_root,
                 self.workspace,
-                base_sha=task.base_sha,
+                base_sha=effective_base,
                 spec_sha=task.spec_sha,
                 candidate_sha=candidate,
                 task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
@@ -794,43 +898,282 @@ class LocalWorkflow:
                 and self.config.risk_policy.require_elevated_ack
                 and not ack_elevated
             ):
+                flag_hint = (
+                    f"machinist integrate {task.id} --rebase --ack-elevated"
+                    if rebase
+                    else f"machinist integrate {task.id} --ack-elevated"
+                )
                 raise LocalWorkflowError(
                     f"{format_risk_banner(risk)}. Elevated risk requires explicit "
-                    f"acknowledgement: rerun 'machinist integrate {task.id} --ack-elevated'."
+                    f"acknowledgement: rerun '{flag_hint}'."
                 )
+
+            actual_base = self.workspace.branch_sha(task.base_branch)
+            if actual_base not in (effective_base, candidate):
+                if not rebase:
+                    raise LocalWorkflowError(
+                        self._moved_base_message(task, actual_base)
+                    )
+                if actual_base is None:
+                    raise LocalWorkflowError(
+                        f"base branch {task.base_branch!r} has no commit to rebase onto"
+                    )
+                return self._integrate_rebased(
+                    task,
+                    candidate=candidate,
+                    old_base_sha=effective_base,
+                    new_base_sha=actual_base,
+                    ack_elevated=ack_elevated,
+                    started_at=started_at,
+                )
+
             intent = {
                 "base_branch": task.base_branch,
-                "base_sha": task.base_sha,
+                "base_sha": effective_base,
                 "candidate_sha": candidate,
             }
-            if task.integration is not None and any(
-                task.integration.get(key) != value for key, value in intent.items()
+            if (
+                task.integration is not None
+                and task.integration.get("status")
+                not in {"needs_rebase", "integration_gate_failed"}
+                and any(
+                    task.integration.get(key) != value for key, value in intent.items()
+                )
             ):
                 raise LocalWorkflowError("integration intent changed")
-            actual_base = self.workspace.branch_sha(task.base_branch)
-            if actual_base not in (task.base_sha, candidate):
-                raise LocalWorkflowError(self._moved_base_message(task, actual_base))
             task = self.store.update(task, integration=intent)
             try:
                 observed = self.workspace.integrate(
                     task.branch,
                     base_branch=task.base_branch,
-                    expected_base_sha=task.base_sha,
+                    expected_base_sha=effective_base,
                     expected_candidate_sha=candidate,
                 )
             except WorkspaceError:
                 # A refusal before the ref update integrated nothing. Dropping
                 # the intent keeps amend available after the checkout is fixed.
-                if self._base_unmoved(task):
+                if self.workspace.branch_sha(task.base_branch) == effective_base:
                     self.store.update(task, integration=None)
                 raise
+            elapsed = round(max(0.0, time.monotonic() - started_at), 3)
             task = self.store.update(
                 task,
-                integration={**intent, "observed_sha": observed},
+                integration={
+                    **intent,
+                    "status": "integrated",
+                    "reverified_base_sha": effective_base,
+                    "integrated_sha": observed,
+                    "observed_sha": observed,
+                    "duration_seconds": elapsed,
+                },
                 risk_report=risk,
             )
+            write_task_json_artifact(self.repo_root, task.id, "risk.json", risk)
             self._sync_task_ledger(task, completed_at=task.updated_at)
             return task
+
+    def _integrate_rebased(
+        self,
+        task: LocalTask,
+        *,
+        candidate: str,
+        old_base_sha: str,
+        new_base_sha: str,
+        ack_elevated: bool,
+        started_at: float,
+    ) -> LocalTask:
+        assert task.spec_sha is not None
+        self.workspace.assert_clean_base_for_integration(task.base_branch, new_base_sha)
+        expected_spec = self.workspace.read_at_commit(
+            task.spec_sha,
+            f".machinist/specs/task-{task.number}-spec.md",
+            max_bytes=self.config.limits.max_spec_chars * 4,
+        )
+        try:
+            rebased = rebase_and_reverify(
+                repo_root=self.repo_root,
+                workspace=self.workspace,
+                config=self.config,
+                task_id=task.id,
+                task_number=task.number,
+                old_base_sha=old_base_sha,
+                new_base_sha=new_base_sha,
+                candidate_sha=candidate,
+                expected_spec=expected_spec,
+                test_runner=self._test_runner,
+                cancel_check=self.cancellation.check(task.number),
+            )
+        except IntegrationConflictError as exc:
+            task = self.store.update(
+                task,
+                integration={
+                    "status": "needs_rebase",
+                    "base_branch": task.base_branch,
+                    "base_sha": old_base_sha,
+                    "target_base_sha": new_base_sha,
+                    "candidate_sha": candidate,
+                    "conflicting_paths": list(exc.conflicting_paths),
+                },
+            )
+            self._sync_task_ledger(task)
+            listed = ", ".join(exc.conflicting_paths) or "(unknown)"
+            raise LocalWorkflowError(
+                f"{task.id} rebase conflicted on: {listed}. Base checkout left "
+                f"untouched. Re-implement onto current HEAD with: "
+                f"machinist retry --task {task.id} --phase execute --onto-head"
+            ) from exc
+        except IntegrationGateFailedError as exc:
+            task = self.store.update(
+                task,
+                integration={
+                    "status": "integration_gate_failed",
+                    "base_branch": task.base_branch,
+                    "base_sha": old_base_sha,
+                    "reverified_base_sha": new_base_sha,
+                    "candidate_sha": candidate,
+                    "rebased_sha": exc.rebased_sha,
+                    "verification_report": exc.verification_report,
+                    "log_dir": exc.log_dir,
+                },
+            )
+            self._sync_task_ledger(task)
+            raise LocalWorkflowError(
+                f"{task.id}: {exc}. Base checkout left untouched. Re-implement "
+                f"onto current HEAD with: "
+                f"machinist retry --task {task.id} --phase execute --onto-head"
+            ) from exc
+
+        rebased_risk = evaluate_git_risk(
+            self.repo_root,
+            self.workspace,
+            base_sha=new_base_sha,
+            spec_sha=None,
+            candidate_sha=rebased.rebased_sha,
+            task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
+            policy=self.config.risk_policy,
+        ).as_dict()
+        if (
+            rebased_risk["tier"] == "elevated"
+            and self.config.risk_policy.require_elevated_ack
+            and not ack_elevated
+        ):
+            raise LocalWorkflowError(
+                f"{format_risk_banner(rebased_risk)}. Rebased diff is elevated "
+                f"risk and requires explicit acknowledgement: rerun "
+                f"'machinist integrate {task.id} --rebase --ack-elevated'."
+            )
+
+        intent = {
+            "base_branch": task.base_branch,
+            "base_sha": old_base_sha,
+            "reverified_base_sha": new_base_sha,
+            "candidate_sha": candidate,
+            "rebased_sha": rebased.rebased_sha,
+        }
+        task = self.store.update(task, integration=intent)
+        try:
+            observed = self.workspace.integrate_commit(
+                rebased.rebased_sha,
+                base_branch=task.base_branch,
+                expected_base_sha=new_base_sha,
+            )
+        except WorkspaceError:
+            if self.workspace.branch_sha(task.base_branch) == new_base_sha:
+                self.store.update(task, integration=None)
+            raise
+        elapsed = round(max(0.0, time.monotonic() - started_at), 3)
+        task = self.store.update(
+            task,
+            integration={
+                **intent,
+                "status": "integrated",
+                "integrated_sha": observed,
+                "observed_sha": observed,
+                "duration_seconds": elapsed,
+            },
+            risk_report=rebased_risk,
+        )
+        write_task_json_artifact(self.repo_root, task.id, "risk.json", rebased_risk)
+        self._sync_task_ledger(task, completed_at=task.updated_at)
+        return task
+
+    def integrate_queue(
+        self, *, ack_elevated: bool = False, keep_going: bool = False
+    ) -> QueueDrainResult:
+        """Drain all ``ready to integrate`` Tasks FIFO under ``integration.lock``."""
+        with IntegrationLock(self.repo_root).acquire(task_id="queue"):
+            ready_tasks: list[LocalTask] = []
+            for task in self.store.list():
+                records = {
+                    phase: self.lifecycle.record(task.number, phase) for phase in Phase
+                }
+                claim_held = self.lifecycle.claim_held(task.number)
+                decision = classify_local_task(
+                    task, records=records, claim_held=claim_held
+                )
+                if decision.state == "ready to integrate":
+                    ready_tasks.append(task)
+
+            ready_tasks.sort(
+                key=lambda item: (
+                    (
+                        str(item.approval.get("approved_at"))
+                        if isinstance(item.approval, dict)
+                        and isinstance(item.approval.get("approved_at"), str)
+                        else item.created_at
+                    ),
+                    item.number,
+                )
+            )
+
+            integrated: list[str] = []
+            skipped_elevated: list[tuple[str, str]] = []
+            failed: list[tuple[str, str]] = []
+
+            for task in ready_tasks:
+                effective_base = task.onto_base_sha or task.base_sha
+                if task.candidate_sha is None:
+                    continue
+                risk = evaluate_git_risk(
+                    self.repo_root,
+                    self.workspace,
+                    base_sha=effective_base,
+                    spec_sha=task.spec_sha,
+                    candidate_sha=task.candidate_sha,
+                    task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
+                    policy=self.config.risk_policy,
+                ).as_dict()
+                if risk["tier"] == "elevated" and not ack_elevated:
+                    banner = format_risk_banner(risk)
+                    skipped_elevated.append((task.id, banner))
+                    if self._progress is not None:
+                        self._progress(
+                            f"Skipping {task.id} ({banner}); integrate manually "
+                            f"with 'machinist integrate {task.id} --rebase --ack-elevated'."
+                        )
+                    continue
+                try:
+                    self.integrate(
+                        task.id,
+                        ack_elevated=ack_elevated,
+                        rebase=True,
+                        _lock_held=True,
+                    )
+                    integrated.append(task.id)
+                    if self._progress is not None:
+                        self._progress(f"Integrated {task.id}.")
+                except (LocalWorkflowError, WorkspaceError) as exc:
+                    failed.append((task.id, str(exc)))
+                    if self._progress is not None:
+                        self._progress(f"Failed to integrate {task.id}: {exc}")
+                    if not keep_going:
+                        break
+
+            return QueueDrainResult(
+                integrated=tuple(integrated),
+                skipped_elevated=tuple(skipped_elevated),
+                failed=tuple(failed),
+            )
 
     @staticmethod
     def _nothing_to_retry(task: LocalTask, latest: RunRecord | None) -> str:
@@ -869,10 +1212,12 @@ class LocalWorkflow:
     @staticmethod
     def _moved_base_message(task: LocalTask, actual_base: str | None) -> str:
         found = actual_base[:12] if actual_base else "no commit"
+        expected = (task.onto_base_sha or task.base_sha)[:12]
         return (
             f"base branch {task.base_branch} moved since {task.id} started "
-            f"(expected {task.base_sha[:12]}, found {found}), so the candidate "
-            "cannot fast-forward. To take the reviewed change anyway, merge it "
+            f"(expected {expected}, found {found}), so the candidate "
+            f"cannot fast-forward. To rebase and re-run Verification gates safely: "
+            f"machinist integrate {task.id} --rebase. To take the reviewed change "
             f"yourself: git merge {task.branch}. To share it for review: "
             f"machinist publish {task.id} --provider github. To plan against "
             "the current base: machinist start OBJECTIVE"

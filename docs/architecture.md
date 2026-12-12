@@ -40,7 +40,11 @@ records with `publication.py`. `visual_evidence.py` captures optional
 before/after artifacts in disposable clone Workshops and enforces read-only
 stability across independent Review. `rework.py` builds zero-carryover rework
 prompts and repeat-failure fingerprints for opt-in fresh-session rework loops
-orchestrated by `local_workflow.py`. Imported issues
+orchestrated by `local_workflow.py`. `integration_queue.py` serializes local
+integration with `fcntl.flock`, runs ephemeral clone rebase-and-reverify, and
+drains ready Tasks FIFO. `stats.py` aggregates local `run.json` ledgers for
+`machinist stats`, and `kaizen.py` manages the optional committed
+`.machinist/kaizen.md` process-improvement ledger. Imported issues
 are provenance; they do not determine local identity or grant Approval.
 `local_setup.py` supplies minimal runtime settings without forge setup. First
 start copies applicable root configuration into
