@@ -149,11 +149,20 @@ def build_run_ledger(
 
     integrated_sha: str | None = None
     reverified_base_sha: str | None = None
+    integration_status: str | None = None
+    integration_failed_gates: list[str] = []
     if isinstance(task.integration, dict):
-        if isinstance(task.integration.get("observed_sha"), str):
+        if isinstance(task.integration.get("status"), str):
+            integration_status = task.integration["status"]
+        if isinstance(task.integration.get("integrated_sha"), str):
+            integrated_sha = task.integration["integrated_sha"]
+        elif isinstance(task.integration.get("observed_sha"), str):
             integrated_sha = task.integration["observed_sha"]
         if isinstance(task.integration.get("reverified_base_sha"), str):
             reverified_base_sha = task.integration["reverified_base_sha"]
+        integ_report = task.integration.get("verification_report")
+        if isinstance(integ_report, dict):
+            integration_failed_gates = _failing_gate_commands(integ_report)
 
     if completed_at is None and integrated_sha is not None:
         completed_at = task.updated_at
@@ -166,13 +175,21 @@ def build_run_ledger(
         review_parse_status=review_parse_status,
     )
     rounds = _build_rounds(lifecycle, task, review_override=review_override)
-    phase_durations = _phase_durations(lifecycle, task.number)
+    phase_durations = _phase_durations(lifecycle, task)
 
     rework_state = getattr(task, "rework", None)
     needs_human_reason: str | None = None
     if isinstance(rework_state, dict) and rework_state.get("status") == "needs_human":
         if isinstance(rework_state.get("reason"), str):
             needs_human_reason = rework_state["reason"]
+
+    review_override_reasons: list[str] = []
+    if review_source is not None and isinstance(
+        review_source.get("override_reasons"), list
+    ):
+        review_override_reasons = [
+            str(item) for item in review_source["override_reasons"]
+        ]
 
     return {
         "schema_version": 1,
@@ -185,12 +202,15 @@ def build_run_ledger(
         "candidate_sha": task.candidate_sha,
         "reverified_base_sha": reverified_base_sha,
         "integrated_sha": integrated_sha,
+        "integration_status": integration_status,
+        "integration_failed_gates": integration_failed_gates,
         "outcome": outcome,
         "needs_human_reason": needs_human_reason,
         "rework": dict(rework_state) if isinstance(rework_state, dict) else None,
         "advisory_notes": advisory_notes,
         "review_parse_status": review_parse_status,
         "review_verdict": review_verdict,
+        "review_override_reasons": review_override_reasons,
         "risk_tier": risk_source.get("tier") if risk_source else None,
         "tripwires": list(risk_source.get("tripwires", ())) if risk_source else [],
         "rounds": rounds,
@@ -264,6 +284,12 @@ def _derive_outcome(
     review_verdict: str | None,
     review_parse_status: str | None,
 ) -> str:
+    if isinstance(task.integration, dict):
+        integ_status = task.integration.get("status")
+        if integ_status == "needs_rebase":
+            return "needs_rebase"
+        if integ_status == "integration_gate_failed":
+            return "integration_gate_failed"
     if integrated_sha is not None:
         return "integrated"
     rework_state = getattr(task, "rework", None)
@@ -434,6 +460,11 @@ def collect_round_records(
                 "implement_harness": impl_harness,
                 "review_harness": rev_harness,
                 "gate_status": gate_status,
+                "failing_gates": (
+                    _failing_gate_commands(verification_report)
+                    if verification_report is not None
+                    else []
+                ),
                 "verification_report": verification_report,
                 "review_verdict": verdict,
                 "criteria_total": criteria_total,
@@ -460,6 +491,7 @@ def _build_rounds(
             "implement_harness": item["implement_harness"],
             "review_harness": item["review_harness"],
             "gate_status": item["gate_status"],
+            "failing_gates": item["failing_gates"],
             "review_verdict": item["review_verdict"],
             "failed_criteria": item["failed_criteria"],
             "duration_seconds": item["duration_seconds"],
@@ -468,14 +500,46 @@ def _build_rounds(
     ]
 
 
-def _phase_durations(lifecycle: TaskLifecycle, task_number: int) -> dict[str, float]:
+def _failing_gate_commands(report: Mapping[str, Any]) -> list[str]:
+    gates = report.get("gates")
+    if not isinstance(gates, list):
+        return []
+    commands: list[str] = []
+    for gate in gates:
+        if not isinstance(gate, Mapping):
+            continue
+        if gate.get("required", True) and gate.get("status") != "passed":
+            cmd = gate.get("command") or gate.get("name")
+            if isinstance(cmd, str) and cmd.strip():
+                commands.append(cmd.strip())
+    return commands
+
+
+def _phase_durations(lifecycle: TaskLifecycle, task: LocalTask) -> dict[str, float]:
     totals: dict[str, float] = {}
+    verify_total = 0.0
+    has_verify = False
     for phase in Phase:
+        history = lifecycle.history(task.number, phase)
         durations = [
             float(record.duration_seconds)
-            for record in lifecycle.history(task_number, phase)
+            for record in history
             if record.duration_seconds is not None
         ]
         if durations:
             totals[phase.value] = round(sum(durations), 3)
+        if phase is Phase.EXECUTE:
+            for record in history:
+                report = record.evidence.get("verification_report")
+                if isinstance(report, dict):
+                    dur = report.get("duration_seconds")
+                    if isinstance(dur, (int, float)) and not isinstance(dur, bool):
+                        verify_total += float(dur)
+                        has_verify = True
+    if has_verify:
+        totals["verify"] = round(verify_total, 3)
+    if isinstance(task.integration, dict):
+        integ_dur = task.integration.get("duration_seconds")
+        if isinstance(integ_dur, (int, float)) and not isinstance(integ_dur, bool):
+            totals["integrate"] = round(float(integ_dur), 3)
     return totals

@@ -30,6 +30,30 @@
   immediately (`repeated_failure_signature`), `NEEDS_HUMAN` verdicts never
   auto-rework, and reaching the cap transitions cleanly to `needs_human` with
   explicit `machinist retry --task <id> --phase execute --fresh` recovery.
+- Serialized local integration queue with rebase-and-reverify (Deterministic
+  Factory Hardening Phase 5): added OS-level `fcntl.flock` serialization on
+  `.machinist/runs/local/integration.lock` naming the holding PID and Task on
+  contention. Default `machinist integrate T1` preserves strict fast-forward and
+  points to `machinist integrate T1 --rebase` when the base moved; `--rebase`
+  replays candidate commits onto current base `HEAD` inside an ephemeral clone
+  Workshop, aborts cleanly on merge conflict (`needs_rebase`, base untouched,
+  never invoking an LLM), re-runs full Verification gates and re-evaluates
+  `risk_policy` on the combined tree (`integration_gate_failed` on logical
+  collision with `machinist retry --task T1 --phase execute --onto-head`
+  recovery), and records `reverified_base_sha` and `integrated_sha` in
+  `run.json`. Added `machinist integrate --queue [--keep-going] [--ack-elevated]`
+  to drain `ready to integrate` Tasks FIFO while skipping elevated-risk Tasks
+  unless `--ack-elevated` is passed.
+- Run-ledger analytics and tracked Kaizen loop (Deterministic Factory Hardening
+  Phase 6): added `machinist stats [--since 30d] [--harness <name>] [--json]`
+  computing first-pass yield, rework recovery rate, ranked failure causes
+  (gates, `review_parse_status:invalid`, `incomplete_criterion_coverage`, rebase
+  collisions/conflicts, rework caps), risk distribution and top
+  `protected_paths`, median/p90 phase latency, and matching open Kaizen items.
+  Added `machinist kaizen add --task T1 --station <station> --symptom ... --fix
+  ...` and `machinist kaizen list [--status open|closed|all] [--json]` backed by
+  the optional committed `.machinist/kaizen.md` ledger without mutating the Git
+  index.
 
 ## 0.23.0 — 2026-12-07
 

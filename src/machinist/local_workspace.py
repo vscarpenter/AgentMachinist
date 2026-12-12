@@ -722,6 +722,153 @@ class LocalWorkspace:
             )
         return expected_candidate_sha
 
+    def assert_clean_base_for_integration(
+        self, base_branch: str, expected_base_sha: str
+    ) -> None:
+        """Verify the user's checkout is cleanly on ``base_branch`` at ``expected_base_sha``."""
+        self._controller_custody()
+        self._workspace._validate_branch(base_branch)
+        self._workspace._validate_sha(expected_base_sha, label="base commit")
+        if self.current_branch() != base_branch:
+            raise WorkspaceError(
+                f"check out base branch {base_branch!r} before integration"
+            )
+        actual = self.branch_sha(base_branch)
+        if actual != expected_base_sha:
+            raise WorkspaceError("base branch changed; revalidate the candidate")
+        if not self._tree_matches(expected_base_sha):
+            raise WorkspaceError(
+                "integration requires a clean checkout at the expected base"
+            )
+
+    def fetch_commit_from_workshop(self, workshop_path: Path, commit_sha: str) -> str:
+        """Copy one verified commit object from an ephemeral clone into this repo."""
+        self._controller_custody()
+        self._workspace._validate_sha(commit_sha, label="rebased commit")
+        self._workspace._git(
+            self.repo_root,
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            str(workshop_path),
+            commit_sha,
+        )
+        return self.resolve_commit(commit_sha)
+
+    def integrate_commit(
+        self,
+        commit_sha: str,
+        *,
+        base_branch: str,
+        expected_base_sha: str,
+    ) -> str:
+        """CAS-fast-forward a clean checked-out ``base_branch`` to ``commit_sha``."""
+        self._controller_custody()
+        self._workspace._validate_branch(base_branch)
+        for value in (expected_base_sha, commit_sha):
+            self._workspace._validate_sha(value, label="integration commit")
+        if self.current_branch() != base_branch:
+            raise WorkspaceError(
+                f"check out base branch {base_branch!r} before integration"
+            )
+        actual_base = self.branch_sha(base_branch)
+        if actual_base not in (expected_base_sha, commit_sha):
+            raise WorkspaceError("base branch changed; revalidate the candidate")
+        if (
+            self._workspace._run(
+                self.repo_root,
+                "merge-base",
+                "--is-ancestor",
+                expected_base_sha,
+                commit_sha,
+            ).returncode
+            != 0
+        ):
+            raise WorkspaceError("local integration requires a fast-forward commit")
+        if actual_base == commit_sha and self._tree_matches(commit_sha):
+            return commit_sha
+        if not self._tree_matches(expected_base_sha):
+            raise WorkspaceError(
+                "integration requires a clean checkout at the expected base"
+            )
+        self._assert_no_untracked_collisions(commit_sha)
+        if actual_base == expected_base_sha:
+            self._workspace._git(
+                self.repo_root,
+                "update-ref",
+                f"refs/heads/{base_branch}",
+                commit_sha,
+                expected_base_sha,
+            )
+        self._checkout_candidate(expected_base_sha, commit_sha, base_branch)
+        if self.branch_sha(base_branch) != commit_sha or not self._tree_matches(
+            commit_sha
+        ):
+            raise WorkspaceError(
+                "local integration did not reach the exact clean commit"
+            )
+        return commit_sha
+
+    def replay_spec_onto(
+        self,
+        *,
+        task_number: int,
+        branch: str,
+        expected_branch_sha: str,
+        new_base_sha: str,
+        spec_text: str,
+    ) -> str:
+        """Commit an identical approved Spec onto ``new_base_sha`` and advance ``branch``."""
+        import tempfile
+
+        self._controller_custody()
+        self._workspace._validate_branch(branch)
+        self._workspace._validate_sha(expected_branch_sha, label="previous branch head")
+        self._workspace._validate_sha(new_base_sha, label="new base commit")
+        if self.branch_sha(branch) != expected_branch_sha:
+            raise WorkspaceError("local Task branch changed; refusing spec replay")
+        worktrees = self._workspace._git(
+            self.repo_root, "worktree", "list", "--porcelain"
+        )
+        if f"branch refs/heads/{branch}" in worktrees.splitlines():
+            raise WorkspaceError("Task branch is checked out; refusing to move its ref")
+        with tempfile.TemporaryDirectory(prefix="machinist-onto-head-") as folder:
+            temporary = Path(folder).resolve()
+            ephemeral_cfg = self.config.model_copy(
+                update={
+                    "root": temporary / "workshops",
+                    "strategy": WorkspaceStrategy.CLONE,
+                }
+            )
+            ephemeral = LocalWorkspace(self.repo_root, ephemeral_cfg)
+            clone_path = ephemeral.provision(
+                f"onto-head-task-{task_number}",
+                f"{ephemeral_cfg.branch_prefix}onto-head-task-{task_number}",
+                new_base_sha,
+            )
+            write_managed_text(
+                clone_path,
+                f".machinist/specs/task-{task_number}-spec.md",
+                spec_text,
+            )
+            ephemeral.commit_all(
+                clone_path,
+                f"docs(spec): replay approved Spec for T{task_number} onto {new_base_sha[:12]}",
+                allow_empty=True,
+            )
+            replayed_sha = ephemeral.head_sha(clone_path)
+            self.fetch_commit_from_workshop(clone_path, replayed_sha)
+        self._workspace._git(
+            self.repo_root,
+            "update-ref",
+            f"refs/heads/{branch}",
+            replayed_sha,
+            expected_branch_sha,
+        )
+        if self.branch_sha(branch) != replayed_sha:
+            raise WorkspaceError("Task branch did not retain the replayed Spec commit")
+        return replayed_sha
+
     def _checkout_candidate(self, base: str, candidate: str, base_branch: str) -> None:
         if self.current_branch() != base_branch:
             raise WorkspaceError("checked-out branch changed during integration")

@@ -27,6 +27,13 @@ from machinist.forge import (
 from machinist.gitlab import GitLabClient
 from machinist.harness import HarnessError
 from machinist.init_wizard import BUILT_IN_HARNESSES, HarnessChoice
+from machinist.integration_queue import IntegrationLockError
+from machinist.kaizen import (
+    ALLOWED_KAIZEN_STATIONS,
+    KaizenError,
+    append_kaizen_entry,
+    load_kaizen_entries,
+)
 from machinist.lifecycle import LifecycleError, Phase, TaskLifecycle
 from machinist.local_setup import (
     AGENTS_FILE,
@@ -47,6 +54,12 @@ from machinist.process import ProcessSupervisionError
 from machinist.publication import PublicationError, origin_target, publish_task
 from machinist.risk import format_risk_banner
 from machinist.runtime_paths import RuntimePathError, read_text_file
+from machinist.stats import (
+    StatsError,
+    build_stats_report,
+    load_run_ledgers,
+    render_stats_report,
+)
 from machinist.verification import VerificationError
 from machinist.visual_evidence import VisualEvidenceError
 from machinist.workspace import WorkspaceError
@@ -76,7 +89,10 @@ def local_errors() -> Iterator[None]:
         LifecycleError,
         CancellationError,
         ForgeError,
+        IntegrationLockError,
+        KaizenError,
         PublicationError,
+        StatsError,
         HarnessError,
         RuntimePathError,
         OSError,
@@ -180,6 +196,8 @@ def _render_status(
         "integrated": "Change accepted into your local project.",
         "baseline failed": "Project checks failed before any model work.",
         "needs_human": "Automated rework stopped and requires human intervention.",
+        "needs_rebase": "Rebase onto current base hit merge conflicts; base left untouched.",
+        "integration_gate_failed": "Rebase succeeded, but Verification failed on the combined tree; base left untouched.",
     }.get(payload["state"])
     if description:
         click.echo(description)
@@ -427,6 +445,7 @@ def retry_local(
     resume: bool,
     harness_name: str | None = None,
     model: str | None = None,
+    onto_head: bool = False,
 ) -> None:
     validate_task_id(task_id)
     with local_errors():
@@ -438,9 +457,18 @@ def retry_local(
             except LocalTaskError:
                 stored_task = None
             if (
-                stored_task is not None
-                and isinstance(stored_task.rework, dict)
-                and stored_task.rework.get("status") == "needs_human"
+                onto_head
+                or (
+                    stored_task is not None
+                    and isinstance(stored_task.rework, dict)
+                    and stored_task.rework.get("status") == "needs_human"
+                )
+                or (
+                    stored_task is not None
+                    and isinstance(stored_task.integration, dict)
+                    and stored_task.integration.get("status")
+                    in {"needs_rebase", "integration_gate_failed"}
+                )
             ):
                 resolved_phase = Phase.EXECUTE
             else:
@@ -462,6 +490,7 @@ def retry_local(
             (harness_name is not None or model is not None)
             and resolved_phase is Phase.EXECUTE
             and resume
+            and not onto_head
         ):
             raise click.UsageError(
                 "--harness and --model with --phase execute require --fresh"
@@ -469,7 +498,13 @@ def retry_local(
         config = retry_local_config(root, harness_name=harness_name, model=model)
         workflow = _workflow(config, root)
         with _notify_if_stopped(workflow, task_id):
-            task = workflow.retry(task_id, phase=resolved_phase, resume=resume)
+            task = (
+                workflow.retry(
+                    task_id, phase=resolved_phase, resume=resume, onto_head=True
+                )
+                if onto_head
+                else workflow.retry(task_id, phase=resolved_phase, resume=resume)
+            )
         _finish(workflow, task.id, show_spec=resolved_phase is Phase.SPEC)
 
 
@@ -781,14 +816,67 @@ def continue_command(task_id: str, capture_evidence: bool = False) -> None:
 
 
 @click.command("integrate")
-@click.argument("task_id")
+@click.argument("task_id", required=False)
 @click.option(
     "--ack-elevated",
     is_flag=True,
     help="Acknowledge elevated risk tripwires before local integration.",
 )
-def integrate_command(task_id: str, ack_elevated: bool) -> None:
-    """Explicitly integrate the reviewed local candidate into its original base."""
+@click.option(
+    "--rebase",
+    is_flag=True,
+    help="Rebase onto current base HEAD in an ephemeral Workshop and re-run Verification gates.",
+)
+@click.option(
+    "--queue",
+    is_flag=True,
+    help="Drain all ready-to-integrate Tasks FIFO through serialized rebase-and-reverify.",
+)
+@click.option(
+    "--keep-going",
+    is_flag=True,
+    help="With --queue, continue draining remaining Tasks after a failure.",
+)
+def integrate_command(
+    task_id: str | None,
+    ack_elevated: bool,
+    rebase: bool = False,
+    queue: bool = False,
+    keep_going: bool = False,
+) -> None:
+    """Explicitly integrate reviewed local candidate(s) into the local base branch."""
+    if queue and task_id is not None:
+        raise click.UsageError("--queue cannot be combined with a TASK_ID")
+    if not queue and task_id is None:
+        raise click.UsageError("provide a TASK_ID (such as T1) or pass --queue")
+    if keep_going and not queue:
+        raise click.UsageError("--keep-going requires --queue")
+    if queue:
+        with local_errors():
+            workflow = _existing_workflow()
+            result = workflow.integrate_queue(
+                ack_elevated=ack_elevated, keep_going=keep_going
+            )
+            if (
+                not result.integrated
+                and not result.skipped_elevated
+                and not result.failed
+            ):
+                click.echo("No Tasks are ready to integrate.")
+                return
+            if result.integrated:
+                click.echo("Integrated: " + ", ".join(result.integrated))
+            for skipped_id, reason in result.skipped_elevated:
+                click.echo(f"Skipped elevated {skipped_id}: {reason}")
+            for failed_id, error in result.failed:
+                click.echo(f"Failed {failed_id}: {error}")
+            if result.failed:
+                raise click.ClickException(
+                    f"Integration queue stopped with {len(result.failed)} failure(s)."
+                )
+        return
+
+    assert task_id is not None
     validate_task_id(task_id)
     with local_errors():
         workflow = _existing_workflow()
@@ -809,11 +897,12 @@ def integrate_command(task_id: str, ack_elevated: bool) -> None:
                         f"Elevated-risk integration of {task_id} declined."
                     )
                 ack_elevated = True
-        task = (
-            workflow.integrate(task_id, ack_elevated=True)
-            if ack_elevated
-            else workflow.integrate(task_id)
-        )
+        kwargs: dict[str, Any] = {}
+        if ack_elevated:
+            kwargs["ack_elevated"] = True
+        if rebase:
+            kwargs["rebase"] = True
+        task = workflow.integrate(task_id, **kwargs)
         _render_status(workflow.status(task.id))
 
 
@@ -867,6 +956,108 @@ def publish_command(task_id: str, provider: str | None, host: str | None) -> Non
         click.echo(f"Published {task.id}: {task.publication['url']}")
 
 
+@click.command("stats")
+@click.option(
+    "--since",
+    help="Limit to local Tasks within a recent window (e.g. 24h, 30d, 4w).",
+)
+@click.option(
+    "--harness",
+    "harness_name",
+    help="Filter yield, failures, and phase latency to a Harness (e.g. claude-code, codex).",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def stats_command(since: str | None, harness_name: str | None, as_json: bool) -> None:
+    """Aggregate local run-ledger analytics and surface recurring Kaizen items."""
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        ledgers = load_run_ledgers(root)
+        kaizen_entries = load_kaizen_entries(root)
+        report = build_stats_report(
+            ledgers,
+            since=since,
+            harness=harness_name,
+            kaizen_entries=kaizen_entries,
+        )
+        if as_json:
+            click.echo(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+        else:
+            click.echo(render_stats_report(report))
+
+
+@click.group("kaizen")
+def kaizen_group() -> None:
+    """Record and inspect tracked process improvements in .machinist/kaizen.md."""
+
+
+@kaizen_group.command("add")
+@click.option("--task", "task_id", required=True, help="Local Task ID such as T1.")
+@click.option(
+    "--station",
+    required=True,
+    type=click.Choice(list(ALLOWED_KAIZEN_STATIONS), case_sensitive=False),
+    help="Pipeline station where the recurring defect occurred.",
+)
+@click.option("--symptom", required=True, help="Observed recurring defect or symptom.")
+@click.option(
+    "--fix", required=True, help="Process or deterministic gate fix to apply."
+)
+def kaizen_add_command(task_id: str, station: str, symptom: str, fix: str) -> None:
+    """Append a dated entry to .machinist/kaizen.md without mutating the Git index."""
+    validate_task_id(task_id)
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        path, entry = append_kaizen_entry(
+            root,
+            task_id=task_id,
+            station=station,
+            symptom=symptom,
+            fix=fix,
+        )
+        click.echo(
+            f"Appended Kaizen entry for {entry.task_id} [{entry.station}] to {path} "
+            "(not staged or committed)."
+        )
+
+
+@kaizen_group.command("list")
+@click.option(
+    "--status",
+    "status_filter",
+    type=click.Choice(["open", "closed", "all"]),
+    default="open",
+    show_default=True,
+    help="Filter entries by status.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def kaizen_list_command(status_filter: str, as_json: bool) -> None:
+    """List tracked process improvements from .machinist/kaizen.md."""
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        entries = [
+            entry
+            for entry in load_kaizen_entries(root)
+            if status_filter == "all" or entry.status == status_filter
+        ]
+        if as_json:
+            click.echo(
+                json.dumps(
+                    {"entries": [entry.as_dict() for entry in entries]},
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return
+        if not entries:
+            click.echo("No Kaizen entries found.")
+            return
+        for entry in entries:
+            click.echo(
+                f"{entry.date} — {entry.task_id} [{entry.station}] ({entry.status}): "
+                f"{entry.symptom} -> {entry.fix}"
+            )
+
+
 def register_local_commands(group: click.Group) -> None:
     for command in (
         start_command,
@@ -874,5 +1065,7 @@ def register_local_commands(group: click.Group) -> None:
         continue_command,
         integrate_command,
         publish_command,
+        stats_command,
+        kaizen_group,
     ):
         group.add_command(command)
