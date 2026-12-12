@@ -9,7 +9,7 @@ verification, independent Review, and explicit local integration. GitHub or
 GitLab can supply the initial issue and receive the completed change whenever
 you choose to publish it.
 
-This guide covers AgentMachinist 0.23.0: guided rehearsal, initial Spec revision,
+This guide covers AgentMachinist 0.24.0: guided rehearsal, initial Spec revision,
 local inspection/settings selectors, and readiness in a fresh Workshop.
 Use the [package installation](getting-started.md#install) and run local commands
 in the repository you want to change. The existing
@@ -214,7 +214,7 @@ the compact criterion checklist (`[PASS] AC-1 (unit)`). When
 `machinist integrate T1` requires `--ack-elevated` (or interactive confirmation
 in a terminal) before fast-forwarding the local base branch.
 
-When `evidence.screenshot_cmd` is configured (source checkout, post-0.23.0) and
+When `evidence.screenshot_cmd` is configured and
 at least one Spec criterion declares `(verify: screenshot)` — or when you pass
 `--capture-evidence` to `machinist approve` or `machinist continue` — the
 controller captures before (`base_sha`) and after (`candidate_sha`) visual
@@ -222,8 +222,8 @@ artifacts in disposable isolated Workshops under
 `.machinist/runs/local/T1/evidence/{before,after}/` and exposes both
 directories read-only to the Review Harness.
 
-When `rework.max_rounds` is set to `1`–`3` (source checkout, post-0.23.0;
-mutually exclusive with `verification.repair.max_attempts > 0`), eligible
+When `rework.max_rounds` is set to `1`–`3` (mutually exclusive with
+`verification.repair.max_attempts > 0`), eligible
 Verification gate failures (`trigger_on_gate_fail`) or Review `FAIL` verdicts
 (`trigger_on_review_fail`) preserve the failed round on
 `<branch_prefix>T1-r<n>`, launch a brand-new Implementation Harness session
@@ -247,7 +247,7 @@ accepted candidate locally:
 
 ```sh
 machinist integrate T1
-# When the base branch moved (source checkout, post-0.23.0):
+# When the base branch moved:
 machinist integrate T1 --rebase
 # Drain all ready-to-integrate Tasks FIFO under integration.lock:
 machinist integrate --queue
@@ -275,8 +275,7 @@ a remote PR/MR.
 
 ### Run-ledger analytics and Kaizen log
 
-To inspect factory performance across local `run.json` ledgers (source
-checkout, post-0.23.0):
+To inspect factory performance across local `run.json` ledgers:
 
 ```sh
 machinist stats --since 30d
