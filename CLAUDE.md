@@ -17,8 +17,8 @@ Task → Spec commit → human Approval → Execute → verification → Review
 
 Python 3.12 or newer (tested on 3.12 to 3.14), Click CLI (`machinist`),
 pydantic config, packaged with hatchling, packaged for PyPI as `agentmachinist`
-(current release: 0.23.0).
-This guide describes the 0.23.0 package and workflow.
+(current release: 0.24.0).
+This guide describes the 0.24.0 package and workflow.
 This repository dogfoods itself: the root `machinist.yaml` configures the
 pipeline for this repo (`spec_source: github-actions`, ordered workflow,
 format, lint, type, and coverage/test gates from `scripts/verify.sh`).
@@ -397,9 +397,9 @@ a GitHub Release tagged `v<version>`. The release workflow enforces
 tag/version equality, reruns the suite, smoke-tests the installed wheel
 (including packaged templates), and publishes last.
 
-## Current checkout (2026-12-11)
+## Current checkout (2026-12-12)
 
-- **Unreleased (post-0.23.0): Deterministic Factory Hardening Phases 3–6.**
+- **0.24.0, merged in PR #94 / #95: Deterministic Factory Hardening Phases 3–6.**
   Phase 3 adds optional `evidence` config (`screenshot_cmd`, `timeout_seconds`),
   disposable before/after visual capture (`visual_evidence.py`) triggered by
   `(verify: screenshot)` criteria or `--capture-evidence` on local `approve` /

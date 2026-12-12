@@ -9,7 +9,7 @@ AgentMachinist takes a Task through an exact human-approved Spec, isolated
 implementation, verification, and independent Review. You can integrate the
 reviewed candidate locally and optionally publish it to GitHub or GitLab.
 
-This guide covers AgentMachinist 0.23.0, including guided rehearsal, initial
+This guide covers AgentMachinist 0.24.0, including guided rehearsal, initial
 Spec revision, local inspection/settings selectors, and fresh-Workshop readiness.
 
 ## What is AgentMachinist?
@@ -852,7 +852,7 @@ candidate requires `machinist integrate T1 --ack-elevated` (or interactive
 confirmation in a TTY) before local fast-forward integration. `machinist onboard`
 writes starter `risk_policy` defaults matched to detected repository manifests.
 
-`evidence` (source checkout, post-0.23.0) configures an optional deterministic
+`evidence` configures an optional deterministic
 `screenshot_cmd` (interpolating `{output_dir}` and setting
 `MACHINIST_EVIDENCE_OUTPUT_DIR` / `MACHINIST_EVIDENCE_STAGE`). When configured
 and a Spec declares a `(verify: screenshot)` criterion — or when you pass
@@ -863,7 +863,7 @@ and shares them read-only with independent Review. `machinist doctor --local
 --run-gates` verifies that a configured `screenshot_cmd` entry point is
 executable.
 
-`rework` (source checkout, post-0.23.0) enables opt-in bounded fresh-session
+`rework` enables opt-in bounded fresh-session
 rework (`max_rounds: 1..3`; default `0` preserves manual retry). It is mutually
 exclusive with `verification.repair.max_attempts > 0`, and `on_cap` is
 immutably `needs_human`. Each failed round is preserved on an auditable local

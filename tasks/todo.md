@@ -1561,3 +1561,21 @@ build and deploy `0.23.0`.
   coverage, wheel + sdist build, and `smoke-wheel.sh`).
 - [x] Merged release prep PR and published GitHub Release `v0.23.0` to trigger
   PyPI Trusted Publishing.
+
+## 0.24.0 release (2026-12-12)
+
+Vinny merged PR #94 (with PR #95 stacked inside: Deterministic Factory
+Hardening Phases 3–6) and asked to resolve both PR #95 Codex review findings
+with regression tests and prepare the `0.24.0` release PR.
+
+- [x] Fixed post-rebase verification in `integration_queue.py` to reject
+  working-tree mutations before integrating `rebased_sha` and updated
+  `stats.py` to require a passing later round before counting rework recovery,
+  with regression tests.
+- [x] Bumped `pyproject.toml` and `uv.lock` to `0.24.0`, dated `CHANGELOG.md`,
+  updated current-release statements across README/docs/HTML, and added 0.24.0
+  Phases 3–6 coverage to `docs/index.html` and `docs/first-run-guide.html`.
+- [x] Verified with `scripts/verify.sh` (workflows, format, lint, types,
+  coverage, wheel + sdist build, and `smoke-wheel.sh`).
+- [ ] Merge release prep PR and publish GitHub Release `v0.24.0` to trigger
+  PyPI Trusted Publishing.

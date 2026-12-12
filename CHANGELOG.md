@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.24.0 — 2026-12-12
 
 - Evidence-first PR/MR packaging and visual diff hooks (Deterministic Factory
   Hardening Phase 3): added optional `evidence` configuration
@@ -37,7 +37,9 @@
   points to `machinist integrate T1 --rebase` when the base moved; `--rebase`
   replays candidate commits onto current base `HEAD` inside an ephemeral clone
   Workshop, aborts cleanly on merge conflict (`needs_rebase`, base untouched,
-  never invoking an LLM), re-runs full Verification gates and re-evaluates
+  never invoking an LLM), re-runs full Verification gates (rejecting any
+  working-tree mutation during post-rebase verification so only the verified
+  commit can be integrated) and re-evaluates
   `risk_policy` on the combined tree (`integration_gate_failed` on logical
   collision with `machinist retry --task T1 --phase execute --onto-head`
   recovery), and records `reverified_base_sha` and `integrated_sha` in
@@ -46,7 +48,9 @@
   unless `--ack-elevated` is passed.
 - Run-ledger analytics and tracked Kaizen loop (Deterministic Factory Hardening
   Phase 6): added `machinist stats [--since 30d] [--harness <name>] [--json]`
-  computing first-pass yield, rework recovery rate, ranked failure causes
+  computing first-pass yield, rework recovery rate (requiring a passing later
+  round rather than counting single-round advisory `FAIL` outcomes), ranked
+  failure causes
   (gates, `review_parse_status:invalid`, `incomplete_criterion_coverage`, rebase
   collisions/conflicts, rework caps), risk distribution and top
   `protected_paths`, median/p90 phase latency, and matching open Kaizen items.
