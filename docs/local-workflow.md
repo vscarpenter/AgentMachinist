@@ -214,6 +214,26 @@ the compact criterion checklist (`[PASS] AC-1 (unit)`). When
 `machinist integrate T1` requires `--ack-elevated` (or interactive confirmation
 in a terminal) before fast-forwarding the local base branch.
 
+When `evidence.screenshot_cmd` is configured (source checkout, post-0.23.0) and
+at least one Spec criterion declares `(verify: screenshot)` — or when you pass
+`--capture-evidence` to `machinist approve` or `machinist continue` — the
+controller captures before (`base_sha`) and after (`candidate_sha`) visual
+artifacts in disposable isolated Workshops under
+`.machinist/runs/local/T1/evidence/{before,after}/` and exposes both
+directories read-only to the Review Harness.
+
+When `rework.max_rounds` is set to `1`–`3` (source checkout, post-0.23.0;
+mutually exclusive with `verification.repair.max_attempts > 0`), eligible
+Verification gate failures (`trigger_on_gate_fail`) or Review `FAIL` verdicts
+(`trigger_on_review_fail`) preserve the failed round on
+`<branch_prefix>T1-r<n>`, launch a brand-new Implementation Harness session
+with zero conversational carry-over using only the unchanged approved Spec,
+current `HEAD`/diff summary, and structured failure details, and rerun full
+Verification plus a fresh Review. Identical consecutive failure fingerprints
+halt immediately (`repeated_failure_signature`), `NEEDS_HUMAN` verdicts never
+auto-rework, and exhausting `max_rounds` transitions cleanly to `needs_human`
+until you run `machinist retry --task T1 --phase execute --fresh`.
+
 To compare commits directly:
 
 ```sh
@@ -227,17 +247,51 @@ accepted candidate locally:
 
 ```sh
 machinist integrate T1
+# When the base branch moved (source checkout, post-0.23.0):
+machinist integrate T1 --rebase
+# Drain all ready-to-integrate Tasks FIFO under integration.lock:
+machinist integrate --queue
 ```
 
-Integration requires a clean checkout of the expected base branch, the exact
-base and reviewed candidate commits, and fast-forward ancestry. A changed base,
-changed candidate, or dirty checkout stops integration. Intent is recorded
-before the update so a retry can reconcile an interrupted integration without
-silently discarding edits. A refusal that leaves the base untouched clears that
-intent, so `amend` stays available. When the base branch moved since the Task
-started, the candidate cannot fast-forward: merge the candidate branch yourself,
-publish it, or start a new Task from the current base. The command does not
-push or merge a remote PR/MR.
+Integration is serialized under `.machinist/runs/local/integration.lock`
+(`fcntl.flock`) so only one integration verifies and advances the local base
+branch at a time. Default `machinist integrate T1` requires a clean checkout of
+the expected base branch, the exact base and reviewed candidate commits, and
+fast-forward ancestry. A changed base, changed candidate, or dirty checkout
+stops integration. Intent is recorded before the update so a retry can
+reconcile an interrupted integration without silently discarding edits. A
+refusal that leaves the base untouched clears that intent, so `amend` stays
+available. When the base branch moved since the Task started, run
+`machinist integrate T1 --rebase` to replay commits onto current base `HEAD` in
+an ephemeral clone Workshop, re-run all Verification gates, and re-evaluate
+`risk_policy` before fast-forwarding. Merge conflicts abort cleanly
+(`needs_rebase`, base untouched, never calling a model) and post-rebase gate
+failures mark `integration_gate_failed` (recoverable with
+`machinist retry --task T1 --phase execute --onto-head`). `machinist integrate
+--queue` drains `ready to integrate` Tasks FIFO by approval timestamp, skipping
+elevated-risk Tasks unless `--ack-elevated` is passed, and stopping on the
+first failure unless `--keep-going` is set. The command does not push or merge
+a remote PR/MR.
+
+### Run-ledger analytics and Kaizen log
+
+To inspect factory performance across local `run.json` ledgers (source
+checkout, post-0.23.0):
+
+```sh
+machinist stats --since 30d
+machinist stats --harness codex --json
+```
+
+`machinist stats` reports first-pass yield, rework recovery rate, ranked top
+failure causes, risk distribution and top `protected_paths`, median/p90 phase
+latency, and matching open items from `.machinist/kaizen.md`. To append a dated
+process-improvement entry without staging or committing it:
+
+```sh
+machinist kaizen add --task T1 --station review --symptom "Missed edge case" --fix "Add pattern to CLAUDE.md"
+machinist kaizen list
+```
 
 Local status and completion receipts name
 the next human activity and supply commands with the saved Task ID and exact
@@ -476,10 +530,13 @@ different repository. Issue provenance does not select the publication target.
 
 Each command is an explicit publication decision. The controller checks the
 approved Spec, successful Execute and Review Evidence, exact candidate branch,
-and forge/origin identity. It records the intended SHA and remote lease before
-pushing, then verifies the resulting PR/MR's repository, number, branch, base,
-head, and open state. An existing unowned branch or closed/merged change cannot
-be silently reused.
+and forge/origin identity, refusing any Task in `needs_human`. It records the
+intended SHA and remote lease before pushing, renders a deterministic
+five-section PR/MR body (Risk & Traceability header, Gate & Round Summary
+table, Acceptance Criteria Evidence table, Product Files Changed excluding
+`.machinist/`, and optional Visual Evidence pairs), and verifies the resulting
+PR/MR's repository, number, branch, base, head, and open state. An existing
+unowned branch or closed/merged change cannot be silently reused.
 
 If publishing fails, run the same publish command again. A push or PR/MR
 creation whose response was lost can be reconciled without rerunning the

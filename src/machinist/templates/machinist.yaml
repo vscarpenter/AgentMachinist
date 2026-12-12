@@ -117,3 +117,17 @@ risk_policy:
     - package.json
     - package-lock.json
     - Cargo.lock
+
+# Optional visual evidence capture before independent local Review.
+evidence:
+  screenshot_cmd: null          # e.g. "npm run screenshot -- --out {output_dir}"
+  timeout_seconds: 120          # per capture (1-3600)
+
+# Optional bounded fresh-session rework after gate or Review failures.
+# Mutually exclusive with verification.repair.max_attempts > 0.
+rework:
+  max_rounds: 0                 # 0 preserves manual retry; opt in with 1-3
+  on_cap: needs_human           # immutable; controller rejects any other value
+  stop_on_repeat_failure: true
+  trigger_on_gate_fail: true
+  trigger_on_review_fail: true

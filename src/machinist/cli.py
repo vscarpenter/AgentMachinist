@@ -603,6 +603,8 @@ _COMMAND_GROUPS: list[tuple[str, list[str]]] = [
         "History and maintenance",
         [
             "report",
+            "stats",
+            "kaizen",
             "runs",
             "clean",
             "repo",
@@ -1905,12 +1907,18 @@ def config_set(
 @click.option("--pr", "pr_target", type=int, help="Approve by pull request number.")
 @click.option("--task", "task_target", help="Approve a local Task such as T1.")
 @click.option("--spec-sha", help="Exact local Spec SHA displayed by start or status.")
+@click.option(
+    "--capture-evidence",
+    is_flag=True,
+    help="Capture before/after visual evidence with evidence.screenshot_cmd before Review.",
+)
 def approve(
     target: str | None,
     issue_target: int | None,
     pr_target: int | None,
     task_target: str | None = None,
     spec_sha: str | None = None,
+    capture_evidence: bool = False,
 ) -> None:
     """Approve a local Spec with T1/--spec-sha, or a GitHub --issue/--pr."""
     _, resolved_task = resolve_cli_target(target, task_target, allow_issue_number=False)
@@ -1919,8 +1927,10 @@ def approve(
             raise click.UsageError("--task cannot be combined with --issue or --pr")
         if spec_sha is None:
             raise click.UsageError(approve_local_missing_sha_hint(resolved_task))
-        approve_local(resolved_task, spec_sha)
+        approve_local(resolved_task, spec_sha, capture_evidence=capture_evidence)
         return
+    if capture_evidence:
+        raise click.UsageError("--capture-evidence applies only to local Tasks")
     if spec_sha is not None:
         raise click.UsageError("--spec-sha requires --task")
     if (issue_target is None) == (pr_target is None):
@@ -2002,6 +2012,11 @@ def approve(
     ),
 )
 @click.option("--model", help="Use this model for this local retry only; not saved.")
+@click.option(
+    "--onto-head",
+    is_flag=True,
+    help="Replay the approved local Spec onto current base HEAD and re-run Execute fresh.",
+)
 def retry(
     target: str | None,
     phase: str | None,
@@ -2011,18 +2026,28 @@ def retry(
     task_target: str | None = None,
     harness_name: str | None = None,
     model: str | None = None,
+    onto_head: bool = False,
 ) -> None:
     """Make a failed Task Run eligible for one explicit retry."""
     if resume and fresh:
         raise click.UsageError("--resume and --fresh are mutually exclusive")
+    if resume and onto_head:
+        raise click.UsageError("--resume and --onto-head are mutually exclusive")
     issue_number, resolved_task = resolve_cli_target(
         target, task_target, allow_issue_number=True, min_issue_number=1
     )
+    if onto_head and resolved_task is None:
+        raise click.UsageError("--onto-head applies only to local Tasks")
     choosing_harness = harness_name is not None or model is not None
     if choosing_harness and resolved_task is None:
         raise click.UsageError("--harness and --model apply only to local Tasks")
     # A resumed Execute would mix one Harness's retained edits with another's.
-    if choosing_harness and phase == Phase.EXECUTE.value and not fresh:
+    if (
+        choosing_harness
+        and phase == Phase.EXECUTE.value
+        and not fresh
+        and not onto_head
+    ):
         raise click.UsageError(
             "--harness and --model with --phase execute require --fresh"
         )
@@ -2032,9 +2057,10 @@ def retry(
         retry_local(
             resolved_task,
             phase,
-            resume=not fresh,
+            resume=not fresh and not onto_head,
             harness_name=harness_name,
             model=model,
+            onto_head=onto_head,
         )
         return
     if issue_number is None:

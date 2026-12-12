@@ -67,11 +67,13 @@ class LocalTask:
     approval: dict[str, Any] | None = None
     review_report: dict[str, Any] | None = None
     risk_report: dict[str, Any] | None = None
+    rework: dict[str, Any] | None = None
     integration: dict[str, Any] | None = None
     publication: dict[str, Any] | None = None
     source: dict[str, Any] | None = None
     feedback: str | None = None
     spec_base_sha: str | None = None
+    onto_base_sha: str | None = None
 
     @property
     def id(self) -> str:
@@ -79,7 +81,7 @@ class LocalTask:
 
 
 _TASK_FIELDS = frozenset(field.name for field in fields(LocalTask))
-_OPTIONAL_COMPAT_FIELDS = frozenset({"risk_report"})
+_OPTIONAL_COMPAT_FIELDS = frozenset({"risk_report", "rework", "onto_base_sha"})
 _IMMUTABLE_FIELDS = frozenset(
     {
         "number",
@@ -460,7 +462,13 @@ def _validate_task(task: LocalTask) -> None:
             raise LocalTaskError(f"local Task {name} must be nonempty text")
     _branch(task.branch)
     _branch(task.base_branch)
-    for name in ("base_sha", "spec_sha", "candidate_sha", "spec_base_sha"):
+    for name in (
+        "base_sha",
+        "spec_sha",
+        "candidate_sha",
+        "spec_base_sha",
+        "onto_base_sha",
+    ):
         value = getattr(task, name)
         if value is None and name != "base_sha":
             continue
@@ -486,6 +494,7 @@ def _validate_task(task: LocalTask) -> None:
         "approval",
         "review_report",
         "risk_report",
+        "rework",
         "integration",
         "publication",
         "source",

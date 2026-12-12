@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased
+
+- Evidence-first PR/MR packaging and visual diff hooks (Deterministic Factory
+  Hardening Phase 3): added optional `evidence` configuration
+  (`screenshot_cmd`, `timeout_seconds`) in `machinist.yaml` and saved local
+  config. When configured and either a Spec criterion declares
+  `(verify: screenshot)` or `--capture-evidence` is passed to `machinist approve`
+  or `machinist continue`, the controller captures before (`base_sha`) and after
+  (`candidate_sha`) artifacts in disposable isolated Workshops under
+  `.machinist/runs/local/<task>/evidence/{before,after}/`, shares them read-only
+  with the Review Harness (enforcing digest stability post-Review), and probes
+  `screenshot_cmd` executability in `machinist doctor --local --run-gates`.
+  `machinist publish` now emits a deterministic five-section Markdown body for
+  GitHub PRs and GitLab MRs: Risk & Traceability header, Gate & Round Summary
+  table, Acceptance Criteria Evidence table, Product Files Changed (`git diff
+  --stat` excluding `.machinist/`), and optional Visual Evidence pairs.
+- Bounded fresh-session rework with hard retry caps (Deterministic Factory
+  Hardening Phase 4): added opt-in top-level `rework` configuration
+  (`max_rounds: 0..3`, immutable `on_cap: needs_human`, `stop_on_repeat_failure`,
+  `trigger_on_gate_fail`, `trigger_on_review_fail`; mutually exclusive with
+  `verification.repair.max_attempts > 0`). On eligible Verification gate
+  failures or Review `FAIL` verdicts within budget, the controller preserves
+  each failed round on an auditable branch (`<branch_prefix><task>-r<n>`),
+  launches a brand-new Implementation Harness session with zero conversational
+  carry-over using only the unchanged approved Spec, current `HEAD`/diff
+  summary, and structured failure context, and reruns full Verification plus a
+  fresh independent Review. Identical consecutive failure fingerprints halt
+  immediately (`repeated_failure_signature`), `NEEDS_HUMAN` verdicts never
+  auto-rework, and reaching the cap transitions cleanly to `needs_human` with
+  explicit `machinist retry --task <id> --phase execute --fresh` recovery.
+- Serialized local integration queue with rebase-and-reverify (Deterministic
+  Factory Hardening Phase 5): added OS-level `fcntl.flock` serialization on
+  `.machinist/runs/local/integration.lock` naming the holding PID and Task on
+  contention. Default `machinist integrate T1` preserves strict fast-forward and
+  points to `machinist integrate T1 --rebase` when the base moved; `--rebase`
+  replays candidate commits onto current base `HEAD` inside an ephemeral clone
+  Workshop, aborts cleanly on merge conflict (`needs_rebase`, base untouched,
+  never invoking an LLM), re-runs full Verification gates and re-evaluates
+  `risk_policy` on the combined tree (`integration_gate_failed` on logical
+  collision with `machinist retry --task T1 --phase execute --onto-head`
+  recovery), and records `reverified_base_sha` and `integrated_sha` in
+  `run.json`. Added `machinist integrate --queue [--keep-going] [--ack-elevated]`
+  to drain `ready to integrate` Tasks FIFO while skipping elevated-risk Tasks
+  unless `--ack-elevated` is passed.
+- Run-ledger analytics and tracked Kaizen loop (Deterministic Factory Hardening
+  Phase 6): added `machinist stats [--since 30d] [--harness <name>] [--json]`
+  computing first-pass yield, rework recovery rate, ranked failure causes
+  (gates, `review_parse_status:invalid`, `incomplete_criterion_coverage`, rebase
+  collisions/conflicts, rework caps), risk distribution and top
+  `protected_paths`, median/p90 phase latency, and matching open Kaizen items.
+  Added `machinist kaizen add --task T1 --station <station> --symptom ... --fix
+  ...` and `machinist kaizen list [--status open|closed|all] [--json]` backed by
+  the optional committed `.machinist/kaizen.md` ledger without mutating the Git
+  index.
+
 ## 0.23.0 — 2026-12-07
 
 - Evidence-bound Specs and structured Review verdicts (Deterministic Factory

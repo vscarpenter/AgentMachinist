@@ -36,6 +36,7 @@ from machinist.local_tasks import LocalTask, LocalTaskStore
 from machinist.local_workspace import LocalWorkspace
 from machinist.managed_paths import read_managed_text, write_managed_text
 from machinist.phases.execute import (
+    ExecutePhaseError,
     _capture_harness_report,
     _enforce_change_limits,
     _run_verification,
@@ -53,6 +54,14 @@ from machinist.phases.spec import render_spec_prompt
 from machinist.phases.workshop_cleanup import finish_workshop_cleanup
 from machinist.process import run_supervised
 from machinist.repair import RepairCancelled, RepairError, verify_with_repair
+from machinist.rework import (
+    ReworkPromptContext,
+    extract_gate_failure_details,
+    failure_fingerprint,
+    is_rework_eligible_gate_failure,
+    render_rework_prompt,
+    rework_branch_name,
+)
 from machinist.risk import evaluate_git_risk
 from machinist.runtime_paths import RuntimePathError, write_text_file
 from machinist.transitions import local_fresh_execute_command
@@ -61,6 +70,14 @@ from machinist.verification import (
     VerificationError,
     VerificationFailed,
     run_verification_gates,
+)
+from machinist.visual_evidence import (
+    VisualEvidenceError,
+    VisualEvidenceSummary,
+    capture_visual_evidence,
+    format_review_visual_evidence_section,
+    should_capture_visual_evidence,
+    snapshot_visual_evidence,
 )
 from machinist.workspace import WorkspaceError
 
@@ -202,11 +219,25 @@ def run_local_execute(
     cancel_check=None,
     test_runner=run_supervised,
     resume: bool = False,
+    rework_context: ReworkPromptContext | None = None,
+    rework_round: int = 1,
+    preserve_failed_round: bool = False,
+    expected_branch_override: str | None = None,
 ) -> LocalTask:
     """Implement one exact local Approval with custody, limits and Verification."""
     _require_approval(task)
     assert task.spec_sha is not None
     spec_sha = task.spec_sha
+    start_sha = rework_context.parent_sha if rework_context is not None else spec_sha
+    expected_branch_sha = (
+        expected_branch_override
+        if expected_branch_override is not None
+        else (
+            task.candidate_sha
+            if (rework_context is not None and task.candidate_sha)
+            else spec_sha
+        )
+    )
     previous = _begin(
         task,
         config,
@@ -215,15 +246,24 @@ def run_local_execute(
         harness,
         claim,
         Phase.EXECUTE,
-        spec_sha,
+        start_sha,
         cancel_check,
+        rework_round=rework_round
+        if rework_context is not None or rework_round > 1
+        else None,
     )
     if resume and previous.get("repair") is not None:
         try:
             validate_repair_evidence(previous["repair"])
         except EvidenceError as exc:
             raise LocalPhaseError(f"{exc}; {_fresh_hint(task)}") from exc
-    claim.checkpoint(approved_sha=spec_sha)
+    claim.checkpoint(approved_sha=spec_sha, rework_round=rework_round)
+    if rework_context is not None:
+        claim.checkpoint(
+            rework_parent_sha=rework_context.parent_sha,
+            rework_branch=rework_context.round_branch,
+            rework_trigger=rework_context.trigger,
+        )
     spec = workspace.read_at_commit(
         spec_sha, spec_path(task), max_bytes=config.limits.max_spec_chars * 4
     )
@@ -236,7 +276,7 @@ def run_local_execute(
                 "commit recovery lacks successful Verification Evidence"
             )
         implementation_sha = _recover_commit(
-            workspace, task, previous, spec_sha, cancel_check
+            workspace, task, previous, start_sha, cancel_check
         )
         claim.checkpoint(implementation_sha=implementation_sha)
     if implementation_sha:
@@ -246,7 +286,7 @@ def run_local_execute(
                 "committed implementation lacks successful Verification Evidence"
             )
         path = _recover_delivery(
-            workspace, task, previous, implementation_sha, spec_sha
+            workspace, task, previous, implementation_sha, expected_branch_sha
         )
         if (
             workspace.read_at_commit(
@@ -261,7 +301,7 @@ def run_local_execute(
         risk = evaluate_git_risk(
             store.repo_root,
             workspace,
-            base_sha=task.base_sha,
+            base_sha=task.onto_base_sha or task.base_sha,
             spec_sha=spec_sha,
             candidate_sha=implementation_sha,
             task_spec_path=spec_path(task),
@@ -278,18 +318,18 @@ def run_local_execute(
         _sync_ledger(store, delivered, spec_text=spec, risk_override=risk)
         _cleanup(workspace, path, claim)
         return delivered
-    if workspace.branch_sha(task.branch) != spec_sha:
+    if workspace.branch_sha(task.branch) != expected_branch_sha:
         raise LocalPhaseError("Spec branch changed after Approval")
-    if resume:
+    if resume and rework_context is None:
         try:
-            path = _resume_execute_workshop(workspace, task, previous, spec_sha)
+            path = _resume_execute_workshop(workspace, task, previous, start_sha)
         except (LocalPhaseError, WorkspaceError) as exc:
             raise LocalPhaseError(f"{exc}; {_fresh_hint(task)}") from exc
         claim.checkpoint(
             workspace_path=str(path), git_custody=workspace.git_custody(path)
         )
     else:
-        path = _provision(workspace, task, claim, Phase.EXECUTE, spec_sha)
+        path = _provision(workspace, task, claim, Phase.EXECUTE, start_sha)
         previous = {}
         claim.checkpoint(
             harness_completed=False,
@@ -297,6 +337,7 @@ def run_local_execute(
             local_verified_snapshot=None,
             repair=None,
             risk_report=None,
+            rework_failed_sha=None,
         )
     if _read_spec(path, task, config) != spec:
         raise LocalPhaseError(
@@ -315,11 +356,27 @@ def run_local_execute(
         before = workspace.capture_harness_state(path)
         _cancel(cancel_check, "before Execute Harness")
         claim.checkpoint(harness=harness_evidence(harness, profile="execute"))
-        report_progress(claim, "implement local Task", task.id)
+        report_progress(
+            claim,
+            f"rework local Task (round {rework_round})"
+            if rework_context is not None
+            else "implement local Task",
+            task.id,
+        )
         bind_harness_progress(harness, claim, stage="execute")
-        prompt = render_implement_prompt(
-            task.number, spec, task.feedback, instructions, gates=allowed
-        ).replace(f"GitHub issue #{task.number}", f"Local Task {task.id}")
+        if rework_context is not None:
+            prompt = render_rework_prompt(
+                task_id=task.id,
+                spec_sha=spec_sha,
+                spec=spec,
+                context=rework_context,
+                instructions=instructions,
+                gates=allowed,
+            )
+        else:
+            prompt = render_implement_prompt(
+                task.number, spec, task.feedback, instructions, gates=allowed
+            ).replace(f"GitHub issue #{task.number}", f"Local Task {task.id}")
         try:
             output = harness.implement(prompt, cwd=path)
         except BaseException:
@@ -352,23 +409,45 @@ def run_local_execute(
         before = workspace.capture_harness_state(path)
         _cancel(cancel_check, "before Verification")
         try:
-            _verify_local_implementation(
-                path,
-                config=config,
-                workspace=workspace,
-                claim=claim,
-                harness=harness,
-                task=task,
-                spec=spec,
-                instructions=instructions,
-                previous=previous,
-                change_summary=summary,
-                test_runner=test_runner,
-                cancel_check=cancel_check,
-            )
-        finally:
-            workspace.assert_harness_state(path, before)
-            claim.checkpoint(local_changes_snapshot=workspace.change_snapshot(path))
+            try:
+                _verify_local_implementation(
+                    path,
+                    config=config,
+                    workspace=workspace,
+                    claim=claim,
+                    harness=harness,
+                    task=task,
+                    spec=spec,
+                    instructions=instructions,
+                    previous=previous,
+                    change_summary=summary,
+                    test_runner=test_runner,
+                    cancel_check=cancel_check,
+                )
+            finally:
+                workspace.assert_harness_state(path, before)
+                claim.checkpoint(local_changes_snapshot=workspace.change_snapshot(path))
+        except ExecutePhaseError as exc:
+            if preserve_failed_round:
+                cause = exc.__cause__
+                report_dict = (
+                    cause.report.as_dict()
+                    if isinstance(cause, VerificationFailed)
+                    else None
+                )
+                if is_rework_eligible_gate_failure(report_dict):
+                    assert report_dict is not None
+                    _preserve_failed_rework_round(
+                        path,
+                        task=task,
+                        config=config,
+                        workspace=workspace,
+                        claim=claim,
+                        spec=spec,
+                        rework_round=rework_round,
+                        verification_report=report_dict,
+                    )
+            raise
         if not workspace.has_changes(path):
             raise LocalPhaseError("Verification removed all implementation changes")
         summary = _enforce_change_limits(path, workspace=workspace, config=config)
@@ -376,9 +455,15 @@ def run_local_execute(
             change_summary=summary,
             local_verified_snapshot=workspace.change_snapshot(path),
         )
+    if _read_spec(path, task, config) != spec:
+        raise LocalPhaseError("local implementation modified its approved Spec")
     _cancel(cancel_check, "before committing implementation")
-    message = f"feat(agent): implement local Task {task.id} per approved Spec"
-    intent = _prepare_commit(workspace, path, claim, spec_sha, message)
+    message = (
+        f"feat(agent): rework local Task {task.id} (round {rework_round}) per approved Spec"
+        if rework_context is not None
+        else f"feat(agent): implement local Task {task.id} per approved Spec"
+    )
+    intent = _prepare_commit(workspace, path, claim, start_sha, message)
     workspace.commit_all(path, message)
     _verify_commit(workspace, path, intent)
     if workspace.has_changes(path):
@@ -388,7 +473,7 @@ def run_local_execute(
     implementation_sha = workspace.head_sha(path)
     claim.checkpoint(approved_sha=spec_sha, implementation_sha=implementation_sha)
     _cancel(cancel_check, "before retaining local candidate")
-    workspace.retain_candidate(path, task.branch, expected_sha=spec_sha)
+    workspace.retain_candidate(path, task.branch, expected_sha=expected_branch_sha)
     if workspace.branch_sha(task.branch) != implementation_sha:
         raise LocalPhaseError(
             "local candidate ref does not match the verified implementation"
@@ -396,7 +481,7 @@ def run_local_execute(
     risk = evaluate_git_risk(
         store.repo_root,
         workspace,
-        base_sha=task.base_sha,
+        base_sha=task.onto_base_sha or task.base_sha,
         spec_sha=spec_sha,
         candidate_sha=implementation_sha,
         task_spec_path=spec_path(task),
@@ -409,6 +494,38 @@ def run_local_execute(
     _sync_ledger(store, delivered, spec_text=spec, risk_override=risk)
     _cleanup(workspace, path, claim)
     return delivered
+
+
+def _preserve_failed_rework_round(
+    path: Path,
+    *,
+    task: LocalTask,
+    config: MachinistConfig,
+    workspace: LocalWorkspace,
+    claim,
+    spec: str,
+    rework_round: int,
+    verification_report: dict[str, Any],
+) -> None:
+    """Commit and retain a failed round's workshop state onto an auditable branch."""
+    if _read_spec(path, task, config) != spec:
+        raise LocalPhaseError("failed implementation modified its approved Spec")
+    round_branch = rework_branch_name(
+        config.workspace.branch_prefix, task.id, rework_round
+    )
+    message = f"chore(agent): preserve failed round {rework_round} state for {task.id}"
+    workspace.commit_all(path, message, allow_empty=not workspace.has_changes(path))
+    failed_sha = workspace.retain_rework_round(path, round_branch)
+    failing_gates, _ = extract_gate_failure_details(verification_report)
+    fp = failure_fingerprint(trigger="gate_fail", failing_gates=failing_gates)
+    claim.checkpoint(
+        rework_round=rework_round,
+        rework_failed_sha=failed_sha,
+        rework_branch=round_branch,
+        rework_trigger="gate_fail",
+        rework_fingerprint=fp,
+    )
+    _cleanup(workspace, path, claim)
 
 
 def _verify_local_implementation(
@@ -552,6 +669,8 @@ def run_local_review(
     cancel_check=None,
     test_runner=run_supervised,
     execute_evidence: dict[str, Any] | None = None,
+    capture_evidence: bool = False,
+    rework_round: int | None = None,
 ) -> LocalTask:
     """Review the exact local candidate; findings stay visible and advisory."""
     _require_approval(task)
@@ -607,6 +726,33 @@ def run_local_review(
     ):
         raise LocalPhaseError("local candidate changed its approved Spec")
     spec_criteria = parse_spec_criteria(spec).criteria
+    round_number = rework_round or claim.attempt
+    if rework_round is not None:
+        claim.checkpoint(rework_round=rework_round)
+    visual_summary: VisualEvidenceSummary | None = None
+    visual_snapshot: dict[str, str] | None = None
+    try:
+        should_capture = should_capture_visual_evidence(
+            config, spec_criteria, force=capture_evidence
+        )
+    except VisualEvidenceError as exc:
+        raise LocalPhaseError(str(exc)) from exc
+    if should_capture:
+        report_progress(claim, "capture visual evidence", task.id)
+        try:
+            visual_summary = capture_visual_evidence(
+                store.repo_root,
+                config,
+                task_id=task.id,
+                base_sha=task.base_sha,
+                candidate_sha=candidate,
+                runner=test_runner,
+                cancel_check=cancel_check,
+            )
+            claim.checkpoint(visual_evidence=visual_summary.as_dict())
+            visual_snapshot = snapshot_visual_evidence(store.repo_root, task.id)
+        except VisualEvidenceError as exc:
+            raise LocalPhaseError(str(exc)) from exc
     diff = workspace.diff_against(path, task.spec_sha, max_bytes=_MAX_DIFF_BYTES)
     instructions = config.resolve_instructions("review", path)
     claim.checkpoint(**config.instructions.evidence("review", instructions))
@@ -617,6 +763,7 @@ def run_local_review(
         evidence=json.dumps(evidence, sort_keys=True),
         diff=diff,
         instructions=instructions,
+        visual_evidence=visual_summary,
     )
     before = workspace.capture_harness_state(path)
     _cancel(cancel_check, "before independent Review")
@@ -627,12 +774,23 @@ def run_local_review(
         output = harness.review(prompt, path)
     finally:
         workspace.assert_harness_state(path, before, read_only=True)
+        if visual_snapshot is not None:
+            try:
+                current_visual = snapshot_visual_evidence(store.repo_root, task.id)
+            except VisualEvidenceError as exc:
+                raise LocalPhaseError(
+                    f"Review Harness corrupted read-only visual evidence: {exc}"
+                ) from exc
+            if current_visual != visual_snapshot:
+                raise LocalPhaseError(
+                    "Review Harness modified read-only visual evidence"
+                )
     saved = _save_review_output(claim, output)
     try:
         verdict, prose = evaluate_structured_review(
             "" if output is None else str(output),
             task_id=task.id,
-            round_number=claim.attempt,
+            round_number=round_number,
             spec_sha=task.spec_sha,
             candidate_sha=candidate,
             spec_criteria=spec_criteria,
@@ -641,7 +799,7 @@ def run_local_review(
         raw_text = "" if output is None else str(output)
         invalid = invalid_review_verdict(
             task_id=task.id,
-            round_number=claim.attempt,
+            round_number=round_number,
             spec_sha=task.spec_sha,
             candidate_sha=candidate,
             error=str(exc),
@@ -693,7 +851,17 @@ def spec_path(task: LocalTask) -> str:
 
 
 def _begin(
-    task, config, store, workspace, harness, claim, phase, input_sha, cancel_check
+    task,
+    config,
+    store,
+    workspace,
+    harness,
+    claim,
+    phase,
+    input_sha,
+    cancel_check,
+    *,
+    rework_round: int | None = None,
 ):
     if (
         task.repository != str(store.repo_root)
@@ -731,6 +899,7 @@ def _begin(
                 "verification": [gate.model_dump(mode="json") for gate in gates],
                 "limits": config.limits.model_dump(mode="json"),
                 "instructions": config.instructions.model_dump(mode="json"),
+                **({"rework_round": rework_round} if rework_round is not None else {}),
                 **(
                     {"repair": config.verification.repair.model_dump(mode="json")}
                     if phase is Phase.EXECUTE
@@ -772,6 +941,7 @@ def _begin(
                 review_verdict=None,
                 review_parse_status=None,
                 finding_counts=None,
+                visual_evidence=None,
             )
         claim.checkpoint(**clearing)
     claim.checkpoint(
@@ -1004,6 +1174,7 @@ def _deliver_spec(store, task, sha):
         approval=None,
         review_report=None,
         risk_report=None,
+        rework=None,
         integration=None,
     )
 
@@ -1065,6 +1236,7 @@ def _local_review_prompt(
     evidence: str,
     diff: str,
     instructions: str,
+    visual_evidence: VisualEvidenceSummary | None = None,
 ) -> str:
     base = _prompt_sections(task.number, task, spec, evidence, diff).replace(
         f"## Task #{task.number}:", f"## Local Task {task.id}:"
@@ -1094,6 +1266,8 @@ def _local_review_prompt(
             f"{listed}\n"
         )
     prompt = base + criteria_guidance
+    if visual_evidence is not None:
+        prompt += "\n" + format_review_visual_evidence_section(visual_evidence)
     if instructions:
         prompt += f"\n\n## Repository Review instructions\n\n{instructions}"
     return prompt
