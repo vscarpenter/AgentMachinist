@@ -767,3 +767,143 @@ def test_phase3_cli_capture_evidence_flag_threads_through_approve_and_continue(
         ("approve", {"task_id": "T1", "expected_sha": sha, "capture_evidence": True}),
         ("continue", {"task_id": "T1", "capture_evidence": True}),
     ]
+
+
+def test_phase4_needs_human_blocks_continue_and_repeated_approve_until_explicit_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from machinist.local_workflow import LocalWorkflowError
+
+    repo = _make_repo(tmp_path, monkeypatch)
+    config = MachinistConfig.model_validate(
+        {
+            "workspace": {
+                "root": str(tmp_path / "workshops"),
+                "branch_prefix": "machinist/",
+            },
+            "tests": {"command": _test_cmd()},
+            "rework": {"max_rounds": 1, "stop_on_repeat_failure": True},
+            "notifications": {"backend": "disabled"},
+            "github": {"spec_source": "local", "manage_workflows": False},
+        }
+    )
+
+    exec_count = {"n": 0}
+    rev_count = {"n": 0}
+
+    def execute_fn(h, prompt: str, cwd: Path) -> str:
+        exec_count["n"] += 1
+        (cwd / "feature.py").write_text(
+            f'def value():\n    """Attempt {exec_count["n"]}."""\n    return 2\n'
+        )
+        return "edit"
+
+    def review_fn(h, prompt: str, cwd: Path) -> str:
+        rev_count["n"] += 1
+        if rev_count["n"] == 1:
+            return _review_json("FAIL", ac1_met=False, ac2_met=True)
+        return _review_json("FAIL", ac1_met=True, ac2_met=False)
+
+    workflow = LocalWorkflow(
+        config,
+        repo_root=repo,
+        harness_factory=lambda phase, n: _InstanceTrackingHarness(
+            {
+                "spec": lambda h, p, c: _SPEC_WITH_CRITERIA,
+                "execute": execute_fn,
+                "review": review_fn,
+            },
+            exec_count["n"] + rev_count["n"] + 1,
+        ),
+    )
+    task = workflow.start("Block continue after needs_human")
+    assert task.spec_sha is not None
+    stopped = workflow.approve(task.id, expected_sha=task.spec_sha, actor="tester")
+    assert stopped.rework is not None
+    assert stopped.rework["status"] == "needs_human"
+    assert exec_count["n"] == 2
+    saved_revision = stopped.revision
+
+    # Ordinary continuation must fail closed without starting another rework batch.
+    with pytest.raises(
+        LocalWorkflowError,
+        match=r"needs_human.*machinist retry --task T1 --phase execute --fresh",
+    ):
+        workflow.continue_task("T1")
+    assert exec_count["n"] == 2
+
+    # Repeated Approval must also fail closed without mutating the Task or spending quota.
+    with pytest.raises(
+        LocalWorkflowError,
+        match=r"needs_human.*machinist retry --task T1 --phase execute --fresh",
+    ):
+        workflow.approve("T1", expected_sha=task.spec_sha, actor="tester")
+    assert exec_count["n"] == 2
+    assert workflow.store.get("T1").revision == saved_revision
+
+
+def test_phase4_retry_after_review_parse_invalid_resets_failed_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    config = MachinistConfig.model_validate(
+        {
+            "workspace": {
+                "root": str(tmp_path / "workshops"),
+                "branch_prefix": "machinist/",
+            },
+            "tests": {"command": _test_cmd()},
+            "rework": {"max_rounds": 2},
+            "notifications": {"backend": "disabled"},
+            "github": {"spec_source": "local", "manage_workflows": False},
+        }
+    )
+
+    exec_count = {"n": 0}
+    rev_count = {"n": 0}
+
+    def execute_fn(h, prompt: str, cwd: Path) -> str:
+        exec_count["n"] += 1
+        (cwd / "feature.py").write_text(
+            f'def value():\n    """Attempt {exec_count["n"]}."""\n    return 2\n'
+        )
+        return "edit"
+
+    def review_fn(h, prompt: str, cwd: Path) -> str:
+        rev_count["n"] += 1
+        if rev_count["n"] == 1:
+            return "malformed review payload without json"
+        return _review_json("PASS", ac1_met=True, ac2_met=True)
+
+    workflow = LocalWorkflow(
+        config,
+        repo_root=repo,
+        harness_factory=lambda phase, n: _InstanceTrackingHarness(
+            {
+                "spec": lambda h, p, c: _SPEC_WITH_CRITERIA,
+                "execute": execute_fn,
+                "review": review_fn,
+            },
+            exec_count["n"] + rev_count["n"] + 1,
+        ),
+    )
+    task = workflow.start("Recover from parse-invalid Review")
+    assert task.spec_sha is not None
+    escalated = workflow.approve(task.id, expected_sha=task.spec_sha, actor="tester")
+    assert escalated.rework is not None
+    assert escalated.rework["reason"] == "review_parse_invalid"
+    assert exec_count["n"] == 1
+    assert rev_count["n"] == 1
+
+    # Ordinary continuation stays blocked until explicit retry.
+    from machinist.local_workflow import LocalWorkflowError
+
+    with pytest.raises(LocalWorkflowError, match=r"needs_human"):
+        workflow.continue_task("T1")
+
+    # Explicit retry must reset the FAILED Review record and run a fresh Execute candidate.
+    recovered = workflow.retry("T1", phase=Phase.EXECUTE, resume=False)
+    assert exec_count["n"] == 2
+    assert rev_count["n"] == 2
+    assert recovered.candidate_sha != escalated.candidate_sha
+    assert workflow.status(recovered.id)["state"] == "ready to integrate"

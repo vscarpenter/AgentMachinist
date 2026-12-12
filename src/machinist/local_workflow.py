@@ -208,6 +208,7 @@ class LocalWorkflow:
             )
             if self.workspace.branch_sha(task.branch) != expected_branch:
                 raise LocalWorkflowError("Spec branch changed; refusing stale Approval")
+            self._refuse_needs_human(task)
             task = self.store.update(
                 task,
                 approval={
@@ -251,6 +252,7 @@ class LocalWorkflow:
                 f"Approval required: inspect the Spec, then run machinist approve "
                 f"--task {task.id} --spec-sha {task.spec_sha}"
             )
+        self._refuse_needs_human(task)
 
         rework_cfg = self.config.rework
         if rework_cfg.max_rounds == 0:
@@ -259,6 +261,11 @@ class LocalWorkflow:
                     task,
                     store=self.store,
                     resume=resume,
+                    rework_round=(
+                        self._next_rework_round_number(task, force_execute=True)
+                        if force_execute
+                        else 1
+                    ),
                     repeat_succeeded=force_execute,
                     expected_branch_override=expected_branch_override,
                 )
@@ -298,7 +305,7 @@ class LocalWorkflow:
         previous_fingerprint: str | None = None
         round_branches: list[str] = []
         rework_context: ReworkPromptContext | None = None
-        round_number = self._next_rework_round_number(task)
+        round_number = self._next_rework_round_number(task, force_execute=force_execute)
         first_iteration = True
 
         while True:
@@ -554,25 +561,23 @@ class LocalWorkflow:
             ready_candidate(task, self.workspace, self.lifecycle)
             return task
 
-    def _next_rework_round_number(self, task: LocalTask) -> int:
+    def _next_rework_round_number(
+        self, task: LocalTask, *, force_execute: bool = False
+    ) -> int:
         existing_attempts = len(self.lifecycle.history(task.number, Phase.EXECUTE))
         candidate_round = max(1, existing_attempts + 1)
         # If Round 1 Execute already succeeded and we are only running Review now,
         # align with the latest Execute round rather than advancing early.
-        if self._executed(task) and existing_attempts > 0:
+        if not force_execute and self._executed(task) and existing_attempts > 0:
             latest_exec = self.lifecycle.record(task.number, Phase.EXECUTE)
             if latest_exec is not None:
                 ev_round = TaskEvidence.load(latest_exec.evidence).rework_round
                 candidate_round = ev_round or existing_attempts
-        while (
-            not self._executed(task)
-            and self.workspace.branch_sha(
-                rework_branch_name(
-                    self.config.workspace.branch_prefix, task.id, candidate_round
-                )
+        while (force_execute or not self._executed(task)) and self.workspace.branch_sha(
+            rework_branch_name(
+                self.config.workspace.branch_prefix, task.id, candidate_round
             )
-            is not None
-        ):
+        ) is not None:
             candidate_round += 1
         return candidate_round
 
@@ -606,6 +611,18 @@ class LocalWorkflow:
                 f"Next: {retry_cmd}"
             )
         return task
+
+    @staticmethod
+    def _refuse_needs_human(task: LocalTask) -> None:
+        if isinstance(task.rework, dict) and task.rework.get("status") == "needs_human":
+            reason = str(task.rework.get("reason") or "needs_human")
+            retry_cmd = str(
+                task.rework.get("retry_command") or local_fresh_execute_command(task.id)
+            )
+            raise LocalWorkflowError(
+                f"{task.id} is escalated to needs_human ({reason}); "
+                f"ordinary continuation is blocked until explicit retry: {retry_cmd}"
+            )
 
     def revise(self, task_id: str | int, feedback: str) -> LocalTask:
         """Refine an initial saved Spec; keep history and require fresh Approval."""
@@ -711,13 +728,14 @@ class LocalWorkflow:
                 and task.rework.get("status") == "needs_human"
             )
             if rework_needs_human and phase is Phase.EXECUTE:
-                exec_rec = self.lifecycle.record(task.number, Phase.EXECUTE)
-                if exec_rec is not None and exec_rec.status in {
-                    RunStatus.FAILED,
-                    RunStatus.CANCELLED,
-                    RunStatus.ABANDONED,
-                }:
-                    self.lifecycle.retry(task.number, Phase.EXECUTE)
+                for retry_phase in (Phase.EXECUTE, Phase.REVIEW):
+                    phase_rec = self.lifecycle.record(task.number, retry_phase)
+                    if phase_rec is not None and phase_rec.status in {
+                        RunStatus.FAILED,
+                        RunStatus.CANCELLED,
+                        RunStatus.ABANDONED,
+                    }:
+                        self.lifecycle.retry(task.number, retry_phase)
                 self.cancellation.clear(task.number)
                 prior_branch = task.candidate_sha or task.spec_sha
                 task = self.store.update(
@@ -746,6 +764,13 @@ class LocalWorkflow:
                 )
             self.lifecycle.retry(task.number, phase)
             self.cancellation.clear(task.number)
+            if rework_needs_human:
+                task = self.store.update(
+                    task,
+                    rework=None,
+                    review_report=None,
+                    risk_report=None,
+                )
             if phase is Phase.SPEC:
                 delivered = self.dispatcher.run_local_spec(task, store=self.store)
                 self._sync_task_ledger(delivered)
