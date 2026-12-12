@@ -153,6 +153,18 @@ conflict requiring a new decision, not authorization to force a merge. Repeat
 an interrupted integration using its saved intent. For publication failures,
 repeat the same `publish` command; resolve pending publication before amending.
 
+### Fresh-session rework (`needs_human`) recovery
+
+When `rework.max_rounds` (`1`–`3`) is enabled and the loop halts in
+`needs_human` — because `max_rounds` was exhausted
+(`rework_round_cap_reached`), two consecutive rounds produced the same failure
+fingerprint (`repeated_failure_signature`), or Review returned `NEEDS_HUMAN` /
+invalid JSON — integration and publication remain blocked. Inspect the preserved
+round branches (`<branch_prefix>T1-r1`, ...) and `machinist status T1`, resolve
+any environmental or Spec ambiguity, and rerun explicitly with
+`machinist retry --task T1 --phase execute --fresh` (or revise/start a new Task
+if the Spec itself needs changes).
+
 ### Bounded repair recovery
 
 Repair defaults off. Enable `verification.repair.max_attempts: 1` deliberately

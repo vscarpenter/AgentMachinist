@@ -48,6 +48,7 @@ from machinist.publication import PublicationError, origin_target, publish_task
 from machinist.risk import format_risk_banner
 from machinist.runtime_paths import RuntimePathError, read_text_file
 from machinist.verification import VerificationError
+from machinist.visual_evidence import VisualEvidenceError
 from machinist.workspace import WorkspaceError
 
 _TASK_ID = re.compile(r"T[1-9][0-9]*")
@@ -85,6 +86,7 @@ def local_errors() -> Iterator[None]:
         ReviewPhaseError,
         ManagedPathError,
         VerificationError,
+        VisualEvidenceError,
         ProcessSupervisionError,
     ) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -177,6 +179,7 @@ def _render_status(
         "ready to integrate": "Change ready for your review and acceptance.",
         "integrated": "Change accepted into your local project.",
         "baseline failed": "Project checks failed before any model work.",
+        "needs_human": "Automated rework stopped and requires human intervention.",
     }.get(payload["state"])
     if description:
         click.echo(description)
@@ -219,6 +222,17 @@ def _render_status(
         click.echo(f"Review verdict: {review['verdict']}{suffix}")
         for item in format_criteria_checklist(review):
             click.echo(f"  {item}")
+    rework = payload.get("rework")
+    if isinstance(rework, dict):
+        if rework.get("status") == "needs_human":
+            reason = rework.get("reason") or "needs_human"
+            summary = rework.get("summary") or ""
+            click.echo(f"Rework escalated ({reason}): {summary}".rstrip())
+        elif rework.get("rounds_used"):
+            click.echo(
+                f"Rework: {rework.get('status')} after {rework['rounds_used']} "
+                f"of {rework.get('max_rounds')} rework round(s)."
+            )
     cancellation = payload.get("cancellation")
     if cancellation:
         click.echo(f"Cancellation pending: {cancellation['reason']}")
@@ -380,7 +394,9 @@ def approve_local_missing_sha_hint(task_id: str) -> str:
     )
 
 
-def approve_local(task_id: str, spec_sha: str) -> None:
+def approve_local(
+    task_id: str, spec_sha: str, *, capture_evidence: bool = False
+) -> None:
     validate_task_id(task_id)
     if _SHA.fullmatch(spec_sha) is None:
         raise click.UsageError(
@@ -389,8 +405,17 @@ def approve_local(task_id: str, spec_sha: str) -> None:
     with local_errors():
         workflow = _existing_workflow()
         with _notify_if_stopped(workflow, task_id):
-            task = workflow.approve(
-                task_id, expected_sha=spec_sha.lower(), actor=getpass.getuser()
+            task = (
+                workflow.approve(
+                    task_id,
+                    expected_sha=spec_sha.lower(),
+                    actor=getpass.getuser(),
+                    capture_evidence=True,
+                )
+                if capture_evidence
+                else workflow.approve(
+                    task_id, expected_sha=spec_sha.lower(), actor=getpass.getuser()
+                )
             )
         _finish(workflow, task.id)
 
@@ -407,14 +432,28 @@ def retry_local(
     with local_errors():
         root = find_repository_root(Path.cwd())
         if phase is None:
-            lifecycle = TaskLifecycle(root / ".machinist/runs/local", repo_root=root)
-            latest = lifecycle.latest(int(task_id[1:]))
-            if latest is None:
-                raise click.UsageError(
-                    f"{task_id} has no recorded Phase to retry; "
-                    "pass --phase spec, execute, or review"
+            stored_task = None
+            try:
+                stored_task = LocalTaskStore(root).get(task_id)
+            except LocalTaskError:
+                stored_task = None
+            if (
+                stored_task is not None
+                and isinstance(stored_task.rework, dict)
+                and stored_task.rework.get("status") == "needs_human"
+            ):
+                resolved_phase = Phase.EXECUTE
+            else:
+                lifecycle = TaskLifecycle(
+                    root / ".machinist/runs/local", repo_root=root
                 )
-            resolved_phase = latest.phase
+                latest = lifecycle.latest(int(task_id[1:]))
+                if latest is None:
+                    raise click.UsageError(
+                        f"{task_id} has no recorded Phase to retry; "
+                        "pass --phase spec, execute, or review"
+                    )
+                resolved_phase = latest.phase
         else:
             resolved_phase = Phase(phase)
         # Re-check after phase inference: a resumed Execute must never mix
@@ -722,13 +761,22 @@ def start_command(
 
 @click.command("continue")
 @click.argument("task_id")
-def continue_command(task_id: str) -> None:
+@click.option(
+    "--capture-evidence",
+    is_flag=True,
+    help="Capture before/after visual evidence with evidence.screenshot_cmd before Review.",
+)
+def continue_command(task_id: str, capture_evidence: bool = False) -> None:
     """Continue the next eligible local Phase; never bypass human Approval."""
     validate_task_id(task_id)
     with local_errors():
         workflow = _existing_workflow()
         with _notify_if_stopped(workflow, task_id):
-            task = workflow.continue_task(task_id)
+            task = (
+                workflow.continue_task(task_id, capture_evidence=True)
+                if capture_evidence
+                else workflow.continue_task(task_id)
+            )
         _finish(workflow, task.id, show_spec=True)
 
 

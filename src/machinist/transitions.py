@@ -108,6 +108,16 @@ def classify_local_task(
             "awaiting approval",
             f"machinist approve --task {task.id} --spec-sha {task.spec_sha}",
         )
+    rework_state = getattr(task, "rework", None)
+    if (
+        not claim_held
+        and isinstance(rework_state, dict)
+        and rework_state.get("status") == "needs_human"
+    ):
+        return LocalTransitionDecision(
+            "needs_human",
+            local_fresh_execute_command(task.id),
+        )
     pending = phase_state(Phase.EXECUTE)
     if pending:
         return pending

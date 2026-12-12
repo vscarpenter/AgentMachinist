@@ -168,6 +168,12 @@ def build_run_ledger(
     rounds = _build_rounds(lifecycle, task, review_override=review_override)
     phase_durations = _phase_durations(lifecycle, task.number)
 
+    rework_state = getattr(task, "rework", None)
+    needs_human_reason: str | None = None
+    if isinstance(rework_state, dict) and rework_state.get("status") == "needs_human":
+        if isinstance(rework_state.get("reason"), str):
+            needs_human_reason = rework_state["reason"]
+
     return {
         "schema_version": 1,
         "task_id": task.id,
@@ -180,6 +186,8 @@ def build_run_ledger(
         "reverified_base_sha": reverified_base_sha,
         "integrated_sha": integrated_sha,
         "outcome": outcome,
+        "needs_human_reason": needs_human_reason,
+        "rework": dict(rework_state) if isinstance(rework_state, dict) else None,
         "advisory_notes": advisory_notes,
         "review_parse_status": review_parse_status,
         "review_verdict": review_verdict,
@@ -258,6 +266,9 @@ def _derive_outcome(
 ) -> str:
     if integrated_sha is not None:
         return "integrated"
+    rework_state = getattr(task, "rework", None)
+    if isinstance(rework_state, dict) and rework_state.get("status") == "needs_human":
+        return "needs_human"
     if review_parse_status == "invalid" or review_verdict == "NEEDS_HUMAN":
         return "needs_human"
     for phase in (Phase.SPEC, Phase.EXECUTE, Phase.REVIEW):
@@ -281,43 +292,103 @@ def _derive_outcome(
     return "created"
 
 
-def _build_rounds(
+def collect_round_records(
     lifecycle: TaskLifecycle,
-    task: LocalTask,
+    task_number: int,
     *,
     review_override: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    execute_attempts = list(lifecycle.history(task.number, Phase.EXECUTE))
-    review_attempts = list(lifecycle.history(task.number, Phase.REVIEW))
-    count = max(len(execute_attempts), len(review_attempts))
+    """Pair Execute and Review attempts into ordered round summaries."""
+    execute_attempts = list(lifecycle.history(task_number, Phase.EXECUTE))
+    review_attempts = list(lifecycle.history(task_number, Phase.REVIEW))
+    if not execute_attempts and not review_attempts:
+        return []
+
+    paired: list[tuple[int, RunRecord | None, RunRecord | None]] = []
+    used_reviews: set[int] = set()
+
+    for idx, exec_rec in enumerate(execute_attempts):
+        exec_ev = TaskEvidence.load(exec_rec.evidence)
+        round_num = exec_ev.rework_round or (idx + 1)
+        matched_idx: int | None = None
+        for r_idx, rev_rec in enumerate(review_attempts):
+            if r_idx in used_reviews:
+                continue
+            rev_ev = TaskEvidence.load(rev_rec.evidence)
+            if rev_ev.rework_round is not None:
+                if rev_ev.rework_round == round_num:
+                    matched_idx = r_idx
+                    break
+            elif (
+                exec_ev.implementation_sha is not None
+                and rev_ev.reviewed_sha is not None
+                and exec_ev.implementation_sha == rev_ev.reviewed_sha
+            ):
+                matched_idx = r_idx
+                break
+        if (
+            matched_idx is None
+            and exec_rec.status is RunStatus.SUCCEEDED
+            and idx < len(review_attempts)
+            and idx not in used_reviews
+        ):
+            rev_ev = TaskEvidence.load(review_attempts[idx].evidence)
+            if rev_ev.rework_round is None and (
+                exec_ev.implementation_sha is None
+                or rev_ev.reviewed_sha is None
+                or exec_ev.implementation_sha == rev_ev.reviewed_sha
+            ):
+                matched_idx = idx
+        rev_match = None
+        if matched_idx is not None:
+            used_reviews.add(matched_idx)
+            rev_match = review_attempts[matched_idx]
+        paired.append((round_num, exec_rec, rev_match))
+
+    next_round = (max((r for r, _, _ in paired), default=0)) + 1
+    for r_idx, rev_rec in enumerate(review_attempts):
+        if r_idx in used_reviews:
+            continue
+        rev_ev = TaskEvidence.load(rev_rec.evidence)
+        round_num = rev_ev.rework_round or next_round
+        next_round = max(next_round, round_num + 1)
+        paired.append((round_num, None, rev_rec))
+
+    paired.sort(key=lambda item: item[0])
+
     rounds: list[dict[str, Any]] = []
-    for index in range(count):
-        execute_rec = execute_attempts[index] if index < len(execute_attempts) else None
-        review_rec = review_attempts[index] if index < len(review_attempts) else None
-        exec_ev = TaskEvidence.load(execute_rec.evidence) if execute_rec else None
-        rev_ev = TaskEvidence.load(review_rec.evidence) if review_rec else None
+    for pos, (round_num, execute_rec, review_rec) in enumerate(paired):
+        round_exec_ev = TaskEvidence.load(execute_rec.evidence) if execute_rec else None
+        round_rev_ev = TaskEvidence.load(review_rec.evidence) if review_rec else None
 
         impl_harness = (
-            exec_ev.harness.get("name")
-            if exec_ev and isinstance(exec_ev.harness, dict)
+            round_exec_ev.harness.get("name")
+            if round_exec_ev and isinstance(round_exec_ev.harness, dict)
             else None
         )
         rev_harness = (
-            rev_ev.harness.get("name")
-            if rev_ev and isinstance(rev_ev.harness, dict)
+            round_rev_ev.harness.get("name")
+            if round_rev_ev and isinstance(round_rev_ev.harness, dict)
             else None
         )
         gate_status = None
-        if exec_ev and isinstance(exec_ev.verification_report, dict):
+        verification_report = (
+            dict(round_exec_ev.verification_report)
+            if round_exec_ev and isinstance(round_exec_ev.verification_report, dict)
+            else None
+        )
+        if verification_report is not None:
             gate_status = (
-                "pass" if exec_ev.verification_report.get("success") is True else "fail"
+                "pass" if verification_report.get("success") is True else "fail"
             )
 
         verdict = None
+        criteria_total = 0
+        criteria_passed = 0
         failed_criteria: list[str] = []
         raw_review = (
             dict(review_override)
-            if review_override is not None and index == count - 1
+            if review_override is not None and pos == len(paired) - 1
             else (
                 review_rec.evidence.get("review_report")
                 if review_rec
@@ -330,6 +401,16 @@ def _build_rounds(
                 verdict = raw_review["verdict"]
             raw_criteria = raw_review.get("criteria")
             if isinstance(raw_criteria, list):
+                criteria_total = sum(
+                    1
+                    for item in raw_criteria
+                    if isinstance(item, dict) and isinstance(item.get("id"), str)
+                )
+                criteria_passed = sum(
+                    1
+                    for item in raw_criteria
+                    if isinstance(item, dict) and item.get("met") is True
+                )
                 failed_criteria = [
                     str(item["id"])
                     for item in raw_criteria
@@ -337,8 +418,8 @@ def _build_rounds(
                     and item.get("met") is False
                     and isinstance(item.get("id"), str)
                 ]
-        elif rev_ev and rev_ev.review_verdict:
-            verdict = rev_ev.review_verdict
+        elif round_rev_ev and round_rev_ev.review_verdict:
+            verdict = round_rev_ev.review_verdict
 
         duration = 0.0
         has_duration = False
@@ -349,16 +430,42 @@ def _build_rounds(
 
         rounds.append(
             {
-                "round": index + 1,
+                "round": round_num,
                 "implement_harness": impl_harness,
                 "review_harness": rev_harness,
                 "gate_status": gate_status,
+                "verification_report": verification_report,
                 "review_verdict": verdict,
+                "criteria_total": criteria_total,
+                "criteria_passed": criteria_passed,
                 "failed_criteria": failed_criteria,
                 "duration_seconds": round(duration, 3) if has_duration else None,
             }
         )
     return rounds
+
+
+def _build_rounds(
+    lifecycle: TaskLifecycle,
+    task: LocalTask,
+    *,
+    review_override: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    details = collect_round_records(
+        lifecycle, task.number, review_override=review_override
+    )
+    return [
+        {
+            "round": item["round"],
+            "implement_harness": item["implement_harness"],
+            "review_harness": item["review_harness"],
+            "gate_status": item["gate_status"],
+            "review_verdict": item["review_verdict"],
+            "failed_criteria": item["failed_criteria"],
+            "duration_seconds": item["duration_seconds"],
+        }
+        for item in details
+    ]
 
 
 def _phase_durations(lifecycle: TaskLifecycle, task_number: int) -> dict[str, float]:

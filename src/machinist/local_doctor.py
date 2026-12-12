@@ -35,6 +35,7 @@ from machinist.verification import (
     VerificationFailed,
     run_verification_gates,
 )
+from machinist.visual_evidence import probe_screenshot_command
 from machinist.workspace import Workspace, WorkspaceError
 
 _FIX_HINTS = {
@@ -73,6 +74,10 @@ _FIX_HINTS = {
     "runtime exclusion": (
         "correct the reported Git exclude path, or add /.machinist/runs/ to "
         ".gitignore and resolve any overriding repository ignore rules"
+    ),
+    "visual evidence": (
+        "install the executable named by evidence.screenshot_cmd or fix the "
+        "command in machinist.yaml / .machinist/runs/local/config.yaml"
     ),
 }
 
@@ -407,6 +412,10 @@ def run_local_doctor(
         )
     )
     checks.append(_verification_command_check(gates, root, which))
+    if run_gates or fresh_workshop:
+        visual_check = probe_screenshot_command(config, root, which)
+        if visual_check is not None:
+            checks.append(visual_check)
     if not run_gates and not fresh_workshop:
         checks.append(
             DoctorCheck(

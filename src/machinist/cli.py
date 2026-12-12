@@ -1905,12 +1905,18 @@ def config_set(
 @click.option("--pr", "pr_target", type=int, help="Approve by pull request number.")
 @click.option("--task", "task_target", help="Approve a local Task such as T1.")
 @click.option("--spec-sha", help="Exact local Spec SHA displayed by start or status.")
+@click.option(
+    "--capture-evidence",
+    is_flag=True,
+    help="Capture before/after visual evidence with evidence.screenshot_cmd before Review.",
+)
 def approve(
     target: str | None,
     issue_target: int | None,
     pr_target: int | None,
     task_target: str | None = None,
     spec_sha: str | None = None,
+    capture_evidence: bool = False,
 ) -> None:
     """Approve a local Spec with T1/--spec-sha, or a GitHub --issue/--pr."""
     _, resolved_task = resolve_cli_target(target, task_target, allow_issue_number=False)
@@ -1919,8 +1925,10 @@ def approve(
             raise click.UsageError("--task cannot be combined with --issue or --pr")
         if spec_sha is None:
             raise click.UsageError(approve_local_missing_sha_hint(resolved_task))
-        approve_local(resolved_task, spec_sha)
+        approve_local(resolved_task, spec_sha, capture_evidence=capture_evidence)
         return
+    if capture_evidence:
+        raise click.UsageError("--capture-evidence applies only to local Tasks")
     if spec_sha is not None:
         raise click.UsageError("--spec-sha requires --task")
     if (issue_target is None) == (pr_target is None):

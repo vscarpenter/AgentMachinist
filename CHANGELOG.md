@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+- Evidence-first PR/MR packaging and visual diff hooks (Deterministic Factory
+  Hardening Phase 3): added optional `evidence` configuration
+  (`screenshot_cmd`, `timeout_seconds`) in `machinist.yaml` and saved local
+  config. When configured and either a Spec criterion declares
+  `(verify: screenshot)` or `--capture-evidence` is passed to `machinist approve`
+  or `machinist continue`, the controller captures before (`base_sha`) and after
+  (`candidate_sha`) artifacts in disposable isolated Workshops under
+  `.machinist/runs/local/<task>/evidence/{before,after}/`, shares them read-only
+  with the Review Harness (enforcing digest stability post-Review), and probes
+  `screenshot_cmd` executability in `machinist doctor --local --run-gates`.
+  `machinist publish` now emits a deterministic five-section Markdown body for
+  GitHub PRs and GitLab MRs: Risk & Traceability header, Gate & Round Summary
+  table, Acceptance Criteria Evidence table, Product Files Changed (`git diff
+  --stat` excluding `.machinist/`), and optional Visual Evidence pairs.
+- Bounded fresh-session rework with hard retry caps (Deterministic Factory
+  Hardening Phase 4): added opt-in top-level `rework` configuration
+  (`max_rounds: 0..3`, immutable `on_cap: needs_human`, `stop_on_repeat_failure`,
+  `trigger_on_gate_fail`, `trigger_on_review_fail`; mutually exclusive with
+  `verification.repair.max_attempts > 0`). On eligible Verification gate
+  failures or Review `FAIL` verdicts within budget, the controller preserves
+  each failed round on an auditable branch (`<branch_prefix><task>-r<n>`),
+  launches a brand-new Implementation Harness session with zero conversational
+  carry-over using only the unchanged approved Spec, current `HEAD`/diff
+  summary, and structured failure context, and reruns full Verification plus a
+  fresh independent Review. Identical consecutive failure fingerprints halt
+  immediately (`repeated_failure_signature`), `NEEDS_HUMAN` verdicts never
+  auto-rework, and reaching the cap transitions cleanly to `needs_human` with
+  explicit `machinist retry --task <id> --phase execute --fresh` recovery.
+
 ## 0.23.0 — 2026-12-07
 
 - Evidence-bound Specs and structured Review verdicts (Deterministic Factory

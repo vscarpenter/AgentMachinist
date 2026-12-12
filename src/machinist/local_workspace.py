@@ -394,6 +394,94 @@ class LocalWorkspace:
             )
         return candidate
 
+    def retain_rework_round(self, path: Path, round_branch: str) -> str:
+        """Preserve a failed round's committed HEAD onto an auditable branch ref."""
+        self._controller_custody()
+        self._workspace.assert_git_custody(path)
+        self._assert_owned(path)
+        self._workspace._validate_branch(round_branch)
+        candidate = self.head_sha(path)
+        current = self.branch_sha(round_branch)
+        if current == candidate:
+            return candidate
+        if current is not None:
+            raise WorkspaceError(
+                f"rework branch {round_branch} already exists at another commit"
+            )
+        worktrees = self._workspace._git(
+            self.repo_root, "worktree", "list", "--porcelain"
+        )
+        if f"branch refs/heads/{round_branch}" in worktrees.splitlines():
+            raise WorkspaceError(
+                f"rework branch {round_branch} is checked out; refusing to move its ref"
+            )
+        if self.config.strategy is WorkspaceStrategy.CLONE:
+            self._workspace._git(
+                self.repo_root,
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                str(path),
+                candidate,
+            )
+        self._workspace._git(
+            self.repo_root,
+            "update-ref",
+            f"refs/heads/{round_branch}",
+            candidate,
+            "0" * len(candidate),
+        )
+        if self.branch_sha(round_branch) != candidate:
+            raise WorkspaceError(
+                f"rework branch {round_branch} did not retain the intended commit"
+            )
+        return candidate
+
+    def retain_commit_ref(self, commit_sha: str, branch: str) -> str:
+        """Preserve one local commit onto an auditable branch without moving HEAD."""
+        self._controller_custody()
+        self._workspace._validate_sha(commit_sha, label="commit")
+        self._workspace._validate_branch(branch)
+        resolved = self.resolve_commit(commit_sha)
+        current = self.branch_sha(branch)
+        if current == resolved:
+            return resolved
+        if current is not None:
+            raise WorkspaceError(f"branch {branch} already exists at another commit")
+        worktrees = self._workspace._git(
+            self.repo_root, "worktree", "list", "--porcelain"
+        )
+        if f"branch refs/heads/{branch}" in worktrees.splitlines():
+            raise WorkspaceError(
+                f"branch {branch} is checked out; refusing to move its ref"
+            )
+        self._workspace._git(
+            self.repo_root,
+            "update-ref",
+            f"refs/heads/{branch}",
+            resolved,
+            "0" * len(resolved),
+        )
+        if self.branch_sha(branch) != resolved:
+            raise WorkspaceError(f"branch {branch} did not retain the intended commit")
+        return resolved
+
+    def product_diff_stat(self, base_sha: str, candidate_sha: str) -> str:
+        """Return ``git diff --stat`` between two commits excluding ``.machinist/``."""
+        self._controller_custody()
+        self._workspace._validate_sha(base_sha, label="base commit")
+        self._workspace._validate_sha(candidate_sha, label="candidate commit")
+        output = self._workspace._git(
+            self.repo_root,
+            "diff",
+            "--stat",
+            f"{base_sha}..{candidate_sha}",
+            "--",
+            ".",
+            ":(exclude).machinist",
+        )
+        return output.strip("\n") if output.strip() else ""
+
     def origin_url(self) -> str:
         """Read one unambiguous publishing origin without contacting it."""
         self._controller_custody()

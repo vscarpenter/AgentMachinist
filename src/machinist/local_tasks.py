@@ -67,6 +67,7 @@ class LocalTask:
     approval: dict[str, Any] | None = None
     review_report: dict[str, Any] | None = None
     risk_report: dict[str, Any] | None = None
+    rework: dict[str, Any] | None = None
     integration: dict[str, Any] | None = None
     publication: dict[str, Any] | None = None
     source: dict[str, Any] | None = None
@@ -79,7 +80,7 @@ class LocalTask:
 
 
 _TASK_FIELDS = frozenset(field.name for field in fields(LocalTask))
-_OPTIONAL_COMPAT_FIELDS = frozenset({"risk_report"})
+_OPTIONAL_COMPAT_FIELDS = frozenset({"risk_report", "rework"})
 _IMMUTABLE_FIELDS = frozenset(
     {
         "number",
@@ -486,6 +487,7 @@ def _validate_task(task: LocalTask) -> None:
         "approval",
         "review_report",
         "risk_report",
+        "rework",
         "integration",
         "publication",
         "source",

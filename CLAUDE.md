@@ -61,7 +61,15 @@ never-merges rule only for that human-directed local operation.
   one-line risk banner formatting, and manifest-aware starter defaults.
 - `local_artifacts.py` — atomic projections for `.machinist/runs/local/<task>/`
   (`run.json`, `review.json`, `review.md`, `risk.json`) derived from
-  authoritative `LocalTaskStore` and `TaskLifecycle` records.
+  authoritative `LocalTaskStore` and `TaskLifecycle` records, plus round-aligned
+  attempt aggregation shared with `publication.py`.
+- `visual_evidence.py` — controller-owned before/after screenshot capture in
+  disposable isolated Workshops against `base_sha` and `candidate_sha`,
+  read-only Review exposure and SHA-256 tamper detection, and the
+  `doctor --local --run-gates` probe for `evidence.screenshot_cmd`.
+- `rework.py` — opt-in bounded fresh-session rework prompts (Spec + `HEAD`/diff
+  + failing gate tail or unmet `criteria[]`/`findings[]`), repeat-failure
+  fingerprinting, and ordinary-gate-failure eligibility.
 - `local_setup.py` — minimal foreground configuration in local runtime storage,
   shared read-only resolution for start/readiness, installed Harness and
   verification discovery, and local Git exclusion only during setup.
@@ -381,8 +389,21 @@ a GitHub Release tagged `v<version>`. The release workflow enforces
 tag/version equality, reruns the suite, smoke-tests the installed wheel
 (including packaged templates), and publishes last.
 
-## Current checkout (2026-12-07)
+## Current checkout (2026-12-11)
 
+- **Unreleased (post-0.23.0): Deterministic Factory Hardening Phases 3–4.**
+  Phase 3 adds optional `evidence` config (`screenshot_cmd`, `timeout_seconds`),
+  disposable before/after visual capture (`visual_evidence.py`) triggered by
+  `(verify: screenshot)` criteria or `--capture-evidence` on local `approve` /
+  `continue`, read-only Review prompt wiring + tamper verification,
+  `doctor --local --run-gates` probe, and deterministic five-section PR/MR
+  evidence packaging in `publication.py` (excluding `.machinist/` from product
+  diffstats). Phase 4 adds opt-in `rework` config (`max_rounds: 0..3`, immutable
+  `on_cap: needs_human`, mutually exclusive with `verification.repair`),
+  auditable per-round branch preservation (`<branch_prefix><task>-r<n>`),
+  fresh-session zero-carryover rework rounds (`rework.py`), repeat-failure
+  loop breaking (`repeated_failure_signature`), `NEEDS_HUMAN` short-circuiting,
+  and explicit `machinist retry` recovery from `needs_human`.
 - **0.23.0, merged in PR #92: Deterministic Factory Hardening Phases 1–2.** Spec prompt and
   parser (`criteria.py`) add evidence-bound `## Acceptance Criteria` (`AC-n`
   with `(verify: unit|e2e|command|screenshot|inspection)` and legacy fallback).

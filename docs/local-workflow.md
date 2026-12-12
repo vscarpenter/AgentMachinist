@@ -214,6 +214,26 @@ the compact criterion checklist (`[PASS] AC-1 (unit)`). When
 `machinist integrate T1` requires `--ack-elevated` (or interactive confirmation
 in a terminal) before fast-forwarding the local base branch.
 
+When `evidence.screenshot_cmd` is configured (source checkout, post-0.23.0) and
+at least one Spec criterion declares `(verify: screenshot)` — or when you pass
+`--capture-evidence` to `machinist approve` or `machinist continue` — the
+controller captures before (`base_sha`) and after (`candidate_sha`) visual
+artifacts in disposable isolated Workshops under
+`.machinist/runs/local/T1/evidence/{before,after}/` and exposes both
+directories read-only to the Review Harness.
+
+When `rework.max_rounds` is set to `1`–`3` (source checkout, post-0.23.0;
+mutually exclusive with `verification.repair.max_attempts > 0`), eligible
+Verification gate failures (`trigger_on_gate_fail`) or Review `FAIL` verdicts
+(`trigger_on_review_fail`) preserve the failed round on
+`<branch_prefix>T1-r<n>`, launch a brand-new Implementation Harness session
+with zero conversational carry-over using only the unchanged approved Spec,
+current `HEAD`/diff summary, and structured failure details, and rerun full
+Verification plus a fresh Review. Identical consecutive failure fingerprints
+halt immediately (`repeated_failure_signature`), `NEEDS_HUMAN` verdicts never
+auto-rework, and exhausting `max_rounds` transitions cleanly to `needs_human`
+until you run `machinist retry --task T1 --phase execute --fresh`.
+
 To compare commits directly:
 
 ```sh
@@ -476,10 +496,13 @@ different repository. Issue provenance does not select the publication target.
 
 Each command is an explicit publication decision. The controller checks the
 approved Spec, successful Execute and Review Evidence, exact candidate branch,
-and forge/origin identity. It records the intended SHA and remote lease before
-pushing, then verifies the resulting PR/MR's repository, number, branch, base,
-head, and open state. An existing unowned branch or closed/merged change cannot
-be silently reused.
+and forge/origin identity, refusing any Task in `needs_human`. It records the
+intended SHA and remote lease before pushing, renders a deterministic
+five-section PR/MR body (Risk & Traceability header, Gate & Round Summary
+table, Acceptance Criteria Evidence table, Product Files Changed excluding
+`.machinist/`, and optional Visual Evidence pairs), and verifies the resulting
+PR/MR's repository, number, branch, base, head, and open state. An existing
+unowned branch or closed/merged change cannot be silently reused.
 
 If publishing fails, run the same publish command again. A push or PR/MR
 creation whose response was lost can be reconciled without rerunning the
