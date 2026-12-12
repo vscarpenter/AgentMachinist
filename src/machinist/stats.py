@@ -176,8 +176,9 @@ def build_stats_report(
                 first_pass_passed += 1
             elif first_gate_failed or first_verdict == "FAIL":
                 round1_failures += 1
-                if outcome in {"ready_to_integrate", "integrated"} or any(
-                    r.get("review_verdict") == "PASS" for r in rounds[1:]
+                if any(
+                    r.get("gate_status") != "fail" and r.get("review_verdict") == "PASS"
+                    for r in rounds[1:]
                 ):
                     rework_recovered += 1
                 elif outcome == "needs_human":

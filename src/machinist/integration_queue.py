@@ -314,6 +314,24 @@ def rebase_and_reverify(
             ) from exc
 
         ephemeral.assert_harness_state(clone_path, before_gates)
+        if ephemeral.change_snapshot(clone_path) != before_gates.get("changes"):
+            changed = ephemeral.changed_files(clone_path)
+            listed = ", ".join(changed[:5]) if changed else "(working tree changed)"
+            more = f" and {len(changed) - 5} more" if len(changed) > 5 else ""
+            raise IntegrationGateFailedError(
+                verification_report={
+                    **report.as_dict(),
+                    "success": False,
+                    "mutation_detected": True,
+                    "mutated_files": list(changed),
+                },
+                rebased_sha=rebased_sha,
+                log_dir=str(log_dir),
+                detail=(
+                    "post-rebase verification modified the working tree "
+                    f"({listed}{more}); refusing to integrate unverified rebased commit"
+                ),
+            )
         # Fetch the verified rebased commit object into repo_root without moving any ref.
         workspace.fetch_commit_from_workshop(clone_path, rebased_sha)
         return RebaseReverifyResult(

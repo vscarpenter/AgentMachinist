@@ -456,6 +456,69 @@ def test_integrate_queue_stops_on_first_failure_or_continues_with_keep_going(
     assert (repo / "independent.py").is_file()
 
 
+def test_integrate_rebase_rejects_gate_working_tree_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    # Legacy tests.command defaults to mutation_policy=ALLOW. Simulate a
+    # formatter/codegen gate that mutates a tracked file only on the combined
+    # post-rebase tree (when both moved_base.py and feature.py exist) and exits 0.
+    gate_script = repo / "gate_check.py"
+    gate_script.write_text(
+        "from pathlib import Path\n"
+        "if Path('moved_base.py').exists() and Path('feature.py').exists():\n"
+        "    Path('feature.py').write_text('GENERATED = True\\n')\n"
+    )
+    _git(repo, "add", "gate_check.py")
+    _git(repo, "commit", "-qm", "add mutating verification gate")
+
+    cfg = MachinistConfig.model_validate(
+        {
+            "workspace": {
+                "root": str(tmp_path / "workshops"),
+                "branch_prefix": "machinist/",
+            },
+            "tests": {"command": shlex.join([sys.executable, "gate_check.py"])},
+            "notifications": {"backend": "disabled"},
+            "github": {"spec_source": "local", "manage_workflows": False},
+        }
+    )
+
+    def edit_feature(cwd: Path) -> None:
+        (cwd / "feature.py").write_text("GENERATED = False\n")
+
+    wf = LocalWorkflow(
+        cfg,
+        repo_root=repo,
+        harness_factory=lambda phase, number: _FakeHarness(
+            _spec("Add feature"), edit_feature
+        ),
+    )
+    task = wf.start("Add feature")
+    assert task.spec_sha is not None
+    wf.approve(task.id, expected_sha=task.spec_sha, actor="dev")
+
+    # Advance main with a non-conflicting file so --rebase runs post-rebase verification.
+    (repo / "moved_base.py").write_text("BASE_MOVED = True\n")
+    _git(repo, "add", "moved_base.py")
+    _git(repo, "commit", "-qm", "advance main")
+    new_base = _git(repo, "rev-parse", "HEAD")
+
+    with pytest.raises(LocalWorkflowError, match="modified the working tree"):
+        wf.integrate(task.id, rebase=True)
+
+    # Base checkout must remain untouched and Task must be marked integration_gate_failed.
+    assert _git(repo, "rev-parse", "HEAD") == new_base
+    assert not (repo / "feature.py").exists()
+    status = wf.status(task.id)
+    assert status["state"] == "integration_gate_failed"
+    assert wf.store.get(task.id).integration is not None
+    assert (
+        wf.store.get(task.id).integration["verification_report"]["mutation_detected"]
+        is True
+    )
+
+
 def test_integrate_cli_flag_validation() -> None:
     runner = CliRunner()
     assert runner.invoke(main, ["integrate"]).exit_code == 2
