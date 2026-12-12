@@ -517,3 +517,97 @@ def test_run_ledger_round_trips_all_canonical_outcomes(
             assert loaded["phase_durations_seconds"]["integrate"] == 4.2
         if expected_outcome == "integration_gate_failed":
             assert loaded["integration_failed_gates"] == ["pytest -q"]
+
+
+def test_stats_single_round_advisory_review_fail_not_counted_as_rework_recovery() -> (
+    None
+):
+    now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    ledgers = [
+        {
+            "schema_version": 1,
+            "task_id": "T1",
+            "created_at": "2026-12-11T10:00:00+00:00",
+            "completed_at": "2026-12-11T10:05:00+00:00",
+            "outcome": "ready_to_integrate",
+            "risk_tier": "standard",
+            "tripwires": [],
+            "review_parse_status": "valid",
+            "review_verdict": "FAIL",
+            "rounds": [
+                {
+                    "round": 1,
+                    "implement_harness": "codex",
+                    "review_harness": "codex",
+                    "gate_status": "pass",
+                    "failing_gates": [],
+                    "review_verdict": "FAIL",
+                    "failed_criteria": ["AC-1"],
+                }
+            ],
+            "phase_durations_seconds": {},
+        },
+        {
+            "schema_version": 1,
+            "task_id": "T2",
+            "created_at": "2026-12-11T11:00:00+00:00",
+            "completed_at": "2026-12-11T11:05:00+00:00",
+            "outcome": "integrated",
+            "risk_tier": "standard",
+            "tripwires": [],
+            "review_parse_status": "valid",
+            "review_verdict": "FAIL",
+            "rounds": [
+                {
+                    "round": 1,
+                    "implement_harness": "codex",
+                    "review_harness": "codex",
+                    "gate_status": "pass",
+                    "failing_gates": [],
+                    "review_verdict": "FAIL",
+                    "failed_criteria": ["AC-1"],
+                }
+            ],
+            "phase_durations_seconds": {},
+        },
+        {
+            "schema_version": 1,
+            "task_id": "T3",
+            "created_at": "2026-12-11T12:00:00+00:00",
+            "completed_at": "2026-12-11T12:15:00+00:00",
+            "outcome": "integrated",
+            "risk_tier": "standard",
+            "tripwires": [],
+            "review_parse_status": "valid",
+            "review_verdict": "PASS",
+            "rounds": [
+                {
+                    "round": 1,
+                    "implement_harness": "codex",
+                    "review_harness": "codex",
+                    "gate_status": "pass",
+                    "failing_gates": [],
+                    "review_verdict": "FAIL",
+                    "failed_criteria": ["AC-1"],
+                },
+                {
+                    "round": 2,
+                    "implement_harness": "codex",
+                    "review_harness": "codex",
+                    "gate_status": "pass",
+                    "failing_gates": [],
+                    "review_verdict": "PASS",
+                    "failed_criteria": [],
+                },
+            ],
+            "phase_durations_seconds": {},
+        },
+    ]
+
+    report = build_stats_report(ledgers, now=now)
+    assert report.first_pass_yield["passed"] == 0
+    assert report.first_pass_yield["total"] == 3
+    assert report.rework_recovery["total_round1_failures"] == 3
+    assert report.rework_recovery["recovered"] == 1
+    assert report.rework_recovery["escalated_needs_human"] == 0
+    assert report.rework_recovery["recovery_rate"] == round(1 / 3, 4)
