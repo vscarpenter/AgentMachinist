@@ -29,6 +29,9 @@ from machinist.config import (
     strict_yaml_load,
 )
 from machinist.config_cli import (
+    ConfigValidationError,
+    ConfigValidationErrorKind,
+    ConfigValidationResult,
     render_starter_config,
     show_effective,
 )
@@ -97,6 +100,7 @@ from machinist.local_config_cli import (
     local_config_path,
     set_local_value,
     show_local_effective,
+    validate_local_config,
 )
 from machinist.local_doctor import local_fix_hint_for_check_name, run_local_doctor
 from machinist.local_inspection import LocalInspectionError, render_local_inspection
@@ -1786,15 +1790,41 @@ _CONFIG_PATH_HELP = (
 
 @config_command.command("validate")
 @click.option("--path", type=click.Path(path_type=Path), help=_CONFIG_PATH_HELP)
+@click.option(
+    "--local",
+    "local_only",
+    is_flag=True,
+    help="Validate the saved settings used by local Tasks.",
+)
 @click.option("--json", "as_json", is_flag=True, help="Emit a machine-readable result.")
-def config_validate(path: Path | None, as_json: bool) -> None:
+def config_validate(path: Path | None, as_json: bool, local_only: bool = False) -> None:
     """Validate a config file without running a pipeline command."""
-    path = path or _default_config_path()
-    result = validate_config(path)
+    if local_only and path is not None:
+        raise click.UsageError("choose --local or --path, not both")
+    if local_only:
+        cwd = Path.cwd()
+        try:
+            root = find_repository_root(cwd)
+        except (ConfigError, OSError, ValueError) as exc:
+            result = ConfigValidationResult(
+                path=str(cwd),
+                error=ConfigValidationError(
+                    kind=ConfigValidationErrorKind.IO,
+                    path=str(cwd),
+                    message=str(exc),
+                ),
+            )
+        else:
+            result = validate_local_config(root)
+        display_path = _display_path(Path(result.path))
+    else:
+        path = path or _default_config_path()
+        result = validate_config(path)
+        display_path = _display_path(path)
     if as_json:
         click.echo(json.dumps(result.as_dict(), sort_keys=True))
     elif result.ok:
-        click.echo(f"{_display_path(path)} is valid.")
+        click.echo(f"{display_path} is valid.")
     else:
         assert result.error is not None
         click.echo(result.error.message, err=True)

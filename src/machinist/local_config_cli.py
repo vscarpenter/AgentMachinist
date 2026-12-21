@@ -22,12 +22,18 @@ from machinist.config import (
     read_config_text,
     strict_yaml_load,
 )
+from machinist.config_cli import (
+    ConfigValidationError,
+    ConfigValidationErrorKind,
+    ConfigValidationResult,
+)
 from machinist.local_setup import _validate_local_config, load_local_config
 from machinist.runtime_paths import (
     RuntimeDirectory,
     RuntimePathError,
     atomic_write_text_file,
     open_regular_file,
+    read_text_file,
     regular_file_exists,
 )
 
@@ -46,6 +52,76 @@ def local_config_path(repo_root: Path) -> Path:
     except RuntimePathError as exc:
         raise ConfigError(f"cannot safely read local configuration: {exc}") from exc
     return path
+
+
+def validate_local_config(repo_root: Path) -> ConfigValidationResult:
+    """Validate saved local settings without mutating files or probing Harnesses."""
+    fallback_path = str(repo_root / ".machinist/runs/local/config.yaml")
+    try:
+        runtime = _runtime(repo_root)
+    except (ConfigError, RuntimePathError, OSError) as exc:
+        return _local_validation_failure(
+            fallback_path, ConfigValidationErrorKind.IO, str(exc)
+        )
+    path = runtime.path / "config.yaml"
+    display_path = str(path)
+    try:
+        exists = regular_file_exists(path)
+    except (RuntimePathError, OSError) as exc:
+        return _local_validation_failure(
+            display_path,
+            ConfigValidationErrorKind.IO,
+            f"cannot safely read local configuration: {exc}",
+        )
+    if not exists:
+        return _local_validation_failure(
+            display_path,
+            ConfigValidationErrorKind.NOT_FOUND,
+            f"{display_path} not found. Run 'machinist start <task>' to configure local work.",
+        )
+    try:
+        source = read_text_file(path, max_bytes=MAX_CONFIG_BYTES)
+    except (RuntimePathError, OSError, UnicodeError) as exc:
+        return _local_validation_failure(
+            display_path,
+            ConfigValidationErrorKind.IO,
+            f"cannot read {display_path}: {exc}",
+        )
+    try:
+        raw = strict_yaml_load(source)
+    except yaml.YAMLError as exc:
+        return _local_validation_failure(
+            display_path,
+            ConfigValidationErrorKind.YAML,
+            f"{display_path} is not valid YAML: {exc}",
+        )
+    try:
+        config = MachinistConfig.model_validate({} if raw is None else raw)
+        _validate_local_config(config, runtime.repository_root, path)
+    except ValidationError as exc:
+        return _local_validation_failure(
+            display_path,
+            ConfigValidationErrorKind.VALIDATION,
+            f"{display_path} is invalid:\n{exc}",
+        )
+    except ConfigError as exc:
+        return _local_validation_failure(
+            display_path,
+            ConfigValidationErrorKind.VALIDATION,
+            str(exc),
+        )
+    return ConfigValidationResult(path=display_path, config=config)
+
+
+def _local_validation_failure(
+    path: str,
+    kind: ConfigValidationErrorKind,
+    message: str,
+) -> ConfigValidationResult:
+    return ConfigValidationResult(
+        path=path,
+        error=ConfigValidationError(kind=kind, path=path, message=message),
+    )
 
 
 def show_local_effective(repo_root: Path) -> dict[str, Any]:
@@ -147,6 +223,33 @@ def _updated_configuration(
             raise ConfigError(f"cannot set {dotted_key}: {part} is not a mapping")
         cursor = child
     cursor[parts[-1]] = value
+    if (
+        dotted_key == "verification.gates"
+        and isinstance(value, list)
+        and len(value) > 0
+        and isinstance(raw.get("tests"), dict)
+        and "command" in raw["tests"]
+    ):
+        raw["tests"].pop("command")
+        if not raw["tests"]:
+            raw.pop("tests")
+    elif (
+        dotted_key == "tests.command"
+        and isinstance(value, str)
+        and value.strip()
+        and isinstance(raw.get("verification"), dict)
+        and "gates" in raw["verification"]
+    ):
+        gates = raw["verification"]["gates"]
+        if gates == [] or (
+            isinstance(gates, list)
+            and len(gates) == 1
+            and isinstance(gates[0], dict)
+            and gates[0].get("name") == "legacy-tests"
+        ):
+            raw["verification"].pop("gates")
+            if not raw["verification"]:
+                raw.pop("verification")
     try:
         config = MachinistConfig.model_validate(raw)
     except ValidationError as exc:
