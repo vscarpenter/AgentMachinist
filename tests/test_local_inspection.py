@@ -1402,7 +1402,16 @@ def test_inspect_json_surfaces_invalid_parse_review_compatible_with_v1(local, tm
     assert insp["candidate"]["reviewed"] is False
 
     rendered = render_local_inspection(root, task.id)
-    assert "NEEDS_HUMAN" in rendered
+    assert "0 findings" not in rendered
+    assert "No findings reported." not in rendered
+    assert "Reviewed commit:" not in rendered
+    assert (
+        "Independent Review: incomplete (invalid review JSON). Verdict: NEEDS_HUMAN."
+        in rendered
+    )
+    assert "Review incomplete (invalid review JSON)." in rendered
+    assert "Verdict: NEEDS_HUMAN" in rendered
+    assert review["summary"] in rendered
 
 
 def test_inspect_text_renders_rework_visual_evidence_and_integration(local):

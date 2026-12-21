@@ -406,6 +406,19 @@ def render_local_inspection(
     review = payload["review"]
     if review is None:
         lines.append("No completed Review is bound to this exact candidate.")
+    elif (
+        review.get("completed") is False
+        or review.get("review_parse_status") == "invalid"
+    ):
+        if review.get("review_parse_status") == "invalid":
+            lines.append("Review incomplete (invalid review JSON).")
+        else:
+            lines.append("Review incomplete.")
+        if review.get("reviewed_sha"):
+            lines.append(f"Candidate commit: {review['reviewed_sha']}")
+        if review.get("verdict"):
+            lines.append(f"Verdict: {review['verdict']}")
+        lines.append(review["summary"])
     else:
         lines.append(f"Reviewed commit: {review['reviewed_sha']}")
         if review.get("verdict"):
@@ -577,6 +590,19 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
     review = payload["review"]
     if review is None:
         lines.append("Independent Review: no completed exact-candidate report.")
+    elif (
+        review.get("completed") is False
+        or review.get("review_parse_status") == "invalid"
+    ):
+        detail = (
+            "invalid review JSON"
+            if review.get("review_parse_status") == "invalid"
+            else "not completed"
+        )
+        verdict_suffix = (
+            f" Verdict: {review['verdict']}." if review.get("verdict") else ""
+        )
+        lines.append(f"Independent Review: incomplete ({detail}).{verdict_suffix}")
     else:
         counts = review["severity_counts"]
         verdict_suffix = (
