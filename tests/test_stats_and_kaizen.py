@@ -611,3 +611,263 @@ def test_stats_single_round_advisory_review_fail_not_counted_as_rework_recovery(
     assert report.rework_recovery["recovered"] == 1
     assert report.rework_recovery["escalated_needs_human"] == 0
     assert report.rework_recovery["recovery_rate"] == round(1 / 3, 4)
+
+
+def test_kaizen_add_and_list_json_include_stable_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    add1 = runner.invoke(
+        main,
+        [
+            "kaizen",
+            "add",
+            "--task",
+            "T1",
+            "--station",
+            "verify",
+            "--symptom",
+            "Flaky pytest fixture",
+            "--fix",
+            "Pin seed in conftest.py",
+            "--json",
+        ],
+    )
+    assert add1.exit_code == 0, add1.output
+    payload1 = json.loads(add1.output)
+    assert payload1["schema_version"] == 1
+    assert payload1["path"].endswith(".machinist/kaizen.md")
+    assert payload1["entry"]["index"] == 1
+    assert payload1["entry"]["task_id"] == "T1"
+    assert payload1["entry"]["station"] == "verify"
+    assert payload1["entry"]["status"] == "open"
+
+    add2 = runner.invoke(
+        main,
+        [
+            "kaizen",
+            "add",
+            "--task",
+            "T2",
+            "--station",
+            "review",
+            "--symptom",
+            "Missing AC check",
+            "--fix",
+            "Tighten review checklist",
+            "--json",
+        ],
+    )
+    assert add2.exit_code == 0, add2.output
+    payload2 = json.loads(add2.output)
+    assert payload2["schema_version"] == 1
+    assert payload2["path"].endswith(".machinist/kaizen.md")
+    assert payload2["entry"]["index"] == 2
+    assert payload2["entry"]["task_id"] == "T2"
+    assert payload2["entry"]["station"] == "review"
+    assert payload2["entry"]["status"] == "open"
+
+    closed = runner.invoke(main, ["kaizen", "close", "--index", "1", "--json"])
+    assert closed.exit_code == 0, closed.output
+    closed_payload = json.loads(closed.output)
+    assert closed_payload["schema_version"] == 1
+    assert closed_payload["path"].endswith(".machinist/kaizen.md")
+    assert closed_payload["entry"]["index"] == 1
+    assert closed_payload["entry"]["status"] == "closed"
+
+    open_json = runner.invoke(main, ["kaizen", "list", "--status", "open", "--json"])
+    assert open_json.exit_code == 0, open_json.output
+    open_entries = json.loads(open_json.output)["entries"]
+    assert len(open_entries) == 1
+    assert open_entries[0]["index"] == 2
+    assert open_entries[0]["task_id"] == "T2"
+
+    open_text = runner.invoke(main, ["kaizen", "list", "--status", "open"])
+    assert open_text.exit_code == 0, open_text.output
+    assert open_text.output.startswith("#2 ")
+
+    all_json = runner.invoke(main, ["kaizen", "list", "--status", "all", "--json"])
+    assert all_json.exit_code == 0, all_json.output
+    all_entries = json.loads(all_json.output)["entries"]
+    assert [(item["index"], item["status"]) for item in all_entries] == [
+        (1, "closed"),
+        (2, "open"),
+    ]
+    assert _git(repo, "diff", "--cached") == ""
+
+
+def test_kaizen_close_by_index_preserves_custom_prose_and_git_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    kaizen_path = repo / KAIZEN_RELATIVE_PATH
+    kaizen_path.parent.mkdir(parents=True, exist_ok=True)
+    entry1_block = (
+        "## 2026-12-10 — T1 [verify] (open)\n\n"
+        "- **Task:** T1\n"
+        "- **Station:** verify\n"
+        "- **Status:** open\n"
+        "- **Symptom:** Flaky test\n"
+        "- **Fix:** Pin clock\n"
+    )
+    middle_prose = "\n### Operator Notes\n\nKeep every single byte of this prose.\n\n"
+    entry2_heading = "## 2026-12-11 — T1 [review] (open)\n"
+    entry2_body = (
+        "\n"
+        "- **Task:** T1\n"
+        "- **Station:** review\n"
+        "- **Status:** open\n"
+        "- **Symptom:** Missed edge case\n"
+        "- **Fix:** Update checklist\n"
+        "\n"
+        "Trailing operator note stays untouched.\n"
+    )
+    intro = "# Custom Kaizen Header\n\nIntro prose before entries.\n\n"
+    original = intro + entry1_block + middle_prose + entry2_heading + entry2_body
+    kaizen_path.write_bytes(original.encode("utf-8"))
+    _git(repo, "add", KAIZEN_RELATIVE_PATH)
+    _git(repo, "commit", "-qm", "track kaizen")
+
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+    res = runner.invoke(main, ["kaizen", "close", "--index", "2", "--json"])
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.output)
+    assert payload["schema_version"] == 1
+    assert payload["path"].endswith(".machinist/kaizen.md")
+    assert payload["entry"]["index"] == 2
+    assert payload["entry"]["status"] == "closed"
+
+    expected = (
+        intro
+        + entry1_block
+        + middle_prose
+        + "## 2026-12-11 — T1 [review] (closed)\n"
+        + "\n"
+        "- **Task:** T1\n"
+        "- **Station:** review\n"
+        "- **Status:** closed\n"
+        "- **Symptom:** Missed edge case\n"
+        "- **Fix:** Update checklist\n"
+        "\n"
+        "Trailing operator note stays untouched.\n"
+    )
+    assert kaizen_path.read_bytes() == expected.encode("utf-8")
+    assert _git(repo, "diff", "--cached") == ""
+
+
+def test_kaizen_close_by_task_station_and_ambiguity_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    missing = runner.invoke(main, ["kaizen", "close", "--index", "1"])
+    assert missing.exit_code == 1
+    assert "no Kaizen entries" in missing.output
+
+    for task_id, station, symptom, fix in (
+        ("T1", "verify", "Flaky suite", "Pin clock"),
+        ("T1", "review", "Missed AC-2", "Add checklist item"),
+        ("T2", "spec", "Ambiguous scope", "Require examples"),
+    ):
+        added = runner.invoke(
+            main,
+            [
+                "kaizen",
+                "add",
+                "--task",
+                task_id,
+                "--station",
+                station,
+                "--symptom",
+                symptom,
+                "--fix",
+                fix,
+            ],
+        )
+        assert added.exit_code == 0, added.output
+
+    ambiguous = runner.invoke(main, ["kaizen", "close", "--task", "T1"])
+    assert ambiguous.exit_code == 1
+    assert "#1" in ambiguous.output
+    assert "#2" in ambiguous.output
+
+    unique = runner.invoke(
+        main, ["kaizen", "close", "--task", "T1", "--station", "review"]
+    )
+    assert unique.exit_code == 0, unique.output
+    assert "#2" in unique.output
+
+    already_closed_filter = runner.invoke(
+        main, ["kaizen", "close", "--task", "T1", "--station", "review"]
+    )
+    assert already_closed_filter.exit_code == 1
+    assert "already closed" in already_closed_filter.output
+
+    already_closed_index = runner.invoke(main, ["kaizen", "close", "--index", "2"])
+    assert already_closed_index.exit_code == 1
+    assert "already closed" in already_closed_index.output
+
+    no_match = runner.invoke(main, ["kaizen", "close", "--task", "T9"])
+    assert no_match.exit_code == 1
+
+    for bad_index in ("0", "-1", "99"):
+        oob = runner.invoke(main, ["kaizen", "close", "--index", bad_index])
+        assert oob.exit_code == 1, f"expected exit 1 for --index {bad_index}"
+
+    for bad_args in (
+        ["kaizen", "close", "--index", "1", "--task", "T1"],
+        ["kaizen", "close"],
+        ["kaizen", "close", "--station", "verify"],
+        ["kaizen", "close", "--index", "1", "--station", "verify"],
+    ):
+        bad = runner.invoke(main, bad_args)
+        assert bad.exit_code == 2, f"expected exit 2 for {bad_args}: {bad.output}"
+
+    remaining = runner.invoke(main, ["kaizen", "close", "--task", "T1", "--json"])
+    assert remaining.exit_code == 0, remaining.output
+    assert json.loads(remaining.output)["entry"]["index"] == 1
+    assert _git(repo, "diff", "--cached") == ""
+
+
+def test_kaizen_close_inserts_missing_status_and_preserves_crlf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    kaizen_path = repo / KAIZEN_RELATIVE_PATH
+    kaizen_path.parent.mkdir(parents=True, exist_ok=True)
+    original = (
+        "# Log\r\n"
+        "\r\n"
+        "## 2026-12-12 — T1 [verify] (open)\r\n"
+        "\r\n"
+        "- **Task:** T1\r\n"
+        "- **Station:** verify\r\n"
+        "- **Symptom:** Flaky test\r\n"
+        "- **Fix:** Fix fixture\r\n"
+    )
+    kaizen_path.write_bytes(original.encode("utf-8"))
+
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+    res = runner.invoke(main, ["kaizen", "close", "--index", "1", "--json"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output)["entry"]["status"] == "closed"
+
+    expected = (
+        "# Log\r\n"
+        "\r\n"
+        "## 2026-12-12 — T1 [verify] (closed)\r\n"
+        "\r\n"
+        "- **Task:** T1\r\n"
+        "- **Station:** verify\r\n"
+        "- **Status:** closed\r\n"
+        "- **Symptom:** Flaky test\r\n"
+        "- **Fix:** Fix fixture\r\n"
+    )
+    assert kaizen_path.read_bytes() == expected.encode("utf-8")

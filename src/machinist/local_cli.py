@@ -32,6 +32,7 @@ from machinist.kaizen import (
     ALLOWED_KAIZEN_STATIONS,
     KaizenError,
     append_kaizen_entry,
+    close_kaizen_entry,
     load_kaizen_entries,
 )
 from machinist.lifecycle import LifecycleError, Phase, TaskLifecycle
@@ -1047,7 +1048,10 @@ def kaizen_group() -> None:
 @click.option(
     "--fix", required=True, help="Process or deterministic gate fix to apply."
 )
-def kaizen_add_command(task_id: str, station: str, symptom: str, fix: str) -> None:
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def kaizen_add_command(
+    task_id: str, station: str, symptom: str, fix: str, as_json: bool
+) -> None:
     """Append a dated entry to .machinist/kaizen.md without mutating the Git index."""
     validate_task_id(task_id)
     with local_errors():
@@ -1059,9 +1063,78 @@ def kaizen_add_command(task_id: str, station: str, symptom: str, fix: str) -> No
             symptom=symptom,
             fix=fix,
         )
+        if as_json:
+            click.echo(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "path": str(path),
+                        "entry": entry.as_dict(),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return
         click.echo(
             f"Appended Kaizen entry for {entry.task_id} [{entry.station}] to {path} "
             "(not staged or committed)."
+        )
+
+
+@kaizen_group.command("close")
+@click.option(
+    "--index",
+    "entry_index",
+    type=int,
+    help="1-based entry index from machinist kaizen list.",
+)
+@click.option("--task", "task_id", help="Local Task ID such as T1.")
+@click.option(
+    "--station",
+    type=click.Choice(list(ALLOWED_KAIZEN_STATIONS), case_sensitive=False),
+    help="Optional station filter when closing by --task.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def kaizen_close_command(
+    entry_index: int | None,
+    task_id: str | None,
+    station: str | None,
+    as_json: bool,
+) -> None:
+    """Mark one open entry closed in .machinist/kaizen.md without staging."""
+    if entry_index is not None and task_id is not None:
+        raise click.UsageError("Pass either --index or --task, not both.")
+    if entry_index is None and task_id is None:
+        raise click.UsageError("Pass --index or --task.")
+    if station is not None and task_id is None:
+        raise click.UsageError("--station can only be used with --task.")
+    if task_id is not None:
+        validate_task_id(task_id)
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        path, entry = close_kaizen_entry(
+            root,
+            index=entry_index,
+            task_id=task_id,
+            station=station,
+        )
+        if as_json:
+            click.echo(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "path": str(path),
+                        "entry": entry.as_dict(),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return
+        click.echo(
+            f"Closed Kaizen entry #{entry.index} for {entry.task_id} "
+            f"[{entry.station}] in {path} (not staged or committed)."
         )
 
 
@@ -1098,8 +1171,8 @@ def kaizen_list_command(status_filter: str, as_json: bool) -> None:
             return
         for entry in entries:
             click.echo(
-                f"{entry.date} — {entry.task_id} [{entry.station}] ({entry.status}): "
-                f"{entry.symptom} -> {entry.fix}"
+                f"#{entry.index} {entry.date} — {entry.task_id} [{entry.station}] "
+                f"({entry.status}): {entry.symptom} -> {entry.fix}"
             )
 
 
