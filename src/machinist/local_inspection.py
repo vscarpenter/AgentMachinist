@@ -61,6 +61,7 @@ _MAX_DIFF_CHARS = 40_000
 _MAX_ITEMS = 30
 _MAX_HISTORY = 50
 _MAX_SUMMARY_ITEMS = 8
+_FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
 
 
 class LocalInspectionError(Exception):
@@ -92,6 +93,8 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             ).requested(task.number),
             claim_held=claim_held,
         )
+        is_integrated = decision.state == "integrated"
+        is_needs_human = decision.state == "needs_human"
         workspace = LocalWorkspace(root, config.workspace)
         issues: list[str] = []
         spec = _saved_spec(task, records[Phase.SPEC], workspace, issues)
@@ -100,6 +103,14 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
         execute = records[Phase.EXECUTE]
         execute_evidence = (
             TaskEvidence.load(execute.evidence) if execute is not None else None
+        )
+        failed_rework_execute = (
+            is_needs_human
+            and execute is not None
+            and execute.status is RunStatus.FAILED
+            and execute_evidence is not None
+            and execute_evidence.approved_sha == task.spec_sha
+            and isinstance(execute.evidence.get("verification_report"), dict)
         )
         if (
             _current_approval(task)
@@ -122,29 +133,51 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             candidate["sha"] = task.candidate_sha
             if _bound_execute(task, execute) and spec["verified"]:
                 verification = _verification(execute, "execute")
+                candidate_ref_ok = False
                 if verification is None or verification["success"] is not True:
                     issues.append("Candidate has no successful Verification report.")
+                elif is_integrated:
+                    try:
+                        if (
+                            workspace.resolve_commit(task.candidate_sha)
+                            != task.candidate_sha
+                        ):
+                            issues.append("Integrated candidate commit is unavailable.")
+                        else:
+                            candidate_ref_ok = True
+                    except WorkspaceError as exc:
+                        issues.append(
+                            f"Cannot inspect the integrated candidate commit: {exc}"
+                        )
                 elif workspace.branch_sha(task.branch) != task.candidate_sha:
                     issues.append("Local candidate branch changed since Execute.")
                 else:
+                    candidate_ref_ok = True
+                if candidate_ref_ok:
                     candidate["verified"] = True
                     try:
                         diff, task_changes = _exact_diffs(root, workspace, task, config)
-                        risk = evaluate_git_risk(
+                        risk = _inspection_risk(
                             root,
                             workspace,
-                            base_sha=effective_base_sha(task),
-                            spec_sha=task.spec_sha,
-                            candidate_sha=task.candidate_sha,
-                            task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
-                            policy=config.risk_policy,
-                        ).as_dict()
+                            task,
+                            config,
+                            is_integrated=is_integrated,
+                        )
                     except WorkspaceError as exc:
                         issues.append(f"Cannot inspect the exact candidate diff: {exc}")
                     review = _exact_review(task, records[Phase.REVIEW], issues)
-                    if review is not None and not issues:
-                        ready_candidate(task, workspace, lifecycle)
+                    if (
+                        review is not None
+                        and review.get("completed") is True
+                        and not issues
+                        and not is_needs_human
+                    ):
+                        if not is_integrated:
+                            ready_candidate(task, workspace, lifecycle)
                         candidate["reviewed"] = True
+            elif failed_rework_execute:
+                verification = _verification(execute, "execute")
             else:
                 issues.append(
                     "Execute Evidence does not match this Spec and candidate."
@@ -169,13 +202,27 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                 )
         except LifecycleError:
             issues.append("Current Phase Evidence is corrupt or unavailable.")
-        expected_branch = task.candidate_sha if candidate["verified"] else task.spec_sha
-        if expected_branch and workspace.branch_sha(task.branch) != expected_branch:
+        expected_branch = (
+            task.candidate_sha
+            if candidate["verified"] or (failed_rework_execute and task.candidate_sha)
+            else task.spec_sha
+        )
+        if (
+            not is_integrated
+            and expected_branch
+            and workspace.branch_sha(task.branch) != expected_branch
+        ):
             issues.append("Local Task branch changed; inspect its commit history.")
             diff = None
             task_changes = None
             candidate["verified"] = False
-        if task.candidate_sha and candidate["reviewed"] and not issues:
+        if (
+            not is_integrated
+            and not is_needs_human
+            and task.candidate_sha
+            and candidate["reviewed"]
+            and not issues
+        ):
             ready_candidate(store.get(task.id), workspace, lifecycle)
 
         corrupt = [
@@ -674,6 +721,50 @@ def _bound_execute(task: LocalTask, record: RunRecord | None) -> bool:
         evidence.approved_sha == task.spec_sha
         and evidence.implementation_sha == task.candidate_sha
     )
+
+
+def _inspection_risk(
+    root: Path,
+    workspace: LocalWorkspace,
+    task: LocalTask,
+    config: MachinistConfig,
+    *,
+    is_integrated: bool,
+) -> dict[str, Any]:
+    task_spec_path = f".machinist/specs/task-{task.number}-spec.md"
+    if is_integrated and isinstance(task.integration, dict):
+        reverified_base = task.integration.get("reverified_base_sha")
+        rebased_sha = task.integration.get("rebased_sha")
+        if (
+            isinstance(reverified_base, str)
+            and _FULL_SHA.fullmatch(reverified_base)
+            and isinstance(rebased_sha, str)
+            and _FULL_SHA.fullmatch(rebased_sha)
+        ):
+            try:
+                return evaluate_git_risk(
+                    root,
+                    workspace,
+                    base_sha=reverified_base,
+                    spec_sha=None,
+                    candidate_sha=rebased_sha,
+                    task_spec_path=task_spec_path,
+                    policy=config.risk_policy,
+                ).as_dict()
+            except WorkspaceError:
+                if isinstance(task.risk_report, dict):
+                    return dict(task.risk_report)
+                raise
+    assert task.candidate_sha is not None
+    return evaluate_git_risk(
+        root,
+        workspace,
+        base_sha=effective_base_sha(task),
+        spec_sha=task.spec_sha,
+        candidate_sha=task.candidate_sha,
+        task_spec_path=task_spec_path,
+        policy=config.risk_policy,
+    ).as_dict()
 
 
 def _exact_diffs(

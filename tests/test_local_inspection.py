@@ -1009,3 +1009,246 @@ def test_a_pending_cancellation_does_not_hide_unreadable_evidence(local):
 
     assert payload["state"] == "evidence unavailable"
     assert payload["next_action"] == f"git log --oneline {task.branch}"
+
+
+def _rework_workflow(
+    local, tmp_path: Path, *, max_rounds: int, review_fn, implement_fn=None
+):
+    root, _workflow, harness = local
+    config = MachinistConfig.model_validate(
+        {
+            "workspace": {"root": str(tmp_path / "workshops")},
+            "github": {"spec_source": "local", "manage_workflows": False},
+            "tests": {"command": f"{sys.executable} -m unittest discover -s tests"},
+            "review": {"enabled": True},
+            "rework": {"max_rounds": max_rounds},
+        }
+    )
+    (root / ".machinist/runs/local/config.yaml").write_text(
+        yaml.safe_dump(config.model_dump(mode="json"))
+    )
+    harness.spec = (
+        "## Summary\nReturn two from answer.\n\n"
+        "## Acceptance Criteria\n"
+        "- [AC-1] answer() returns 2. (verify: unit)\n"
+    )
+    harness.review = review_fn
+    if implement_fn is not None:
+        harness.implement = implement_fn
+    return LocalWorkflow(
+        config, repo_root=root, harness_factory=lambda phase, number: harness
+    )
+
+
+def test_inspect_integrated_task_survives_deleted_or_moved_branch(local):
+    root, workflow, _harness, task = delivered(local)
+    workflow.integrate(task.id)
+
+    # First delete the integrated Task branch.
+    git(root, "branch", "-D", task.branch)
+    deleted_payload = build_local_inspection(root, task.id)
+    assert deleted_payload["state"] == "integrated"
+    assert deleted_payload["issues"] == []
+    assert deleted_payload["candidate"]["verified"] is True
+    assert deleted_payload["candidate"]["reviewed"] is True
+    assert deleted_payload["diff"] is not None
+
+    # Then recreate the branch pointing at a different commit.
+    git(root, "branch", task.branch, task.base_sha)
+    moved_payload = build_local_inspection(root, task.id)
+    assert moved_payload["state"] == "integrated"
+    assert moved_payload["issues"] == []
+    assert moved_payload["candidate"]["verified"] is True
+    assert moved_payload["candidate"]["reviewed"] is True
+    assert moved_payload["diff"] is not None
+
+
+def test_inspect_integrated_rebased_task_uses_rebased_risk(
+    local, tmp_path, monkeypatch
+):
+    from machinist import local_inspection, local_workflow
+    from machinist.integration_queue import RebaseReverifyResult
+    from machinist.workspace import WorkspaceError
+
+    root, _workflow, harness = local
+    config = MachinistConfig.model_validate(
+        {
+            "workspace": {"root": str(tmp_path / "workshops")},
+            "github": {"spec_source": "local", "manage_workflows": False},
+            "tests": {"command": f"{sys.executable} -m unittest discover -s tests"},
+            "review": {"enabled": True},
+            "risk_policy": {
+                "require_elevated_ack": True,
+                "protected_paths": ["machinist.yaml", ".machinist/**", "protected/**"],
+            },
+        }
+    )
+    (root / ".machinist/runs/local/config.yaml").write_text(
+        yaml.safe_dump(config.model_dump(mode="json"))
+    )
+    workflow = LocalWorkflow(
+        config, repo_root=root, harness_factory=lambda phase, number: harness
+    )
+    task = workflow.start("Return a better answer", "Return two.")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    assert task.risk_report is not None
+    assert task.risk_report["tier"] == "standard"
+
+    # Advance main past task.base_sha.
+    (root / "unrelated.py").write_text("VALUE = 1\n")
+    git(root, "add", "unrelated.py")
+    git(root, "commit", "-qm", "advance main")
+    new_base_sha = git(root, "rev-parse", "HEAD")
+
+    # Build a real rebased commit on top of new_base_sha that touches a
+    # protected path (elevated risk) while preserving the approved Spec blob.
+    spec_text = git(root, "show", f"{task.spec_sha}:.machinist/specs/task-1-spec.md")
+    rebased_branch = "temp-rebased-t1"
+    git(root, "checkout", "-qb", rebased_branch, new_base_sha)
+    spec_file = root / ".machinist/specs/task-1-spec.md"
+    spec_file.parent.mkdir(parents=True, exist_ok=True)
+    spec_file.write_text(spec_text + "\n")
+    (root / "feature.py").write_text("def answer():\n    return 2\n")
+    (root / "tests/test_feature.py").write_text(
+        "import unittest\nfrom feature import answer\n"
+        "class TestFeature(unittest.TestCase):\n"
+        "    def test_answer(self): self.assertEqual(answer(), 2)\n"
+    )
+    protected = root / "protected"
+    protected.mkdir()
+    (protected / "billing.py").write_text("RATE = 2\n")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "rebased commit touching protected path")
+    rebased_sha = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-q", "main")
+    git(root, "branch", "-D", rebased_branch)
+
+    monkeypatch.setattr(
+        local_workflow,
+        "rebase_and_reverify",
+        lambda **kwargs: RebaseReverifyResult(
+            rebased_sha=rebased_sha,
+            reverified_base_sha=new_base_sha,
+            verification_report={"success": True, "gates": []},
+            log_dir=str(tmp_path),
+        ),
+    )
+    integrated = workflow.integrate(task.id, rebase=True, ack_elevated=True)
+    assert integrated.integration is not None
+    assert integrated.integration["reverified_base_sha"] == new_base_sha
+    assert integrated.integration["rebased_sha"] == rebased_sha
+
+    payload = build_local_inspection(root, task.id)
+    assert payload["state"] == "integrated"
+    assert payload["issues"] == []
+    assert payload["risk"]["tier"] == "elevated"
+    assert payload["risk"]["tier"] == workflow.status(task.id)["risk"]["tier"]
+
+    # If the rebased commit cannot be diffed, fall back to saved task.risk_report.
+    def fail_risk(*args, **kwargs):
+        raise WorkspaceError("missing rebased object")
+
+    monkeypatch.setattr(local_inspection, "evaluate_git_risk", fail_risk)
+    fallback_payload = build_local_inspection(root, task.id)
+    assert fallback_payload["issues"] == []
+    assert fallback_payload["risk"] == integrated.risk_report
+
+
+def test_inspect_needs_human_after_completed_review_does_not_crash(local, tmp_path):
+    def review_needs_human(prompt: str, cwd: Path) -> str:
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "version": 1,
+                "verdict": "NEEDS_HUMAN",
+                "criteria": [
+                    {
+                        "id": "AC-1",
+                        "verify": "unit",
+                        "met": True,
+                        "evidence": "Unit test passed.",
+                        "gap": None,
+                    }
+                ],
+                "findings": [],
+                "summary": "Needs human judgment on API contract.",
+            }
+        )
+
+    root = local[0]
+    workflow = _rework_workflow(
+        local, tmp_path, max_rounds=1, review_fn=review_needs_human
+    )
+    task = workflow.start("Return a better answer", "Return two.")
+    stopped = workflow.approve(task.id, expected_sha=task.spec_sha)
+    assert stopped.rework is not None and stopped.rework["status"] == "needs_human"
+
+    payload = build_local_inspection(root, task.id)
+
+    assert payload["state"] == "needs_human"
+    assert payload["issues"] == []
+    assert payload["candidate"]["reviewed"] is False
+    assert payload["review"] is not None
+    assert payload["review"]["verdict"] in {"FAIL", "NEEDS_HUMAN"}
+    assert payload["next_action"] == "machinist retry --task T1 --phase execute --fresh"
+
+
+def test_inspect_needs_human_after_round2_execute_gate_failure_preserves_verification(
+    local, tmp_path
+):
+    exec_calls = {"n": 0}
+
+    def implement_then_fail_gate(prompt: str, cwd: Path) -> str:
+        exec_calls["n"] += 1
+        if exec_calls["n"] == 1:
+            (cwd / "feature.py").write_text("def answer():\n    return 2\n")
+            (cwd / "tests/test_feature.py").write_text(
+                "import unittest\nfrom feature import answer\n"
+                "class TestFeature(unittest.TestCase):\n"
+                "    def test_answer(self): self.assertEqual(answer(), 2)\n"
+            )
+            return "Round 1 passes."
+        (cwd / "feature.py").write_text("def answer():\n    return 999\n")
+        return "Round 2 breaks unit gate."
+
+    def review_fail(prompt: str, cwd: Path) -> str:
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "version": 1,
+                "verdict": "FAIL",
+                "criteria": [
+                    {
+                        "id": "AC-1",
+                        "verify": "unit",
+                        "met": False,
+                        "evidence": "Missing docstring.",
+                        "gap": "Add a docstring.",
+                    }
+                ],
+                "findings": [],
+                "summary": "AC-1 not met.",
+            }
+        )
+
+    root = local[0]
+    workflow = _rework_workflow(
+        local,
+        tmp_path,
+        max_rounds=1,
+        review_fn=review_fail,
+        implement_fn=implement_then_fail_gate,
+    )
+    task = workflow.start("Return a better answer", "Return two.")
+    stopped = workflow.approve(task.id, expected_sha=task.spec_sha)
+    assert stopped.candidate_sha is not None
+    assert stopped.rework is not None and stopped.rework["status"] == "needs_human"
+
+    payload = build_local_inspection(root, task.id)
+
+    assert payload["state"] == "needs_human"
+    assert payload["verification"] is not None
+    assert payload["verification"]["phase"] == "execute"
+    assert payload["verification"]["success"] is False
+    assert payload["issues"] == []
+    assert payload["candidate"]["reviewed"] is False
