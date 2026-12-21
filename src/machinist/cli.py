@@ -1683,7 +1683,8 @@ def _doctor_fix_hints(
     return [
         f"  → fix ({check.name}): {hint}"
         for check in report.checks
-        if check.level is CheckLevel.FAIL and (hint := lookup(check.name))
+        if check.level is CheckLevel.FAIL
+        and (hint := check.fix_hint or lookup(check.name))
     ]
 
 

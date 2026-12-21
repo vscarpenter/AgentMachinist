@@ -31,7 +31,14 @@ def test_local_doctor_uses_local_readiness_without_loading_github_config(
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == {
         "ok": True,
-        "checks": [{"level": "PASS", "name": "working tree", "detail": "clean"}],
+        "checks": [
+            {
+                "level": "PASS",
+                "name": "working tree",
+                "detail": "clean",
+                "fix_hint": None,
+            }
+        ],
     }
     assert len(calls) == 1
     assert calls[0][0] == tmp_path
@@ -129,3 +136,51 @@ def test_plain_doctor_json_stays_clean_without_root_config(monkeypatch, tmp_path
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {"ok": True, "checks": []}
+
+
+def test_local_doctor_json_includes_fix_hints_and_detected_block(monkeypatch):
+    detected = {
+        "config_source": "discovered",
+        "harness": "codex",
+        "test_command": "pytest",
+        "gates": [{"name": "legacy-tests", "command": "pytest", "required": True}],
+        "screenshot_cmd": None,
+    }
+    monkeypatch.setattr(
+        "machinist.cli.run_local_doctor",
+        lambda *args, **kwargs: DoctorReport(
+            (
+                DoctorCheck(CheckLevel.PASS, "git", "/usr/bin/git"),
+                DoctorCheck(
+                    CheckLevel.FAIL,
+                    "working tree",
+                    "uncommitted changes",
+                    fix_hint="commit or stash pending changes before starting a local Task",
+                ),
+            ),
+            detected=detected,
+        ),
+        raising=False,
+    )
+    result = CliRunner().invoke(main, ["doctor", "--local", "--json"])
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert payload == {
+        "ok": False,
+        "detected": detected,
+        "checks": [
+            {
+                "level": "PASS",
+                "name": "git",
+                "detail": "/usr/bin/git",
+                "fix_hint": None,
+            },
+            {
+                "level": "FAIL",
+                "name": "working tree",
+                "detail": "uncommitted changes",
+                "fix_hint": "commit or stash pending changes before starting a local Task",
+            },
+        ],
+    }

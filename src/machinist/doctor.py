@@ -10,10 +10,11 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from machinist.config import MachinistConfig
@@ -165,33 +166,53 @@ class DoctorCheck:
     level: CheckLevel
     name: str
     detail: str
+    fix_hint: str | None = None
 
     def __post_init__(self) -> None:
         # One boundary covers failures, successful probe output, and both CLI
         # renderings. Never shorten raw output before credential redaction.
         object.__setattr__(self, "detail", sanitize_diagnostic(self.detail))
+        if self.fix_hint is not None:
+            object.__setattr__(self, "fix_hint", sanitize_diagnostic(self.fix_hint))
+
+
+def _with_fix_hints(
+    checks: Sequence[DoctorCheck], lookup: Callable[[str], str | None]
+) -> tuple[DoctorCheck, ...]:
+    """Attach a remediation hint to every failing check without mutating inputs."""
+    return tuple(
+        replace(check, fix_hint=check.fix_hint or lookup(check.name))
+        if check.level is CheckLevel.FAIL
+        else check
+        for check in checks
+    )
 
 
 @dataclass(frozen=True)
 class DoctorReport:
     checks: tuple[DoctorCheck, ...]
+    detected: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
         return all(check.level is not CheckLevel.FAIL for check in self.checks)
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "ok": self.ok,
             "checks": [
                 {
                     "level": check.level.value,
                     "name": check.name,
                     "detail": check.detail,
+                    "fix_hint": check.fix_hint,
                 }
                 for check in self.checks
             ],
         }
+        if self.detected is not None:
+            payload["detected"] = self.detected
+        return payload
 
 
 @dataclass(frozen=True)
@@ -1307,4 +1328,4 @@ def run_doctor(
     checks.append(_task_runs_check(root))
     checks.append(_update_check(installed_version, update_probe))
 
-    return DoctorReport(tuple(checks))
+    return DoctorReport(_with_fix_hints(checks, fix_hint_for_check_name))

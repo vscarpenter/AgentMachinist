@@ -836,3 +836,28 @@ def test_doctor_emits_only_canonical_check_names(tmp_path):
     assert observed <= set(DOCTOR_CHECK_NAMES), sorted(
         observed - set(DOCTOR_CHECK_NAMES)
     )
+
+
+def test_legacy_doctor_json_includes_fix_hint_on_failures_and_omits_detected(tmp_path):
+    (tmp_path / ".git").mkdir()
+    report = run_doctor(
+        tmp_path,
+        MachinistConfig(),
+        installed_version="0.2.0",
+        which=lambda name: f"/usr/bin/{name}" if name in {"git", "gh"} else None,
+        runner=_runner_for(tmp_path, auth_returncode=1),
+    )
+
+    payload = report.to_dict()
+    assert "detected" not in payload
+    by_name = {item["name"]: item for item in payload["checks"]}
+    assert by_name["GitHub authentication"]["level"] == "FAIL"
+    assert by_name["GitHub authentication"]["fix_hint"] == fix_hint_for_check_name(
+        "GitHub authentication"
+    )
+    assert by_name["harness"]["level"] == "FAIL"
+    assert by_name["harness"]["fix_hint"] == fix_hint_for_check_name("harness")
+    assert by_name["repository"]["level"] == "PASS"
+    assert by_name["repository"]["fix_hint"] is None
+    assert by_name["test gate"]["level"] == "WARN"
+    assert by_name["test gate"]["fix_hint"] is None
