@@ -3747,3 +3747,102 @@ def test_clean_refuses_an_actively_claimed_local_task(tmp_path, monkeypatch):
         assert everything.exit_code != 0
         assert "T2" in everything.output
         assert second.exists()
+
+
+def test_harnesses_command_json_and_text_and_help_group(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    runner = _BaseCliRunner()
+
+    # Unpatched call must work cleanly outside any Git repository.
+    live_json = runner.invoke(main, ["harnesses", "--json"])
+    assert live_json.exit_code == 0, live_json.output
+    live_payload = json.loads(live_json.output)
+    assert live_payload["schema_version"] == 1
+    assert [item["name"] for item in live_payload["harnesses"][:5]] == [
+        "claude-code",
+        "codex",
+        "opencode",
+        "pi",
+        "goose",
+    ]
+    assert isinstance(live_payload["plugin_failures"], list)
+
+    fake_payload = {
+        "schema_version": 1,
+        "harnesses": [
+            {
+                "name": "claude-code",
+                "display_name": "Claude Code",
+                "builtin": True,
+                "default_command": "claude",
+                "executable_path": "/usr/local/bin/claude",
+                "installed": True,
+                "auto_select": True,
+                "phases": ["spec", "execute", "review"],
+                "spec_custody": "cli-enforced",
+                "supports_ci_spec": True,
+                "documentation_url": "https://docs.anthropic.com/en/docs/claude-code",
+            },
+            {
+                "name": "goose",
+                "display_name": "Goose",
+                "builtin": True,
+                "default_command": "goose",
+                "executable_path": None,
+                "installed": False,
+                "auto_select": False,
+                "phases": ["spec", "execute", "review"],
+                "spec_custody": "advisory",
+                "supports_ci_spec": False,
+                "documentation_url": "https://goose-docs.ai/docs/",
+            },
+            {
+                "name": "acme-reviewer",
+                "display_name": "Acme Reviewer",
+                "builtin": False,
+                "default_command": "acme",
+                "executable_path": "/opt/bin/acme",
+                "installed": True,
+                "auto_select": True,
+                "phases": ["spec", "review"],
+                "spec_custody": "advisory",
+                "supports_ci_spec": False,
+                "documentation_url": "https://example.com/acme",
+            },
+        ],
+        "plugin_failures": [
+            {
+                "entry_point": "broken",
+                "value": "acme:broken",
+                "message": "boom",
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        "machinist.cli.list_harness_inventory",
+        lambda: fake_payload,
+    )
+
+    json_result = runner.invoke(main, ["harnesses", "--json"])
+    assert json_result.exit_code == 0, json_result.output
+    assert json.loads(json_result.output) == fake_payload
+
+    text_result = runner.invoke(main, ["harnesses"])
+    assert text_result.exit_code == 0, text_result.output
+    assert "claude-code" in text_result.output
+    assert "/usr/local/bin/claude" in text_result.output
+    assert "built-in" in text_result.output
+    assert "not on PATH" in text_result.output
+    assert "acme-reviewer" in text_result.output
+    assert "plugin" in text_result.output
+    assert "spec, review" in text_result.output
+    assert "broken" in text_result.output
+    assert "acme:broken" in text_result.output
+    assert "boom" in text_result.output
+
+    help_result = runner.invoke(main, ["--help"])
+    assert help_result.exit_code == 0, help_result.output
+    readiness_section = help_result.output.split("Readiness and settings:", 1)[1].split(
+        "\n\n", 1
+    )[0]
+    assert "harnesses" in readiness_section

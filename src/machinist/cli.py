@@ -65,7 +65,12 @@ from machinist.github import (
     GitHubError,
     PullRequest,
 )
-from machinist.harness import HarnessError, get_harness, get_harness_descriptor
+from machinist.harness import (
+    HarnessError,
+    get_harness,
+    get_harness_descriptor,
+    list_harness_inventory,
+)
 from machinist.init_wizard import (
     BUILT_IN_HARNESSES,
     HarnessChoice,
@@ -584,7 +589,7 @@ _COMMAND_GROUPS: list[tuple[str, list[str]]] = [
     ),
     (
         "Readiness and settings",
-        ["rehearse", "doctor", "config", "update-check"],
+        ["rehearse", "doctor", "harnesses", "config", "update-check"],
     ),
     (
         "GitHub automation — optional",
@@ -1777,6 +1782,33 @@ def update_check_command(timeout_seconds: int, as_json: bool) -> None:
             click.echo(notice)
     if result.status is UpdateStatus.UNKNOWN:
         raise click.exceptions.Exit(1)
+
+
+@main.command("harnesses")
+@click.option("--json", "as_json", is_flag=True, help="Emit a machine-readable result.")
+def harnesses_command(as_json: bool) -> None:
+    """List built-in and plugin Harnesses without running any binary."""
+    payload = list_harness_inventory()
+    if as_json:
+        click.echo(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    for item in payload["harnesses"]:
+        origin = "built-in" if item["builtin"] else "plugin"
+        location = item["executable_path"] or "not on PATH"
+        phases = ", ".join(item["phases"])
+        details = [origin, phases, f"spec custody: {item['spec_custody']}"]
+        if not item["auto_select"]:
+            details.append("manual selection")
+        if not item["supports_ci_spec"]:
+            details.append("no CI spec")
+        click.echo(f"{item['name']}: {location} ({'; '.join(details)})")
+    if payload["plugin_failures"]:
+        click.echo("")
+        click.echo("Plugin load failures:")
+        for failure in payload["plugin_failures"]:
+            click.echo(
+                f"  {failure['entry_point']} ({failure['value']}): {failure['message']}"
+            )
 
 
 @main.group("config")

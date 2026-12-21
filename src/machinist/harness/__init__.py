@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from importlib.metadata import entry_points as metadata_entry_points
-from typing import Any, Iterable
+from typing import Any
 
 from machinist.config import HarnessConfig, HarnessIdentifier, harness_identifier
+from machinist.diagnostics import sanitize_diagnostic
 from machinist.harness.base import Harness, HarnessDescriptor, HarnessError, Runner
 from machinist.harness.claude_code import ClaudeCode
 from machinist.harness.codex import Codex
@@ -17,10 +20,12 @@ from machinist.harness.opencode import OpenCode
 from machinist.harness.pi import Pi
 
 HARNESS_ENTRY_POINT_GROUP = "agentmachinist.harnesses.v1"
+_BUILTIN_ORDER = ("claude-code", "codex", "opencode", "pi", "goose")
 _BUILTINS: dict[str, type[Harness]] = {
     cls.name: cls for cls in (ClaudeCode, OpenCode, Pi, Codex, Goose)
 }
-_PHASES = frozenset({"spec", "execute", "review"})
+_PHASE_ORDER = ("spec", "execute", "review")
+_PHASES = frozenset(_PHASE_ORDER)
 
 
 @dataclass(frozen=True)
@@ -45,6 +50,60 @@ def discover_harnesses(*, entry_points: Iterable[Any] | None = None) -> HarnessR
         if failure is not None:
             failures.append(failure)
     return HarnessRegistry(adapters=adapters, failures=tuple(failures))
+
+
+def list_harness_inventory(
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+    entry_points: Iterable[Any] | None = None,
+) -> dict[str, Any]:
+    """Return JSON-serializable built-in and plugin Harness metadata without executing binaries."""
+    registry = discover_harnesses(entry_points=entry_points)
+    builtin_names = [name for name in _BUILTIN_ORDER if name in registry.adapters]
+    plugin_names = sorted(name for name in registry.adapters if name not in _BUILTINS)
+
+    harnesses: list[dict[str, Any]] = []
+    for name in (*builtin_names, *plugin_names):
+        adapter = registry.adapters[name]
+        descriptor = adapter.descriptor
+        default_command = str(adapter.default_command)
+        resolved = which(default_command) if default_command else None
+        executable_path = str(resolved) if resolved else None
+        documentation_url = (
+            str(descriptor.documentation_url)
+            if descriptor.documentation_url is not None
+            else None
+        )
+        harnesses.append(
+            {
+                "name": str(name),
+                "display_name": str(descriptor.display_name),
+                "builtin": name in _BUILTINS,
+                "default_command": default_command,
+                "executable_path": executable_path,
+                "installed": executable_path is not None,
+                "auto_select": bool(adapter.auto_select),
+                "phases": [
+                    phase for phase in _PHASE_ORDER if phase in descriptor.phases
+                ],
+                "spec_custody": str(adapter.capabilities.spec_repository_writes),
+                "supports_ci_spec": descriptor.ci_spec is not None,
+                "documentation_url": documentation_url,
+            }
+        )
+
+    return {
+        "schema_version": 1,
+        "harnesses": harnesses,
+        "plugin_failures": [
+            {
+                "entry_point": sanitize_diagnostic(failure.entry_point),
+                "value": sanitize_diagnostic(failure.value),
+                "message": sanitize_diagnostic(failure.message),
+            }
+            for failure in registry.failures
+        ],
+    }
 
 
 def get_harness(
@@ -182,4 +241,5 @@ __all__ = [
     "get_harness",
     "get_harness_descriptor",
     "harness_evidence",
+    "list_harness_inventory",
 ]
