@@ -65,9 +65,10 @@ never-merges rule only for that human-directed local operation.
   authoritative `LocalTaskStore` and `TaskLifecycle` records, plus round-aligned
   attempt aggregation shared with `publication.py`.
 - `visual_evidence.py` — controller-owned before/after screenshot capture in
-  disposable isolated Workshops against `base_sha` and `candidate_sha`,
-  read-only Review exposure and SHA-256 tamper detection, and the
-  `doctor --local --run-gates` probe for `evidence.screenshot_cmd`.
+  disposable isolated Workshops against `effective_base_sha(task)`
+  (`onto_base_sha` when set, else `base_sha`) and `candidate_sha`,
+  read-only Review exposure and SHA-256 tamper detection, and the read-only
+  `doctor --local` probe whenever `evidence.screenshot_cmd` is configured.
 - `rework.py` — opt-in bounded fresh-session rework prompts (Spec + `HEAD`/diff
   + failing gate tail or unmet `criteria[]`/`findings[]`), repeat-failure
   fingerprinting, and ordinary-gate-failure eligibility.
