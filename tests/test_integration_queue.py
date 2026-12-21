@@ -18,7 +18,11 @@ from machinist.cli import main
 from machinist.config import MachinistConfig
 from machinist.integration_queue import IntegrationLock, IntegrationLockError
 from machinist.lifecycle import Phase
+from machinist.local_inspection import build_local_inspection
+from machinist.local_setup import save_local_config
 from machinist.local_workflow import LocalWorkflow, LocalWorkflowError
+from machinist.publication import _publication_body
+from machinist.visual_evidence import load_visual_evidence
 
 
 def _git(root: Path, *args: str) -> str:
@@ -528,3 +532,153 @@ def test_integrate_cli_flag_validation() -> None:
     assert (
         runner.invoke(main, ["retry", "T1", "--resume", "--onto-head"]).exit_code == 2
     )
+
+
+def test_retry_onto_head_uses_onto_base_sha_for_risk_inspect_publication_and_visual_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    marker_path = tmp_path / "evidence_markers.json"
+    script = tmp_path / "capture_evidence.py"
+    script.write_text(
+        "import json, os, pathlib, sys\n"
+        "out = pathlib.Path(sys.argv[1])\n"
+        f"marker = pathlib.Path({str(marker_path)!r})\n"
+        "stage = os.environ['MACHINIST_EVIDENCE_STAGE']\n"
+        "sha = os.environ['MACHINIST_EVIDENCE_SHA']\n"
+        "data = json.loads(marker.read_text()) if marker.exists() else {}\n"
+        "data[stage] = sha\n"
+        "marker.write_text(json.dumps(data))\n"
+        "(out / 'page.png').write_bytes(f'PNG:{stage}:{sha}'.encode())\n"
+    )
+    screenshot_cmd = (
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} {{output_dir}}"
+    )
+    cfg = MachinistConfig.model_validate(
+        {
+            "workspace": {
+                "root": str(tmp_path / "workshops"),
+                "branch_prefix": "machinist/",
+            },
+            "tests": {"command": _test_cmd()},
+            "review": {"enabled": True},
+            "evidence": {"screenshot_cmd": screenshot_cmd, "timeout_seconds": 30},
+            "risk_policy": {
+                "require_elevated_ack": True,
+                "protected_paths": ["machinist.yaml", ".machinist/**", "protected/**"],
+            },
+            "notifications": {"backend": "disabled"},
+            "github": {"spec_source": "local", "manage_workflows": False},
+        }
+    )
+    save_local_config(repo, cfg)
+
+    spec_text = (
+        "## Summary\nAdd feature.\n\n"
+        "## Requirements\n- Add feature.py only.\n\n"
+        "## Acceptance Criteria\n"
+        "- [AC-1] Tests pass. (verify: unit)\n"
+        "- [AC-2] Screenshot captured. (verify: screenshot)\n\n"
+        "## Proposed approach\nWrite feature.py.\n\n"
+        "## Risks\nLow.\n\n"
+        "## Testing plan\nRun unittest.\n\n"
+        "## Out of scope\nNone.\n\n"
+        "## Open questions\nNone.\n"
+    )
+
+    class _ScreenshotHarness(_FakeHarness):
+        def review(self, prompt: str, cwd: Path) -> str:
+            return json.dumps(
+                {
+                    "schema_version": 1,
+                    "version": 1,
+                    "verdict": "PASS",
+                    "criteria": [
+                        {
+                            "id": "AC-1",
+                            "verify": "unit",
+                            "met": True,
+                            "evidence": "All unit tests pass.",
+                            "gap": None,
+                        },
+                        {
+                            "id": "AC-2",
+                            "verify": "screenshot",
+                            "met": True,
+                            "evidence": "Screenshot captured.",
+                            "gap": None,
+                        },
+                    ],
+                    "findings": [],
+                    "summary": "Verified.",
+                }
+            )
+
+    wf = LocalWorkflow(
+        cfg,
+        repo_root=repo,
+        harness_factory=lambda phase, number: _ScreenshotHarness(
+            spec_text,
+            lambda cwd: (cwd / "feature.py").write_text("FEATURE = 1\n"),
+        ),
+    )
+
+    commit_a = _git(repo, "rev-parse", "HEAD")
+    t1 = wf.start("Add feature")
+    assert t1.spec_sha is not None
+    t1 = wf.approve(t1.id, expected_sha=t1.spec_sha, actor="dev")
+
+    (repo / "protected").mkdir(exist_ok=True)
+    (repo / "protected/unrelated.py").write_text("SECRET = 1\n")
+    (repo / "unrelated.txt").write_text("unrelated\n")
+    _git(repo, "add", "protected/unrelated.py", "unrelated.txt")
+    _git(repo, "commit", "-qm", "advance main with protected and unrelated files")
+    commit_b = _git(repo, "rev-parse", "HEAD")
+    assert commit_b != commit_a
+
+    retried = wf.retry(t1.id, phase=Phase.EXECUTE, resume=False, onto_head=True)
+    assert retried.onto_base_sha == commit_b
+    assert retried.candidate_sha is not None
+
+    insp = build_local_inspection(repo, t1.id)
+    body = _publication_body(retried, workspace=wf.workspace, lifecycle=wf.lifecycle)
+    visual = load_visual_evidence(repo, t1.id)
+    markers = json.loads(marker_path.read_text())
+
+    # Clear cached risk_report so _status_risk evaluates Git diff directly.
+    wf.store.update(retried, risk_report=None)
+    status = wf.status(t1.id)
+
+    failures: list[str] = []
+    if status["base_sha"] != commit_a:
+        failures.append(f"status['base_sha']={status['base_sha']} != {commit_a}")
+    if status["risk"]["tier"] != "standard":
+        failures.append(f"status['risk']['tier']={status['risk']['tier']} != standard")
+    if insp["base_sha"] != commit_a:
+        failures.append(f"insp['base_sha']={insp['base_sha']} != {commit_a}")
+    if insp["risk"]["tier"] != "standard":
+        failures.append(f"insp['risk']['tier']={insp['risk']['tier']} != standard")
+    if insp["task_changes"]["base_sha"] != commit_b:
+        failures.append(
+            f"insp['task_changes']['base_sha']={insp['task_changes']['base_sha']} != {commit_b}"
+        )
+    if "unrelated.txt" in insp["task_changes"]["changed_files"]:
+        failures.append(
+            "unrelated.txt present in insp['task_changes']['changed_files']"
+        )
+    product_section = body.split("## Product Files Changed", 1)[1].split("## ", 1)[0]
+    if "unrelated.txt" in product_section:
+        failures.append("unrelated.txt present in ## Product Files Changed")
+    if "feature.py" not in product_section:
+        failures.append("feature.py missing from ## Product Files Changed")
+    if visual is None or visual["base_sha"] != commit_b:
+        failures.append(
+            f"visual['base_sha']={visual and visual['base_sha']} != {commit_b}"
+        )
+    if markers.get("before") != commit_b:
+        failures.append(f"markers['before']={markers.get('before')} != {commit_b}")
+    if markers.get("after") != retried.candidate_sha:
+        failures.append(
+            f"markers['after']={markers.get('after')} != {retried.candidate_sha}"
+        )
+    assert not failures, "\n".join(failures)

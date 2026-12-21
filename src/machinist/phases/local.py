@@ -32,7 +32,7 @@ from machinist.local_artifacts import (
     write_task_json_artifact,
     write_task_text_artifact,
 )
-from machinist.local_tasks import LocalTask, LocalTaskStore
+from machinist.local_tasks import LocalTask, LocalTaskStore, effective_base_sha
 from machinist.local_workspace import LocalWorkspace
 from machinist.managed_paths import read_managed_text, write_managed_text
 from machinist.phases.execute import (
@@ -744,7 +744,7 @@ def run_local_review(
                 store.repo_root,
                 config,
                 task_id=task.id,
-                base_sha=task.base_sha,
+                base_sha=effective_base_sha(task),
                 candidate_sha=candidate,
                 runner=test_runner,
                 cancel_check=cancel_check,

@@ -38,7 +38,12 @@ from machinist.lifecycle import (
     TaskLifecycle,
 )
 from machinist.local_setup import load_local_config
-from machinist.local_tasks import LocalTask, LocalTaskError, LocalTaskStore
+from machinist.local_tasks import (
+    LocalTask,
+    LocalTaskError,
+    LocalTaskStore,
+    effective_base_sha,
+)
 from machinist.local_workspace import LocalWorkspace
 from machinist.observability import build_run_report
 from machinist.phases.review import ReviewPhaseError, parse_review_report
@@ -128,7 +133,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                         risk = evaluate_git_risk(
                             root,
                             workspace,
-                            base_sha=task.base_sha,
+                            base_sha=effective_base_sha(task),
                             spec_sha=task.spec_sha,
                             candidate_sha=task.candidate_sha,
                             task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
@@ -675,9 +680,10 @@ def _exact_diffs(
     root: Path, local: LocalWorkspace, task: LocalTask, config: MachinistConfig
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     assert task.spec_sha and task.candidate_sha
+    base_sha = effective_base_sha(task)
     # Resolution validates exact commit references through the Workshop's
     # custody boundary. Git receives no caller-supplied flags or external tools.
-    for sha in (task.base_sha, task.spec_sha, task.candidate_sha):
+    for sha in (base_sha, task.spec_sha, task.candidate_sha):
         if local.resolve_commit(sha) != sha:
             raise WorkspaceError("Task diff reference is not its exact commit")
     git = Workspace(
@@ -696,7 +702,7 @@ def _exact_diffs(
     names = git._git(root, *controls, "--name-only", "-z", *refs)
     raw = git._git(root, *controls, "--no-renames", *refs)
     changed_files = [name for name in names.split("\0") if name]
-    task_refs = (task.base_sha, task.candidate_sha, "--")
+    task_refs = (base_sha, task.candidate_sha, "--")
     task_names = git._git(root, *controls, "--name-only", "-z", *task_refs)
     task_files = [name for name in task_names.split("\0") if name]
     # Classified over every Task path, before the display list is trimmed.
@@ -714,7 +720,7 @@ def _exact_diffs(
         "command": shlex.join(["git", "diff", "--no-ext-diff", "--no-textconv", *refs]),
     }
     task_changes = {
-        "base_sha": task.base_sha,
+        "base_sha": base_sha,
         "candidate_sha": task.candidate_sha,
         "changed_files": [_text(name, limit=500) for name in task_files[:_MAX_ITEMS]],
         "changed_file_count": len(task_files),

@@ -40,7 +40,12 @@ from machinist.local_artifacts import (
     task_artifact_dir,
     write_task_json_artifact,
 )
-from machinist.local_tasks import LocalTask, LocalTaskError, LocalTaskStore
+from machinist.local_tasks import (
+    LocalTask,
+    LocalTaskError,
+    LocalTaskStore,
+    effective_base_sha,
+)
 from machinist.local_workspace import LocalWorkspace
 from machinist.phases.execute import ExecutePhaseError
 from machinist.phases.review import ReviewPhaseError
@@ -883,7 +888,7 @@ class LocalWorkflow:
         )
         with lock_ctx, self.store.claim(task_id) as task:
             candidate = ready_candidate(task, self.workspace, self.lifecycle)
-            effective_base = task.onto_base_sha or task.base_sha
+            effective_base = effective_base_sha(task)
             risk = evaluate_git_risk(
                 self.repo_root,
                 self.workspace,
@@ -1131,7 +1136,7 @@ class LocalWorkflow:
             failed: list[tuple[str, str]] = []
 
             for task in ready_tasks:
-                effective_base = task.onto_base_sha or task.base_sha
+                effective_base = effective_base_sha(task)
                 if task.candidate_sha is None:
                     continue
                 risk = evaluate_git_risk(
@@ -1378,7 +1383,7 @@ class LocalWorkflow:
             return evaluate_git_risk(
                 self.repo_root,
                 self.workspace,
-                base_sha=task.base_sha,
+                base_sha=effective_base_sha(task),
                 spec_sha=task.spec_sha,
                 candidate_sha=task.candidate_sha,
                 task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
