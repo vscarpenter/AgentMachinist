@@ -846,12 +846,16 @@ def continue_command(task_id: str, capture_evidence: bool = False) -> None:
     is_flag=True,
     help="With --queue, continue draining remaining Tasks after a failure.",
 )
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+@click.pass_context
 def integrate_command(
+    ctx: click.Context,
     task_id: str | None,
     ack_elevated: bool,
     rebase: bool = False,
     queue: bool = False,
     keep_going: bool = False,
+    as_json: bool = False,
 ) -> None:
     """Explicitly integrate reviewed local candidate(s) into the local base branch."""
     if queue and task_id is not None:
@@ -860,12 +864,30 @@ def integrate_command(
         raise click.UsageError("provide a TASK_ID (such as T1) or pass --queue")
     if keep_going and not queue:
         raise click.UsageError("--keep-going requires --queue")
+
+    def _open_workflow() -> LocalWorkflow:
+        if as_json:
+            root = find_repository_root(Path.cwd())
+            return _workflow(load_local_config(root), root, progress=False)
+        return _existing_workflow()
+
     if queue:
         with local_errors():
-            workflow = _existing_workflow()
+            workflow = _open_workflow()
             result = workflow.integrate_queue(
                 ack_elevated=ack_elevated, keep_going=keep_going
             )
+            if as_json:
+                click.echo(
+                    json.dumps(
+                        {"schema_version": 1, **result.as_dict()},
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                if result.failed:
+                    ctx.exit(1)
+                return
             if (
                 not result.integrated
                 and not result.skipped_elevated
@@ -888,8 +910,12 @@ def integrate_command(
     assert task_id is not None
     validate_task_id(task_id)
     with local_errors():
-        workflow = _existing_workflow()
-        if not ack_elevated and workflow.config.risk_policy.require_elevated_ack:
+        workflow = _open_workflow()
+        if (
+            not as_json
+            and not ack_elevated
+            and workflow.config.risk_policy.require_elevated_ack
+        ):
             snapshot = workflow.status(task_id)
             risk = snapshot.get("risk")
             if (
@@ -911,8 +937,18 @@ def integrate_command(
             kwargs["ack_elevated"] = True
         if rebase:
             kwargs["rebase"] = True
+        if not as_json and stdin_is_interactive():
+
+            def _confirm_elevated(risk: dict[str, Any]) -> bool:
+                click.echo(format_risk_banner(risk))
+                return click.confirm(
+                    f"Acknowledge elevated risk and integrate {task_id}?",
+                    default=False,
+                )
+
+            kwargs["confirm_elevated"] = _confirm_elevated
         task = workflow.integrate(task_id, **kwargs)
-        _render_status(workflow.status(task.id))
+        _render_status(workflow.status(task.id), as_json=as_json)
 
 
 _KNOWN_FORGE_HOSTS = {

@@ -1339,3 +1339,201 @@ def test_status_text_renders_visual_evidence_line(local_cli, monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert "Visual evidence: 2 paired (3 before, 2 after)" in result.output
+
+
+def test_integrate_queue_json_success_and_failure_exit_codes(local_cli, monkeypatch):
+    from machinist.integration_queue import QueueDrainResult
+
+    progress_flags: list[bool] = []
+
+    def fake_workflow(config, root, *, progress=True):
+        progress_flags.append(progress)
+        return local_cli.workflow
+
+    monkeypatch.setattr("machinist.local_cli._workflow", fake_workflow)
+
+    # Success with integrated tasks and one skipped elevated task.
+    success_result = QueueDrainResult(
+        integrated=("T1", "T3"),
+        skipped_elevated=(("T2", "Risk: ELEVATED (1 tripwire: protected_path [a])"),),
+        failed=(),
+    )
+    monkeypatch.setattr(
+        local_cli.workflow,
+        "integrate_queue",
+        lambda *, ack_elevated=False, keep_going=False: success_result,
+        raising=False,
+    )
+    ok = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    assert ok.exit_code == 0, ok.stderr
+    assert ok.stderr == ""
+    assert json.loads(ok.stdout) == {
+        "schema_version": 1,
+        "integrated": ["T1", "T3"],
+        "skipped_elevated": [
+            {
+                "task_id": "T2",
+                "reason": "Risk: ELEVATED (1 tripwire: protected_path [a])",
+            }
+        ],
+        "failed": [],
+    }
+
+    # Empty queue with --json still prints structured JSON rather than prose.
+    empty_result = QueueDrainResult(integrated=(), skipped_elevated=(), failed=())
+    monkeypatch.setattr(
+        local_cli.workflow,
+        "integrate_queue",
+        lambda *, ack_elevated=False, keep_going=False: empty_result,
+        raising=False,
+    )
+    empty = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    assert empty.exit_code == 0, empty.stderr
+    assert json.loads(empty.stdout) == {
+        "schema_version": 1,
+        "integrated": [],
+        "skipped_elevated": [],
+        "failed": [],
+    }
+
+    # Failed task prints structured JSON on stdout and exits 1.
+    failed_result = QueueDrainResult(
+        integrated=("T1",),
+        skipped_elevated=(),
+        failed=(("T2", "rebase conflicted on: shared.py"),),
+    )
+    monkeypatch.setattr(
+        local_cli.workflow,
+        "integrate_queue",
+        lambda *, ack_elevated=False, keep_going=False: failed_result,
+        raising=False,
+    )
+    failed = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    assert failed.exit_code == 1
+    assert failed.stderr == ""
+    assert json.loads(failed.stdout) == {
+        "schema_version": 1,
+        "integrated": ["T1"],
+        "skipped_elevated": [],
+        "failed": [{"task_id": "T2", "error": "rebase conflicted on: shared.py"}],
+    }
+    assert progress_flags == [False, False, False]
+
+
+def test_integrate_single_json_prints_status_and_never_prompts_tty(
+    local_cli, monkeypatch
+):
+    progress_flags: list[bool] = []
+
+    def fake_workflow(config, root, *, progress=True):
+        progress_flags.append(progress)
+        return local_cli.workflow
+
+    monkeypatch.setattr("machinist.local_cli._workflow", fake_workflow)
+    expected_status = {
+        "id": "T1",
+        "title": "Improve recovery",
+        "state": "integrated",
+        "spec_sha": SHA,
+        "candidate_sha": "b" * 40,
+        "risk": {
+            "schema_version": 1,
+            "tier": "standard",
+            "diff_lines": 2,
+            "files_changed": 1,
+            "tripwires": [],
+        },
+    }
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: expected_status)
+
+    ok = CliRunner().invoke(main, ["integrate", "T1", "--json"])
+    assert ok.exit_code == 0, ok.stderr
+    assert ok.stderr == ""
+    assert json.loads(ok.stdout) == expected_status
+    assert local_cli.events == [("integrate", "T1")]
+
+    # With interactive TTY + --json + elevated risk, click.confirm must never run.
+    local_cli.workflow.config = MachinistConfig.model_validate(
+        {"risk_policy": {"require_elevated_ack": True}}
+    )
+    elevated_risk = {
+        "schema_version": 1,
+        "tier": "elevated",
+        "diff_lines": 12,
+        "files_changed": 1,
+        "tripwires": [{"rule": "max_diff_lines", "limit": 5, "actual": 12}],
+    }
+    monkeypatch.setattr(
+        local_cli.workflow,
+        "status",
+        lambda task_id: {**expected_status, "risk": elevated_risk},
+    )
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: True)
+    monkeypatch.setattr(
+        "machinist.local_cli.click.confirm",
+        lambda *a, **k: pytest.fail("click.confirm must not be called with --json"),
+    )
+
+    def fail_elevated(task_id, **kwargs):
+        assert "confirm_elevated" not in kwargs
+        raise LocalWorkflowError(
+            "Risk: ELEVATED (1 tripwire: max_diff_lines [12 > 5]). "
+            "Rebased diff is elevated risk and requires explicit acknowledgement: "
+            "rerun 'machinist integrate T1 --rebase --ack-elevated'."
+        )
+
+    monkeypatch.setattr(local_cli.workflow, "integrate", fail_elevated)
+    refused = CliRunner().invoke(main, ["integrate", "T1", "--rebase", "--json"])
+    assert refused.exit_code == 1
+    assert refused.stdout == ""
+    assert "--ack-elevated" in refused.stderr
+    assert progress_flags == [False, False]
+
+
+def test_integrate_single_tty_threads_confirm_elevated_callback(local_cli, monkeypatch):
+    local_cli.workflow.config = MachinistConfig.model_validate(
+        {"risk_policy": {"require_elevated_ack": True}}
+    )
+    standard_status = {
+        "id": "T1",
+        "title": "Improve recovery",
+        "state": "ready to integrate",
+        "spec_sha": SHA,
+        "candidate_sha": "b" * 40,
+        "risk": {
+            "schema_version": 1,
+            "tier": "standard",
+            "diff_lines": 2,
+            "files_changed": 1,
+            "tripwires": [],
+        },
+    }
+    elevated_risk = {
+        "schema_version": 1,
+        "tier": "elevated",
+        "diff_lines": 12,
+        "files_changed": 1,
+        "tripwires": [{"rule": "max_diff_lines", "limit": 5, "actual": 12}],
+    }
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: standard_status)
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: True)
+    seen_prompts: list[str] = []
+
+    def fake_confirm(text, default=False):
+        seen_prompts.append(text)
+        assert default is False
+        return True
+
+    monkeypatch.setattr("machinist.local_cli.click.confirm", fake_confirm)
+
+    def integrate_with_callback(task_id, *, rebase=False, confirm_elevated=None):
+        assert rebase is True
+        assert confirm_elevated is not None
+        assert confirm_elevated(elevated_risk) is True
+        return local_cli.task
+
+    monkeypatch.setattr(local_cli.workflow, "integrate", integrate_with_callback)
+    result = CliRunner().invoke(main, ["integrate", "T1", "--rebase"])
+    assert result.exit_code == 0, result.output
+    assert "Risk: ELEVATED" in result.output
+    assert seen_prompts == ["Acknowledge elevated risk and integrate T1?"]

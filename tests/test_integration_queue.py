@@ -682,3 +682,111 @@ def test_retry_onto_head_uses_onto_base_sha_for_risk_inspect_publication_and_vis
             f"markers['after']={markers.get('after')} != {retried.candidate_sha}"
         )
     assert not failures, "\n".join(failures)
+
+
+def test_integrate_rebase_post_escalation_invokes_confirm_callback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from machinist import local_workflow
+    from machinist.integration_queue import RebaseReverifyResult
+
+    repo = _make_repo(tmp_path, monkeypatch)
+    cfg = MachinistConfig.model_validate(
+        {
+            "workspace": {
+                "root": str(tmp_path / "workshops"),
+                "branch_prefix": "machinist/",
+            },
+            "tests": {"command": _test_cmd()},
+            "risk_policy": {
+                "max_diff_lines": 5,
+                "require_elevated_ack": True,
+                "protected_paths": ["machinist.yaml", ".machinist/**"],
+            },
+            "notifications": {"backend": "disabled"},
+            "github": {"spec_source": "local", "manage_workflows": False},
+        }
+    )
+    wf = LocalWorkflow(
+        cfg,
+        repo_root=repo,
+        harness_factory=lambda phase, number: _FakeHarness(
+            _spec("Small change"),
+            lambda cwd: (cwd / "note.py").write_text("NOTE = 1\n"),
+        ),
+    )
+    task = wf.start("Small change")
+    assert task.spec_sha is not None
+    task = wf.approve(task.id, expected_sha=task.spec_sha, actor="dev")
+    assert task.risk_report is not None
+    assert task.risk_report["tier"] == "standard"
+
+    # Advance main past task.base_sha.
+    (repo / "moved.py").write_text("MOVED = True\n")
+    _git(repo, "add", "moved.py")
+    _git(repo, "commit", "-qm", "advance main")
+    new_base_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Build a real rebased commit whose diff against new_base_sha exceeds max_diff_lines=5.
+    spec_text = _git(repo, "show", f"{task.spec_sha}:.machinist/specs/task-1-spec.md")
+    temp_branch = "temp-rebased-escalated"
+    _git(repo, "checkout", "-qb", temp_branch, new_base_sha)
+    spec_file = repo / ".machinist/specs/task-1-spec.md"
+    spec_file.parent.mkdir(parents=True, exist_ok=True)
+    spec_file.write_text(spec_text + "\n")
+    (repo / "note.py").write_text(
+        "\n".join(f"LINE_{idx} = {idx}" for idx in range(1, 8)) + "\n"
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "rebased commit exceeding max_diff_lines")
+    rebased_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "branch", "-D", temp_branch)
+
+    monkeypatch.setattr(
+        local_workflow,
+        "rebase_and_reverify",
+        lambda **kwargs: RebaseReverifyResult(
+            rebased_sha=rebased_sha,
+            reverified_base_sha=new_base_sha,
+            verification_report={"success": True, "gates": []},
+            log_dir=str(tmp_path),
+        ),
+    )
+
+    # 1. confirm_elevated=None and ack_elevated=False refuses with --ack-elevated hint.
+    with pytest.raises(LocalWorkflowError, match="--ack-elevated"):
+        wf.integrate(task.id, rebase=True)
+    assert _git(repo, "rev-parse", "HEAD") == new_base_sha
+
+    # 2. confirm_elevated returning False raises exact decline message and leaves base untouched.
+    seen_declined: list[dict[str, Any]] = []
+
+    def decline(risk: dict[str, Any]) -> bool:
+        seen_declined.append(risk)
+        return False
+
+    with pytest.raises(
+        LocalWorkflowError,
+        match=rf"^Elevated-risk integration of {task.id} declined\.$",
+    ):
+        wf.integrate(task.id, rebase=True, confirm_elevated=decline)
+    assert len(seen_declined) == 1
+    assert seen_declined[0]["tier"] == "elevated"
+    assert _git(repo, "rev-parse", "HEAD") == new_base_sha
+
+    # 3. confirm_elevated returning True fast-forwards base and records elevated risk_report.
+    seen_accepted: list[dict[str, Any]] = []
+
+    def accept(risk: dict[str, Any]) -> bool:
+        seen_accepted.append(risk)
+        return True
+
+    integrated = wf.integrate(task.id, rebase=True, confirm_elevated=accept)
+    assert len(seen_accepted) == 1
+    assert seen_accepted[0]["tier"] == "elevated"
+    assert _git(repo, "rev-parse", "HEAD") == rebased_sha
+    assert integrated.integration is not None
+    assert integrated.integration["status"] == "integrated"
+    assert integrated.risk_report is not None
+    assert integrated.risk_report["tier"] == "elevated"

@@ -878,6 +878,7 @@ class LocalWorkflow:
         *,
         ack_elevated: bool = False,
         rebase: bool = False,
+        confirm_elevated: Callable[[dict[str, Any]], bool] | None = None,
         _lock_held: bool = False,
     ) -> LocalTask:
         started_at = time.monotonic()
@@ -930,6 +931,7 @@ class LocalWorkflow:
                     new_base_sha=actual_base,
                     ack_elevated=ack_elevated,
                     started_at=started_at,
+                    confirm_elevated=confirm_elevated,
                 )
 
             intent = {
@@ -986,6 +988,7 @@ class LocalWorkflow:
         new_base_sha: str,
         ack_elevated: bool,
         started_at: float,
+        confirm_elevated: Callable[[dict[str, Any]], bool] | None = None,
     ) -> LocalTask:
         assert task.spec_sha is not None
         self.workspace.assert_clean_base_for_integration(task.base_branch, new_base_sha)
@@ -1062,11 +1065,17 @@ class LocalWorkflow:
             and self.config.risk_policy.require_elevated_ack
             and not ack_elevated
         ):
-            raise LocalWorkflowError(
-                f"{format_risk_banner(rebased_risk)}. Rebased diff is elevated "
-                f"risk and requires explicit acknowledgement: rerun "
-                f"'machinist integrate {task.id} --rebase --ack-elevated'."
-            )
+            if confirm_elevated is not None:
+                if not confirm_elevated(rebased_risk):
+                    raise LocalWorkflowError(
+                        f"Elevated-risk integration of {task.id} declined."
+                    )
+            else:
+                raise LocalWorkflowError(
+                    f"{format_risk_banner(rebased_risk)}. Rebased diff is elevated "
+                    f"risk and requires explicit acknowledgement: rerun "
+                    f"'machinist integrate {task.id} --rebase --ack-elevated'."
+                )
 
         intent = {
             "base_branch": task.base_branch,
