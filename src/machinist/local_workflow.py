@@ -1298,7 +1298,9 @@ class LocalWorkflow:
             "title": task.title,
             "base_branch": task.base_branch,
             "base_sha": task.base_sha,
+            "onto_base_sha": task.onto_base_sha,
             "branch": task.branch,
+            "source": dict(task.source) if isinstance(task.source, dict) else None,
             "state": decision.state,
             "progress": self._live_progress(records, claim_held=claim_held),
             "cancellation": {

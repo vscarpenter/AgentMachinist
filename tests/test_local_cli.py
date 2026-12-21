@@ -1324,3 +1324,18 @@ def test_start_prompts_interactively_for_missing_objective_and_test_command(
     assert result.exit_code == 0, result.output
     assert calls == [None, "pytest -q"]
     assert local_cli.events[0][:2] == ("start", "Add health check")
+
+
+def test_status_text_renders_visual_evidence_line(local_cli, monkeypatch):
+    payload = local_cli.workflow.status("T1")
+    payload["visual_evidence"] = {
+        "paired_files": ["home.png", "detail.png"],
+        "before_files": ["home.png", "detail.png", "old.png"],
+        "after_files": ["home.png", "detail.png"],
+    }
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: payload)
+
+    result = CliRunner().invoke(main, ["status", "T1"])
+
+    assert result.exit_code == 0, result.output
+    assert "Visual evidence: 2 paired (3 before, 2 after)" in result.output

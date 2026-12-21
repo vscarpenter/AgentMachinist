@@ -251,6 +251,15 @@ def _render_status(
                 f"Rework: {rework.get('status')} after {rework['rounds_used']} "
                 f"of {rework.get('max_rounds')} rework round(s)."
             )
+    visual = payload.get("visual_evidence")
+    if isinstance(visual, dict):
+        paired_count = len(visual.get("paired_files") or ())
+        before_count = len(visual.get("before_files") or ())
+        after_count = len(visual.get("after_files") or ())
+        click.echo(
+            f"Visual evidence: {paired_count} paired "
+            f"({before_count} before, {after_count} after)"
+        )
     cancellation = payload.get("cancellation")
     if cancellation:
         click.echo(f"Cancellation pending: {cancellation['reason']}")
