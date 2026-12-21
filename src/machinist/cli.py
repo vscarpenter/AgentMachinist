@@ -3146,6 +3146,15 @@ def inspect(target: str, offline: bool = False, as_json: bool = False) -> None:
         click.echo(f"  Corrupt runtime artifact: {artifact.path}", err=True)
 
 
+def _has_legacy_runs(root: Path) -> bool:
+    runs = root / ".machinist/runs"
+    if runs.is_symlink():
+        return True
+    if not runs.is_dir():
+        return False
+    return any(entry.name != "local" for entry in runs.iterdir())
+
+
 @main.command()
 @click.argument("task_id", required=False)
 @click.option(
@@ -3201,7 +3210,11 @@ def status(
             task_id, as_json=as_json, watch=watch_status, interval=status_interval
         )
         return
-    unconfigured = not (local_only or all_repositories) and not _root_config_present()
+    unconfigured = (
+        not all_repositories
+        and not _root_config_present()
+        and (not local_only or not _has_legacy_runs(Path.cwd()))
+    )
     if unconfigured and as_json:
         # A JSON client gets JSON, even before the first local Task exists.
         click.echo(json.dumps({"configured": False, "tasks": []}, sort_keys=True))
@@ -3236,11 +3249,27 @@ def status(
             return
         for item in statuses:
             click.echo(str(item.path))
-            if not item.ok:
+            if item.error is not None:
                 click.echo(f"  unavailable: {item.error_type}: {item.error}")
-                continue
-            for line in summarize_run_report(item.report):
-                click.echo(f"  {line}")
+            elif item.report is not None:
+                for line in summarize_run_report(item.report):
+                    click.echo(f"  {line}")
+            if item.local_error is not None:
+                click.echo(f"  local unavailable: {item.local_error}")
+            elif item.local_configured:
+                for task in item.local_tasks:
+                    tier = (
+                        f" [risk: {task['risk_tier']}]" if task.get("risk_tier") else ""
+                    )
+                    next_action = (
+                        f" — next: {task['next_action']}"
+                        if task.get("next_action")
+                        else ""
+                    )
+                    click.echo(
+                        f"  {task['id']} {task['state']}{tier}: "
+                        f"{task['title']}{next_action}"
+                    )
         return
     try:
         lifecycle = TaskLifecycle(Path(".machinist/runs"))
