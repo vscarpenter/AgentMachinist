@@ -2559,6 +2559,29 @@ def _read_feedback_file(path: Path) -> str:
             os.close(descriptor)
 
 
+def _read_feedback_stdin() -> str:
+    """Read bounded UTF-8 feedback text from standard input."""
+    try:
+        payload = sys.stdin.buffer.read(MAX_FEEDBACK_FILE_BYTES + 1)
+    except OSError as exc:
+        raise click.ClickException(
+            f"could not read feedback from stdin: {exc}"
+        ) from exc
+    if len(payload) > MAX_FEEDBACK_FILE_BYTES:
+        raise click.UsageError(
+            f"feedback file is too large (maximum {MAX_FEEDBACK_FILE_BYTES} UTF-8 bytes)"
+        )
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeError as exc:
+        raise click.ClickException("feedback from stdin is not valid UTF-8") from exc
+    if "\x00" in text:
+        raise click.UsageError("feedback from stdin must not contain NUL bytes")
+    if not text.strip():
+        raise click.UsageError("operator feedback must contain non-whitespace text")
+    return text
+
+
 @main.command()
 @click.argument("target", required=False)
 @click.option(
@@ -2569,13 +2592,13 @@ def _read_feedback_file(path: Path) -> str:
 @click.option("--feedback", help="Bounded operator feedback for the amendment.")
 @click.option(
     "--feedback-file",
-    type=click.Path(path_type=Path, exists=True, dir_okay=False),
-    help="Read operator feedback from a UTF-8 file.",
+    type=str,
+    help="Read operator feedback from a UTF-8 file, or '-' for stdin.",
 )
 def amend(
     target: str | None,
     feedback: str | None,
-    feedback_file: Path | None,
+    feedback_file: str | None,
     task_target: str | None = None,
 ) -> None:
     """Rework a reviewed local candidate or a GitHub PR from explicit feedback."""
@@ -2587,7 +2610,11 @@ def amend(
     if (feedback is None) == (feedback_file is None):
         raise click.UsageError("provide exactly one of --feedback or --feedback-file")
     if feedback_file is not None:
-        feedback = _read_feedback_file(feedback_file)
+        feedback = (
+            _read_feedback_stdin()
+            if feedback_file == "-"
+            else _read_feedback_file(Path(feedback_file))
+        )
     assert feedback is not None
     if resolved_task is not None:
         amend_local(resolved_task, feedback)
@@ -2863,6 +2890,52 @@ def queue_show(as_json: bool) -> None:
         click.echo(f"  Deferred #{issue}: {entry['reason']}")
 
 
+def _clean_workspace_entry(
+    kind: str,
+    path: Path,
+    *,
+    repo_root: Path,
+    lifecycle: TaskLifecycle,
+    local_lifecycle: TaskLifecycle,
+) -> dict[str, Any]:
+    if kind == "issue":
+        number = _issue_from_workspace_path(repo_root, path)
+        label = f"#{number}" if number is not None else None
+        claimed = number is not None and lifecycle.claim_held(number)
+    else:
+        number = _task_from_workspace_path(repo_root, path)
+        label = f"T{number}" if number is not None else None
+        claimed = number is not None and local_lifecycle.claim_held(number)
+    return {
+        "kind": kind,
+        "id": label,
+        "path": str(path),
+        "claimed": claimed,
+    }
+
+
+def _emit_clean_json(
+    *,
+    action: str,
+    configured: bool,
+    workspaces: list[dict[str, Any]],
+    removed: list[dict[str, Any]],
+) -> None:
+    click.echo(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "action": action,
+                "configured": configured,
+                "workspaces": workspaces,
+                "removed": removed,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+
+
 @main.command()
 @click.argument("target", required=False)
 @click.option(
@@ -2883,12 +2956,14 @@ def queue_show(as_json: bool) -> None:
 @click.option(
     "--force", is_flag=True, help="Force removal of uncommitted or dirty workspaces."
 )
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
 def clean(
     target: str | None,
     issue_number: int | None,
     task_id: str | None,
     all_workspaces: bool,
     force: bool,
+    as_json: bool = False,
 ) -> None:
     """Remove retained or stale workspaces under workspace.root."""
     _, task_id = resolve_cli_target(target, task_id, allow_issue_number=False)
@@ -2905,6 +2980,20 @@ def clean(
         if (repo_root / ".machinist/runs/local/config.yaml").is_file():
             local_ws = LocalWorkspace(repo_root, load_local_config(repo_root).workspace)
         if legacy_ws is None and local_ws is None:
+            if (
+                as_json
+                and target is None
+                and task_id is None
+                and issue_number is None
+                and not all_workspaces
+            ):
+                _emit_clean_json(
+                    action="list",
+                    configured=False,
+                    workspaces=[],
+                    removed=[],
+                )
+                return
             raise ConfigError(_NO_CONFIGURATION)
         lifecycle = TaskLifecycle(repo_root / ".machinist/runs")
         local_lifecycle = TaskLifecycle(
@@ -2926,11 +3015,38 @@ def clean(
                 )
             targets = local_ws.list_task_workspaces(number)
             if not targets:
+                if as_json:
+                    _emit_clean_json(
+                        action="remove",
+                        configured=True,
+                        workspaces=[],
+                        removed=[],
+                    )
+                    return
                 click.echo(f"No workspace found for local Task {task_id}.")
                 return
-            for target in targets:
-                local_ws.remove_workspace(target, force=force)
-                click.echo(f"Removed workspace for {task_id} ({target}).")
+            entries = [
+                {
+                    "kind": "task",
+                    "id": task_id,
+                    "path": str(ws_path),
+                    "claimed": False,
+                }
+                for ws_path in targets
+            ]
+            removed: list[dict[str, Any]] = []
+            for ws_path, entry in zip(targets, entries, strict=True):
+                local_ws.remove_workspace(ws_path, force=force)
+                removed.append(entry)
+                if not as_json:
+                    click.echo(f"Removed workspace for {task_id} ({ws_path}).")
+            if as_json:
+                _emit_clean_json(
+                    action="remove",
+                    configured=True,
+                    workspaces=entries,
+                    removed=removed,
+                )
             return
 
         if issue_number is not None:
@@ -2944,12 +3060,42 @@ def clean(
                 )
             targets = legacy_ws.list_task_workspaces(f"issue-{issue_number}")
             if not targets:
-                target = legacy_ws.workspace_for_task(f"issue-{issue_number}")
-                click.echo(f"No workspace found for issue #{issue_number} ({target}).")
+                if as_json:
+                    _emit_clean_json(
+                        action="remove",
+                        configured=True,
+                        workspaces=[],
+                        removed=[],
+                    )
+                    return
+                ws_path = legacy_ws.workspace_for_task(f"issue-{issue_number}")
+                click.echo(f"No workspace found for issue #{issue_number} ({ws_path}).")
                 return
-            for target in targets:
-                legacy_ws.remove_workspace(target, force=force)
-                click.echo(f"Removed workspace for issue #{issue_number} ({target}).")
+            label = f"#{issue_number}"
+            entries = [
+                {
+                    "kind": "issue",
+                    "id": label,
+                    "path": str(ws_path),
+                    "claimed": False,
+                }
+                for ws_path in targets
+            ]
+            removed = []
+            for ws_path, entry in zip(targets, entries, strict=True):
+                legacy_ws.remove_workspace(ws_path, force=force)
+                removed.append(entry)
+                if not as_json:
+                    click.echo(
+                        f"Removed workspace for issue #{issue_number} ({ws_path})."
+                    )
+            if as_json:
+                _emit_clean_json(
+                    action="remove",
+                    configured=True,
+                    workspaces=entries,
+                    removed=removed,
+                )
             return
 
         # Each Workshop is removed by the Workspace kind that owns its marker.
@@ -2959,31 +3105,63 @@ def clean(
         if local_ws is not None:
             owned.extend(("task", path) for path in local_ws.list_workspaces())
         if not owned:
+            if as_json:
+                _emit_clean_json(
+                    action="remove" if all_workspaces else "list",
+                    configured=True,
+                    workspaces=[],
+                    removed=[],
+                )
+                return
             click.echo("No workspaces found for this repository.")
             return
 
+        entries = [
+            _clean_workspace_entry(
+                kind,
+                path,
+                repo_root=repo_root,
+                lifecycle=lifecycle,
+                local_lifecycle=local_lifecycle,
+            )
+            for kind, path in owned
+        ]
+
         if all_workspaces:
-            claimed: set[str] = set()
-            for kind, path in owned:
-                if kind == "issue":
-                    number = _issue_from_workspace_path(repo_root, path)
-                    if number is not None and lifecycle.claim_held(number):
-                        claimed.add(f"#{number}")
-                else:
-                    number = _task_from_workspace_path(repo_root, path)
-                    if number is not None and local_lifecycle.claim_held(number):
-                        claimed.add(f"T{number}")
+            claimed = {
+                entry["id"] for entry in entries if entry["claimed"] and entry["id"]
+            }
             if claimed:
                 raise LifecycleError(
                     "active Task Claims prevent cleanup for "
                     + ", ".join(sorted(claimed))
                 )
-            for kind, path in owned:
+            removed = []
+            for (kind, path), entry in zip(owned, entries, strict=True):
                 owner = legacy_ws if kind == "issue" else local_ws
                 assert owner is not None
                 owner.remove_workspace(path, force=force)
-                click.echo(f"Removed {path}")
+                removed.append(entry)
+                if not as_json:
+                    click.echo(f"Removed {path}")
+            if as_json:
+                _emit_clean_json(
+                    action="remove",
+                    configured=True,
+                    workspaces=entries,
+                    removed=removed,
+                )
+                return
             click.echo(f"Cleaned {len(owned)} workspace(s).")
+            return
+
+        if as_json:
+            _emit_clean_json(
+                action="list",
+                configured=True,
+                workspaces=entries,
+                removed=[],
+            )
             return
 
         click.echo(f"Found {len(owned)} workspace(s) for this repository:")

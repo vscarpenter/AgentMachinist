@@ -4,6 +4,7 @@ import json
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +16,7 @@ from machinist.forge import ExternalTask
 from machinist.local_tasks import LocalTaskError
 from machinist.local_workflow import LocalWorkflow, LocalWorkflowError
 from machinist.managed_paths import ManagedPathError
-from machinist.phases.execute import ExecutePhaseError
+from machinist.phases.execute import MAX_FEEDBACK_FILE_BYTES, ExecutePhaseError
 from machinist.phases.local import LocalPhaseError
 from machinist.phases.review import ReviewPhaseError
 from machinist.verification import VerificationError
@@ -1537,3 +1538,334 @@ def test_integrate_single_tty_threads_confirm_elevated_callback(local_cli, monke
     assert result.exit_code == 0, result.output
     assert "Risk: ELEVATED" in result.output
     assert seen_prompts == ["Acknowledge elevated risk and integrate T1?"]
+
+
+def _init_git_repo(repo: Path) -> str:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "init", "-b", "main", str(repo)],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.useConfigOnly", "true"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "Test User"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "maintenance.auto", "false"],
+        check=True,
+    )
+    (repo / "README.md").write_text("test repository\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-qm", "initial"],
+        check=True,
+        capture_output=True,
+    )
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _configure_local_workshops(repo: Path, workshop_root: Path) -> tuple[Path, Path]:
+    from machinist.config import load_config
+    from machinist.local_workspace import LocalWorkspace
+
+    head = _init_git_repo(repo)
+    local_dir = repo / ".machinist/runs/local"
+    local_dir.mkdir(parents=True)
+    config_path = local_dir / "config.yaml"
+    config_path.write_text(
+        "version: 1\n"
+        f"workspace:\n  root: {workshop_root}\n"
+        "tests:\n  command: pytest\n"
+        "review:\n  enabled: true\n"
+        "github:\n  spec_source: local\n  manage_workflows: false\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    workspace = LocalWorkspace(repo, config.workspace)
+    return (
+        workspace.provision("task-1-spec", "agent/task-1", head, attempt=1),
+        workspace.provision("task-2-execute", "agent/task-2", head, attempt=1),
+    )
+
+
+def test_clean_json_unconfigured_git_repo_vs_non_git_vs_removal(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    listed = runner.invoke(main, ["clean", "--json"])
+    assert listed.exit_code == 0, listed.stderr
+    assert listed.stderr == ""
+    assert json.loads(listed.stdout) == {
+        "schema_version": 1,
+        "action": "list",
+        "configured": False,
+        "workspaces": [],
+        "removed": [],
+    }
+
+    plain = runner.invoke(main, ["clean"])
+    assert plain.exit_code == 1
+
+    for args in (
+        ["clean", "--all", "--json"],
+        ["clean", "T1", "--json"],
+        ["clean", "--issue", "7", "--json"],
+    ):
+        removed = runner.invoke(main, args)
+        assert removed.exit_code == 1, args
+        assert removed.stdout == "", args
+        assert removed.stderr != "", args
+
+    non_git = tmp_path / "not-a-repo"
+    non_git.mkdir()
+    monkeypatch.chdir(non_git)
+    outside = runner.invoke(main, ["clean", "--json"])
+    assert outside.exit_code == 1
+    assert outside.stdout == ""
+    assert "Git working tree" in outside.stderr
+
+
+def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
+    tmp_path, monkeypatch
+):
+    repo = tmp_path / "repo"
+    first, second = _configure_local_workshops(repo, tmp_path / "workshops")
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    expected_first = {
+        "kind": "task",
+        "id": "T1",
+        "path": str(first),
+        "claimed": False,
+    }
+    expected_second = {
+        "kind": "task",
+        "id": "T2",
+        "path": str(second),
+        "claimed": False,
+    }
+
+    listed = runner.invoke(main, ["clean", "--json"])
+    assert listed.exit_code == 0, listed.stderr
+    assert listed.stderr == ""
+    assert json.loads(listed.stdout) == {
+        "schema_version": 1,
+        "action": "list",
+        "configured": True,
+        "workspaces": [expected_first, expected_second],
+        "removed": [],
+    }
+
+    claimed_task: set[int] = {1}
+    monkeypatch.setattr(
+        "machinist.cli.TaskLifecycle.claim_held",
+        lambda self, issue: issue in claimed_task,
+    )
+
+    listed_claimed = runner.invoke(main, ["clean", "--json"])
+    assert listed_claimed.exit_code == 0, listed_claimed.stderr
+    assert json.loads(listed_claimed.stdout) == {
+        "schema_version": 1,
+        "action": "list",
+        "configured": True,
+        "workspaces": [{**expected_first, "claimed": True}, expected_second],
+        "removed": [],
+    }
+
+    refused_one = runner.invoke(main, ["clean", "T1", "--json", "--force"])
+    assert refused_one.exit_code == 1
+    assert refused_one.stdout == ""
+    assert "claimed" in refused_one.stderr
+    assert first.exists()
+
+    refused_all = runner.invoke(main, ["clean", "--all", "--json", "--force"])
+    assert refused_all.exit_code == 1
+    assert refused_all.stdout == ""
+    assert "T1" in refused_all.stderr
+    assert first.exists() and second.exists()
+
+    claimed_task.clear()
+
+    removed_one = runner.invoke(main, ["clean", "T1", "--json", "--force"])
+    assert removed_one.exit_code == 0, removed_one.stderr
+    assert removed_one.stderr == ""
+    assert json.loads(removed_one.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [expected_first],
+        "removed": [expected_first],
+    }
+    assert not first.exists()
+    assert second.exists()
+
+    missing_one = runner.invoke(main, ["clean", "T1", "--json", "--force"])
+    assert missing_one.exit_code == 0, missing_one.stderr
+    assert json.loads(missing_one.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [],
+        "removed": [],
+    }
+
+    removed_all = runner.invoke(main, ["clean", "--all", "--json", "--force"])
+    assert removed_all.exit_code == 0, removed_all.stderr
+    assert removed_all.stderr == ""
+    assert json.loads(removed_all.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [expected_second],
+        "removed": [expected_second],
+    }
+    assert not second.exists()
+
+    empty_list = runner.invoke(main, ["clean", "--json"])
+    assert empty_list.exit_code == 0, empty_list.stderr
+    assert json.loads(empty_list.stdout) == {
+        "schema_version": 1,
+        "action": "list",
+        "configured": True,
+        "workspaces": [],
+        "removed": [],
+    }
+
+    empty_remove = runner.invoke(main, ["clean", "--all", "--json"])
+    assert empty_remove.exit_code == 0, empty_remove.stderr
+    assert json.loads(empty_remove.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [],
+        "removed": [],
+    }
+
+
+def test_clean_json_lists_and_removes_legacy_issue_workshops(tmp_path, monkeypatch):
+    from machinist.config import load_config
+    from machinist.workspace import Workspace
+
+    repo = tmp_path / "repo"
+    origin = tmp_path / "origin.git"
+    _init_git_repo(repo)
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(origin)],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(origin)],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "-u", "origin", "main"],
+        check=True,
+        capture_output=True,
+    )
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+    init_res = runner.invoke(main, ["init", "--no-workflows"])
+    assert init_res.exit_code == 0, init_res.stderr
+    config_path = repo / "machinist.yaml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            "root: ~/.machinist/workspaces",
+            f"root: {tmp_path / 'legacy-workshops'}",
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    ws = Workspace(repo, config.workspace).provision(
+        "issue-7", "agent/issue-7", "origin/main"
+    )
+    expected = {"kind": "issue", "id": "#7", "path": str(ws), "claimed": False}
+
+    listed = runner.invoke(main, ["clean", "--json"])
+    assert listed.exit_code == 0, listed.stderr
+    assert json.loads(listed.stdout) == {
+        "schema_version": 1,
+        "action": "list",
+        "configured": True,
+        "workspaces": [expected],
+        "removed": [],
+    }
+
+    removed = runner.invoke(main, ["clean", "--issue", "7", "--json", "--force"])
+    assert removed.exit_code == 0, removed.stderr
+    assert json.loads(removed.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [expected],
+        "removed": [expected],
+    }
+    assert not ws.exists()
+
+
+def test_amend_feedback_file_stdin(local_cli, tmp_path):
+    runner = CliRunner()
+
+    ok = runner.invoke(
+        main,
+        ["amend", "T1", "--feedback-file", "-"],
+        input="Add edge-case test",
+    )
+    assert ok.exit_code == 0, ok.stderr
+    assert local_cli.events == [("amend", "T1", "Add edge-case test")]
+
+    local_cli.events.clear()
+    for bad_input in (
+        "",
+        "   \n\t  ",
+        b"bad\x00input",
+        b"\xff\xfe",
+        b"x" * (MAX_FEEDBACK_FILE_BYTES + 1),
+    ):
+        failed = runner.invoke(
+            main,
+            ["amend", "T1", "--feedback-file", "-"],
+            input=bad_input,
+        )
+        assert failed.exit_code != 0, repr(bad_input[:20])
+        assert local_cli.events == [], repr(bad_input[:20])
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret feedback", encoding="utf-8")
+    link = tmp_path / "feedback-link.txt"
+    link.symlink_to(outside)
+    symlink_res = runner.invoke(main, ["amend", "T1", "--feedback-file", str(link)])
+    assert symlink_res.exit_code != 0
+    assert "could not safely read" in symlink_res.stderr
+    assert "secret feedback" not in symlink_res.output
+    assert local_cli.events == []
+
+    missing_res = runner.invoke(
+        main, ["amend", "T1", "--feedback-file", str(tmp_path / "missing.txt")]
+    )
+    assert missing_res.exit_code == 1
+    assert "could not safely read" in missing_res.stderr
+    assert local_cli.events == []
+
+    real_file = tmp_path / "feedback.txt"
+    real_file.write_text("Tighten error wording", encoding="utf-8")
+    file_ok = runner.invoke(main, ["amend", "T1", "--feedback-file", str(real_file)])
+    assert file_ok.exit_code == 0, file_ok.stderr
+    assert local_cli.events == [("amend", "T1", "Tighten error wording")]
