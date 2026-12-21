@@ -412,3 +412,62 @@ def test_delivery_rejects_newer_failed_phase_attempt(phase: Phase) -> None:
     ).to_dict()
 
     assert payload["local_delivery"]["reviewed_candidates"] == 0
+
+
+def test_local_delivery_counts_rebased_integrations() -> None:
+    spec, cand, rebased = "a" * 40, "b" * 40, "e" * 40
+    base_records = delivery_records()
+    records = (
+        *base_records,
+        *(replace(rec, issue=43) for rec in base_records),
+        *(replace(rec, issue=44) for rec in base_records),
+    )
+
+    rebased_task = replace(
+        delivery_task(),
+        number=42,
+        integration={
+            "status": "integrated",
+            "candidate_sha": cand,
+            "rebased_sha": rebased,
+            "integrated_sha": rebased,
+            "observed_sha": rebased,
+        },
+        publication=None,
+    )
+    legacy_task = replace(
+        delivery_task(),
+        number=43,
+        approval={
+            "repository": "/private/repository",
+            "task_id": "T43",
+            "spec_sha": spec,
+        },
+        integration={"candidate_sha": cand, "observed_sha": cand},
+        publication=None,
+    )
+    needs_rebase_task = replace(
+        delivery_task(),
+        number=44,
+        approval={
+            "repository": "/private/repository",
+            "task_id": "T44",
+            "spec_sha": spec,
+        },
+        integration={
+            "status": "needs_rebase",
+            "candidate_sha": cand,
+            "target_base_sha": rebased,
+        },
+        publication=None,
+    )
+
+    payload = build_metrics_report(
+        [],
+        local_records=records,
+        local_tasks=[rebased_task, legacy_task, needs_rebase_task],
+        since=datetime(2026, 8, 1, tzinfo=UTC),
+    ).to_dict()
+
+    assert payload["local_delivery"]["reviewed_candidates"] == 3
+    assert payload["local_delivery"]["integrated"] == 2

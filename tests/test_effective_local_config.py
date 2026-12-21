@@ -251,3 +251,89 @@ def test_failed_local_atomic_write_preserves_saved_settings(tmp_path, monkeypatc
         set_local_value("harness.model", "not-written", root)
 
     assert saved.read_bytes() == before
+
+
+def test_set_local_verification_gates_clears_legacy_tests_command(tmp_path):
+    root, saved = saved_configuration(tmp_path)
+    values = yaml.safe_load(saved.read_text())
+    values["tests"] = {"command": "pytest"}
+    saved.write_text(yaml.safe_dump(values))
+
+    updated = set_local_value(
+        "verification.gates",
+        '[{"name": "unit", "command": "uv run pytest"}]',
+        root,
+    )
+
+    persisted = yaml.safe_load(saved.read_text())
+    assert "tests" not in persisted
+    assert persisted["verification"]["gates"] == [
+        {"name": "unit", "command": "uv run pytest"}
+    ]
+    assert [gate.command for gate in updated.resolved_verification_gates()] == [
+        "uv run pytest"
+    ]
+    assert updated.tests.command is None
+
+
+@pytest.mark.parametrize(
+    "existing_gates",
+    [
+        [],
+        [{"name": "legacy-tests", "command": "pytest"}],
+    ],
+)
+def test_set_local_tests_command_clears_single_legacy_tests_gate_only(
+    tmp_path, existing_gates
+):
+    root, saved = saved_configuration(tmp_path)
+    values = yaml.safe_load(saved.read_text())
+    values.pop("tests", None)
+    values["verification"] = {"gates": existing_gates}
+    saved.write_text(yaml.safe_dump(values))
+
+    updated = set_local_value("tests.command", "uv run pytest", root)
+
+    persisted = yaml.safe_load(saved.read_text())
+    assert "verification" not in persisted
+    assert persisted["tests"] == {"command": "uv run pytest"}
+    assert updated.tests.command == "uv run pytest"
+    assert not updated.verification.gates
+
+
+@pytest.mark.parametrize(
+    "existing_gates",
+    [
+        [{"name": "lint", "command": "ruff check"}],
+        [
+            {"name": "legacy-tests", "command": "pytest"},
+            {"name": "lint", "command": "ruff check"},
+        ],
+    ],
+)
+def test_set_local_tests_command_refuses_custom_named_gates(tmp_path, existing_gates):
+    root, saved = saved_configuration(tmp_path)
+    values = yaml.safe_load(saved.read_text())
+    values.pop("tests", None)
+    values["verification"] = {"gates": existing_gates}
+    saved.write_text(yaml.safe_dump(values))
+    before = saved.read_bytes()
+
+    with pytest.raises(ConfigError):
+        set_local_value("tests.command", "uv run pytest", root)
+
+    assert saved.read_bytes() == before
+
+
+def test_set_local_verification_gates_empty_list_fails_without_modifying_disk(tmp_path):
+    root, saved = saved_configuration(tmp_path)
+    values = yaml.safe_load(saved.read_text())
+    values.pop("tests", None)
+    values["verification"] = {"gates": [{"name": "unit", "command": "uv run pytest"}]}
+    saved.write_text(yaml.safe_dump(values))
+    before = saved.read_bytes()
+
+    with pytest.raises(ConfigError, match="required verification gate"):
+        set_local_value("verification.gates", "[]", root)
+
+    assert saved.read_bytes() == before

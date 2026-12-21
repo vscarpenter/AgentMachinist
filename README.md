@@ -136,22 +136,26 @@ version, so run `machinist sync-workflows` after each upgrade.
 | `machinist revise <Tn> --feedback <text>` | Correct an initial local Spec before implementation; read and approve its new exact SHA. |
 | `machinist approve [--task] <Tn> --spec-sha <sha>` | Approve one local Spec and continue Execute, verification, and Review in the foreground. |
 | `machinist continue <Tn>` | Continue eligible local work or show the next required human action. |
-| `machinist status <Tn> [--json]` | Inspect one local Task, its Risk banner, Review criteria checklist, and next action without forge access (`--json` includes full `review` and `risk` objects). |
-| `machinist inspect <Tn> [--json]` | Read the local plan, candidate diff, Risk banner, Verification, Review verdict/criteria, and next action together. |
-| `machinist integrate <Tn> [--ack-elevated]` | Explicitly fast-forward a clean local base to the exact reviewed candidate (`--ack-elevated` acknowledges elevated `risk_policy` tripwires when `require_elevated_ack: true`). |
+| `machinist status <Tn> [--json]` | Inspect one local Task, its Risk banner, Review criteria checklist, and next action without forge access (`--json` includes `review`, `risk`, `onto_base_sha`, and `source`). |
+| `machinist inspect <Tn> [--json]` | Read the local plan, candidate diff, Risk banner, Verification, Review verdict/criteria (including invalid-parse incomplete reviews), rework, visual evidence, integration, publication, rounds, and next action together. |
+| `machinist integrate <Tn> [--rebase] [--ack-elevated] [--json]` | Explicitly fast-forward (or rebase-and-reverify) a clean local base to the exact reviewed candidate (`--ack-elevated` acknowledges elevated `risk_policy` tripwires when `require_elevated_ack: true`). |
+| `machinist integrate --queue [--keep-going] [--ack-elevated] [--json]` | Drain ready-to-integrate Tasks FIFO under `integration.lock`, skipping elevated-risk Tasks unless `--ack-elevated` is passed. |
 | `machinist publish <Tn> [--provider github\|gitlab] [--host <host>]` | Publish the reviewed local candidate as a PR or MR (`github.com` and `gitlab.com` origins infer `--provider`). |
 | `machinist retry [--task] <Tn> [--phase spec\|execute\|review] [--fresh]` | Explicitly retry a failed local Phase in the foreground (infers the latest recorded Phase when `--phase` is omitted). |
 | `machinist retry [--task] <Tn> [--phase execute] --fresh --harness <name> [--model <id>]` | Retry once with another installed Harness or model; the choice is not saved. |
-| `machinist amend [--task] <Tn> --feedback <text>` | Turn feedback on a reviewed candidate into a new Spec that needs fresh Approval. |
+| `machinist amend [--task] <Tn> --feedback <text>\|--feedback-file <path\|->` | Turn feedback on a reviewed candidate (inline, UTF-8 file, or `-` stdin) into a new Spec that needs fresh Approval. |
+| `machinist stats [--since <window>] [--harness <name>] [--json]` | Aggregate local `run.json` analytics: first-pass yield, rework recovery, failure causes, risk distribution, latency, and matching open Kaizen items. |
+| `machinist kaizen add\|list\|close` | Append, list (with stable 1-based `#<index>`), or close entries in `.machinist/kaizen.md` without staging or committing (`--json` supported). |
 | `machinist init [--yes]` | Create config, spec storage, labels, managed issue form, and workflows; asks setup questions in a terminal (`--yes` hands-free, `--no-input` skips without auto-enabling test command). |
 | `machinist onboard [--setup-pr] [--yes]` | Run guided setup in place or deliver only managed setup files on a draft PR; `--yes` accepts defaults + detected test command. |
 | `machinist rehearse [--guided] [--harness]` | Try the local workflow free with a fake Harness; guided mode pauses for your decisions. Paid Harness use is opt-in. |
 | `machinist doctor [--run-gates]` | Run read-only setup and workflow-drift diagnostics; single health check that prints the exact fix for any `FAIL` (only run individual `--check` commands if doctor asks). Without `machinist.yaml`, plain `doctor` runs the local readiness checks. |
-| `machinist doctor --local [--run-gates\|--fresh-workshop] [--json]` | Check local readiness; explicitly run Gates in the current checkout or a disposable committed checkout. |
+| `machinist doctor --local [--run-gates\|--fresh-workshop] [--json]` | Check local readiness (`--json` includes `fix_hint` and `detected`); explicitly run Gates in the current checkout or a disposable committed checkout. |
+| `machinist harnesses [--json]` | List built-in and plugin Harnesses, PATH availability, phases, `spec_custody`, CI Spec support, and plugin load failures without executing any binary. |
 | `machinist update-check [--json] [--timeout <seconds>]` | Compare the installed release against PyPI, print how to upgrade, and report managed-workflow drift. |
 | `machinist sync-workflows [--check]` | Write or verify config-derived workflows. |
 | `machinist sync-labels --check\|--apply` | Verify or create the two configured lifecycle labels. |
-| `machinist config validate\|show\|schema\|set` | Validate, inspect, export, or atomically update configuration; `show --local` and `set ... --local` select saved local settings explicitly. |
+| `machinist config validate\|show\|schema\|set` | Validate, inspect, export, or atomically update configuration; `--local` selects saved local settings for `validate`, `show`, and `set`. |
 | `machinist task template --write\|--check` | Project or verify the sealed GitHub issue form. |
 | `machinist task new --title <title> [--body-file <path>] [--dispatch]` | Create a structured GitHub issue; preserve drafts on failure and dispatch only after lint passes. |
 | `machinist task lint <issue> [--json]` | Check objective, acceptance criteria, constraints, and verification readiness. |
@@ -167,7 +171,7 @@ version, so run `machinist sync-workflows` after each upgrade.
 | `machinist queue pause\|resume\|defer\|allow\|show` | Persist operator controls over new watcher dispatches. |
 | `machinist service install\|start\|restart\|stop\|status\|logs\|uninstall` | Manage the repository's macOS launchd watcher; destructive lifecycle actions refuse active Claims unless forced. |
 | `machinist explain <issue> [--json]` | Show effective policy, resolved profiles, attempts, and the exact next action without secrets. |
-| `machinist status [--local\|--all] [--json]` | With local configuration, default status and `--local` show local Tasks. Otherwise, default status shows the GitHub board and `--local` reads legacy Run Evidence. `--all` shows the registered GitHub portfolio. |
+| `machinist status [--local\|--all] [--json]` | With local configuration, default status and `--local` show local Tasks. Otherwise, default status shows the GitHub board and `--local` reads legacy Run Evidence (or `configured: false` in an empty repo). `--all` shows the registered portfolio including read-only local Task summaries. |
 | `machinist status --watch [--interval <seconds>] [--json]` | Emit changed-only live pipeline snapshots until Ctrl-C. |
 | `machinist runs [--issue <issue>] [--json]` | Read current, historical, orphaned, and corrupt local run records. |
 | `machinist report [--source all\|legacy\|local] [--since 30d] [--json] [--otlp-endpoint <url>]` | Aggregate both history namespaces by default; local/all export requires an explicit endpoint. |
@@ -175,7 +179,7 @@ version, so run `machinist sync-workflows` after each upgrade.
 | `machinist retry <issue> --phase execute --run [--resume\|--fresh]` | Reuse a retained workspace or start a fresh Execute attempt; fresh is the default. |
 | `machinist inspect <issue> [--offline] [--json]` | Show GitHub, workspace, and complete Task Run diagnostics. |
 | `machinist repo add\|remove\|list` | Maintain the optional local repository registry. |
-| `machinist clean [--issue <issue>\|--task <Tn>\|--all]` | List or remove retained Workshops for GitHub issues and local Tasks. |
+| `machinist clean [--issue <issue>\|--task <Tn>\|--all]` | List or remove retained Workshops for GitHub issues and local Tasks (`--json` emits structured output). |
 
 ## Upgrade
 

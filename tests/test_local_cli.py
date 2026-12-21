@@ -4,6 +4,7 @@ import json
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +16,7 @@ from machinist.forge import ExternalTask
 from machinist.local_tasks import LocalTaskError
 from machinist.local_workflow import LocalWorkflow, LocalWorkflowError
 from machinist.managed_paths import ManagedPathError
-from machinist.phases.execute import ExecutePhaseError
+from machinist.phases.execute import MAX_FEEDBACK_FILE_BYTES, ExecutePhaseError
 from machinist.phases.local import LocalPhaseError
 from machinist.phases.review import ReviewPhaseError
 from machinist.verification import VerificationError
@@ -1324,3 +1325,571 @@ def test_start_prompts_interactively_for_missing_objective_and_test_command(
     assert result.exit_code == 0, result.output
     assert calls == [None, "pytest -q"]
     assert local_cli.events[0][:2] == ("start", "Add health check")
+
+
+def test_status_text_renders_visual_evidence_line(local_cli, monkeypatch):
+    payload = local_cli.workflow.status("T1")
+    payload["visual_evidence"] = {
+        "paired_files": ["home.png", "detail.png"],
+        "before_files": ["home.png", "detail.png", "old.png"],
+        "after_files": ["home.png", "detail.png"],
+    }
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: payload)
+
+    result = CliRunner().invoke(main, ["status", "T1"])
+
+    assert result.exit_code == 0, result.output
+    assert "Visual evidence: 2 paired (3 before, 2 after)" in result.output
+
+
+def test_status_text_handles_malformed_visual_evidence_lists(local_cli, monkeypatch):
+    payload = local_cli.workflow.status("T1")
+    payload["visual_evidence"] = {
+        "paired_files": 1,
+        "before_files": "abc",
+        "after_files": {"k": "v"},
+    }
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: payload)
+
+    result = CliRunner().invoke(main, ["status", "T1"])
+
+    assert result.exit_code == 0, result.output
+    assert "Visual evidence: 0 paired (0 before, 0 after)" in result.output
+
+
+def test_integrate_queue_json_success_and_failure_exit_codes(local_cli, monkeypatch):
+    from machinist.integration_queue import QueueDrainResult
+
+    progress_flags: list[bool] = []
+
+    def fake_workflow(config, root, *, progress=True):
+        progress_flags.append(progress)
+        return local_cli.workflow
+
+    monkeypatch.setattr("machinist.local_cli._workflow", fake_workflow)
+
+    # Success with integrated tasks and one skipped elevated task.
+    success_result = QueueDrainResult(
+        integrated=("T1", "T3"),
+        skipped_elevated=(("T2", "Risk: ELEVATED (1 tripwire: protected_path [a])"),),
+        failed=(),
+    )
+    monkeypatch.setattr(
+        local_cli.workflow,
+        "integrate_queue",
+        lambda *, ack_elevated=False, keep_going=False: success_result,
+        raising=False,
+    )
+    ok = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    assert ok.exit_code == 0, ok.stderr
+    assert ok.stderr == ""
+    assert json.loads(ok.stdout) == {
+        "schema_version": 1,
+        "integrated": ["T1", "T3"],
+        "skipped_elevated": [
+            {
+                "task_id": "T2",
+                "reason": "Risk: ELEVATED (1 tripwire: protected_path [a])",
+            }
+        ],
+        "failed": [],
+    }
+
+    # Empty queue with --json still prints structured JSON rather than prose.
+    empty_result = QueueDrainResult(integrated=(), skipped_elevated=(), failed=())
+    monkeypatch.setattr(
+        local_cli.workflow,
+        "integrate_queue",
+        lambda *, ack_elevated=False, keep_going=False: empty_result,
+        raising=False,
+    )
+    empty = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    assert empty.exit_code == 0, empty.stderr
+    assert json.loads(empty.stdout) == {
+        "schema_version": 1,
+        "integrated": [],
+        "skipped_elevated": [],
+        "failed": [],
+    }
+
+    # Failed task prints structured JSON on stdout and exits 1.
+    failed_result = QueueDrainResult(
+        integrated=("T1",),
+        skipped_elevated=(),
+        failed=(("T2", "rebase conflicted on: shared.py"),),
+    )
+    monkeypatch.setattr(
+        local_cli.workflow,
+        "integrate_queue",
+        lambda *, ack_elevated=False, keep_going=False: failed_result,
+        raising=False,
+    )
+    failed = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    assert failed.exit_code == 1
+    assert failed.stderr == ""
+    assert json.loads(failed.stdout) == {
+        "schema_version": 1,
+        "integrated": ["T1"],
+        "skipped_elevated": [],
+        "failed": [{"task_id": "T2", "error": "rebase conflicted on: shared.py"}],
+    }
+    assert progress_flags == [False, False, False]
+
+
+def test_integrate_single_json_prints_status_and_never_prompts_tty(
+    local_cli, monkeypatch
+):
+    progress_flags: list[bool] = []
+
+    def fake_workflow(config, root, *, progress=True):
+        progress_flags.append(progress)
+        return local_cli.workflow
+
+    monkeypatch.setattr("machinist.local_cli._workflow", fake_workflow)
+    expected_status = {
+        "id": "T1",
+        "title": "Improve recovery",
+        "state": "integrated",
+        "spec_sha": SHA,
+        "candidate_sha": "b" * 40,
+        "risk": {
+            "schema_version": 1,
+            "tier": "standard",
+            "diff_lines": 2,
+            "files_changed": 1,
+            "tripwires": [],
+        },
+    }
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: expected_status)
+
+    ok = CliRunner().invoke(main, ["integrate", "T1", "--json"])
+    assert ok.exit_code == 0, ok.stderr
+    assert ok.stderr == ""
+    assert json.loads(ok.stdout) == expected_status
+    assert local_cli.events == [("integrate", "T1")]
+
+    # With interactive TTY + --json + elevated risk, click.confirm must never run.
+    local_cli.workflow.config = MachinistConfig.model_validate(
+        {"risk_policy": {"require_elevated_ack": True}}
+    )
+    elevated_risk = {
+        "schema_version": 1,
+        "tier": "elevated",
+        "diff_lines": 12,
+        "files_changed": 1,
+        "tripwires": [{"rule": "max_diff_lines", "limit": 5, "actual": 12}],
+    }
+    monkeypatch.setattr(
+        local_cli.workflow,
+        "status",
+        lambda task_id: {**expected_status, "risk": elevated_risk},
+    )
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: True)
+    monkeypatch.setattr(
+        "machinist.local_cli.click.confirm",
+        lambda *a, **k: pytest.fail("click.confirm must not be called with --json"),
+    )
+
+    def fail_elevated(task_id, **kwargs):
+        assert "confirm_elevated" not in kwargs
+        raise LocalWorkflowError(
+            "Risk: ELEVATED (1 tripwire: max_diff_lines [12 > 5]). "
+            "Rebased diff is elevated risk and requires explicit acknowledgement: "
+            "rerun 'machinist integrate T1 --rebase --ack-elevated'."
+        )
+
+    monkeypatch.setattr(local_cli.workflow, "integrate", fail_elevated)
+    refused = CliRunner().invoke(main, ["integrate", "T1", "--rebase", "--json"])
+    assert refused.exit_code == 1
+    assert refused.stdout == ""
+    assert "--ack-elevated" in refused.stderr
+    assert progress_flags == [False, False]
+
+
+def test_integrate_single_tty_threads_confirm_elevated_callback(local_cli, monkeypatch):
+    local_cli.workflow.config = MachinistConfig.model_validate(
+        {"risk_policy": {"require_elevated_ack": True}}
+    )
+    standard_status = {
+        "id": "T1",
+        "title": "Improve recovery",
+        "state": "ready to integrate",
+        "spec_sha": SHA,
+        "candidate_sha": "b" * 40,
+        "risk": {
+            "schema_version": 1,
+            "tier": "standard",
+            "diff_lines": 2,
+            "files_changed": 1,
+            "tripwires": [],
+        },
+    }
+    elevated_risk = {
+        "schema_version": 1,
+        "tier": "elevated",
+        "diff_lines": 12,
+        "files_changed": 1,
+        "tripwires": [{"rule": "max_diff_lines", "limit": 5, "actual": 12}],
+    }
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: standard_status)
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: True)
+    seen_prompts: list[str] = []
+
+    def fake_confirm(text, default=False):
+        seen_prompts.append(text)
+        assert default is False
+        return True
+
+    monkeypatch.setattr("machinist.local_cli.click.confirm", fake_confirm)
+
+    def integrate_with_callback(task_id, *, rebase=False, confirm_elevated=None):
+        assert rebase is True
+        assert confirm_elevated is not None
+        assert confirm_elevated(elevated_risk) is True
+        return local_cli.task
+
+    monkeypatch.setattr(local_cli.workflow, "integrate", integrate_with_callback)
+    result = CliRunner().invoke(main, ["integrate", "T1", "--rebase"])
+    assert result.exit_code == 0, result.output
+    assert "Risk: ELEVATED" in result.output
+    assert seen_prompts == ["Acknowledge elevated risk and integrate T1?"]
+
+
+def _init_git_repo(repo: Path) -> str:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "init", "-b", "main", str(repo)],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.useConfigOnly", "true"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "Test User"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "maintenance.auto", "false"],
+        check=True,
+    )
+    (repo / "README.md").write_text("test repository\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-qm", "initial"],
+        check=True,
+        capture_output=True,
+    )
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _configure_local_workshops(repo: Path, workshop_root: Path) -> tuple[Path, Path]:
+    from machinist.config import load_config
+    from machinist.local_workspace import LocalWorkspace
+
+    head = _init_git_repo(repo)
+    local_dir = repo / ".machinist/runs/local"
+    local_dir.mkdir(parents=True)
+    config_path = local_dir / "config.yaml"
+    config_path.write_text(
+        "version: 1\n"
+        f"workspace:\n  root: {workshop_root}\n"
+        "tests:\n  command: pytest\n"
+        "review:\n  enabled: true\n"
+        "github:\n  spec_source: local\n  manage_workflows: false\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    workspace = LocalWorkspace(repo, config.workspace)
+    return (
+        workspace.provision("task-1-spec", "agent/task-1", head, attempt=1),
+        workspace.provision("task-2-execute", "agent/task-2", head, attempt=1),
+    )
+
+
+def test_clean_json_unconfigured_git_repo_vs_non_git_vs_removal(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    listed = runner.invoke(main, ["clean", "--json"])
+    assert listed.exit_code == 0, listed.stderr
+    assert listed.stderr == ""
+    assert json.loads(listed.stdout) == {
+        "schema_version": 1,
+        "action": "list",
+        "configured": False,
+        "workspaces": [],
+        "removed": [],
+    }
+
+    plain = runner.invoke(main, ["clean"])
+    assert plain.exit_code == 1
+
+    for args in (
+        ["clean", "--all", "--json"],
+        ["clean", "T1", "--json"],
+        ["clean", "--issue", "7", "--json"],
+    ):
+        removed = runner.invoke(main, args)
+        assert removed.exit_code == 1, args
+        assert removed.stdout == "", args
+        assert removed.stderr != "", args
+
+    non_git = tmp_path / "not-a-repo"
+    non_git.mkdir()
+    monkeypatch.chdir(non_git)
+    outside = runner.invoke(main, ["clean", "--json"])
+    assert outside.exit_code == 1
+    assert outside.stdout == ""
+    assert "Git working tree" in outside.stderr
+
+
+def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
+    tmp_path, monkeypatch
+):
+    repo = tmp_path / "repo"
+    first, second = _configure_local_workshops(repo, tmp_path / "workshops")
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    expected_first = {
+        "kind": "task",
+        "id": "T1",
+        "path": str(first),
+        "claimed": False,
+    }
+    expected_second = {
+        "kind": "task",
+        "id": "T2",
+        "path": str(second),
+        "claimed": False,
+    }
+
+    listed = runner.invoke(main, ["clean", "--json"])
+    assert listed.exit_code == 0, listed.stderr
+    assert listed.stderr == ""
+    assert json.loads(listed.stdout) == {
+        "schema_version": 1,
+        "action": "list",
+        "configured": True,
+        "workspaces": [expected_first, expected_second],
+        "removed": [],
+    }
+
+    claimed_task: set[int] = {1}
+    monkeypatch.setattr(
+        "machinist.cli.TaskLifecycle.claim_held",
+        lambda self, issue: issue in claimed_task,
+    )
+
+    listed_claimed = runner.invoke(main, ["clean", "--json"])
+    assert listed_claimed.exit_code == 0, listed_claimed.stderr
+    assert json.loads(listed_claimed.stdout) == {
+        "schema_version": 1,
+        "action": "list",
+        "configured": True,
+        "workspaces": [{**expected_first, "claimed": True}, expected_second],
+        "removed": [],
+    }
+
+    refused_one = runner.invoke(main, ["clean", "T1", "--json", "--force"])
+    assert refused_one.exit_code == 1
+    assert refused_one.stdout == ""
+    assert "claimed" in refused_one.stderr
+    assert first.exists()
+
+    refused_all = runner.invoke(main, ["clean", "--all", "--json", "--force"])
+    assert refused_all.exit_code == 1
+    assert refused_all.stdout == ""
+    assert "T1" in refused_all.stderr
+    assert first.exists() and second.exists()
+
+    claimed_task.clear()
+
+    removed_one = runner.invoke(main, ["clean", "T1", "--json", "--force"])
+    assert removed_one.exit_code == 0, removed_one.stderr
+    assert removed_one.stderr == ""
+    assert json.loads(removed_one.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [expected_first],
+        "removed": [expected_first],
+    }
+    assert not first.exists()
+    assert second.exists()
+
+    missing_one = runner.invoke(main, ["clean", "T1", "--json", "--force"])
+    assert missing_one.exit_code == 0, missing_one.stderr
+    assert json.loads(missing_one.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [],
+        "removed": [],
+    }
+
+    removed_all = runner.invoke(main, ["clean", "--all", "--json", "--force"])
+    assert removed_all.exit_code == 0, removed_all.stderr
+    assert removed_all.stderr == ""
+    assert json.loads(removed_all.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [expected_second],
+        "removed": [expected_second],
+    }
+    assert not second.exists()
+
+    empty_list = runner.invoke(main, ["clean", "--json"])
+    assert empty_list.exit_code == 0, empty_list.stderr
+    assert json.loads(empty_list.stdout) == {
+        "schema_version": 1,
+        "action": "list",
+        "configured": True,
+        "workspaces": [],
+        "removed": [],
+    }
+
+    empty_remove = runner.invoke(main, ["clean", "--all", "--json"])
+    assert empty_remove.exit_code == 0, empty_remove.stderr
+    assert json.loads(empty_remove.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [],
+        "removed": [],
+    }
+
+
+def test_clean_json_lists_and_removes_legacy_issue_workshops(tmp_path, monkeypatch):
+    from machinist.config import load_config
+    from machinist.workspace import Workspace
+
+    repo = tmp_path / "repo"
+    origin = tmp_path / "origin.git"
+    _init_git_repo(repo)
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(origin)],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(origin)],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "-u", "origin", "main"],
+        check=True,
+        capture_output=True,
+    )
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+    init_res = runner.invoke(main, ["init", "--no-workflows"])
+    assert init_res.exit_code == 0, init_res.stderr
+    config_path = repo / "machinist.yaml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            "root: ~/.machinist/workspaces",
+            f"root: {tmp_path / 'legacy-workshops'}",
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    ws = Workspace(repo, config.workspace).provision(
+        "issue-7", "agent/issue-7", "origin/main"
+    )
+    expected = {"kind": "issue", "id": "#7", "path": str(ws), "claimed": False}
+
+    listed = runner.invoke(main, ["clean", "--json"])
+    assert listed.exit_code == 0, listed.stderr
+    assert json.loads(listed.stdout) == {
+        "schema_version": 1,
+        "action": "list",
+        "configured": True,
+        "workspaces": [expected],
+        "removed": [],
+    }
+
+    removed = runner.invoke(main, ["clean", "--issue", "7", "--json", "--force"])
+    assert removed.exit_code == 0, removed.stderr
+    assert json.loads(removed.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [expected],
+        "removed": [expected],
+    }
+    assert not ws.exists()
+
+
+def test_amend_feedback_file_stdin(local_cli, tmp_path):
+    runner = CliRunner()
+
+    ok = runner.invoke(
+        main,
+        ["amend", "T1", "--feedback-file", "-"],
+        input="Add edge-case test",
+    )
+    assert ok.exit_code == 0, ok.stderr
+    assert local_cli.events == [("amend", "T1", "Add edge-case test")]
+
+    local_cli.events.clear()
+    for bad_input in (
+        "",
+        "   \n\t  ",
+        b"bad\x00input",
+        b"\xff\xfe",
+        b"x" * (MAX_FEEDBACK_FILE_BYTES + 1),
+    ):
+        failed = runner.invoke(
+            main,
+            ["amend", "T1", "--feedback-file", "-"],
+            input=bad_input,
+        )
+        assert failed.exit_code != 0, repr(bad_input[:20])
+        assert local_cli.events == [], repr(bad_input[:20])
+
+    too_large = runner.invoke(
+        main,
+        ["amend", "T1", "--feedback-file", "-"],
+        input=b"x" * (MAX_FEEDBACK_FILE_BYTES + 1),
+    )
+    assert too_large.exit_code == 2
+    assert "feedback from stdin is too large" in too_large.stderr
+    assert local_cli.events == []
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret feedback", encoding="utf-8")
+    link = tmp_path / "feedback-link.txt"
+    link.symlink_to(outside)
+    symlink_res = runner.invoke(main, ["amend", "T1", "--feedback-file", str(link)])
+    assert symlink_res.exit_code != 0
+    assert "could not safely read" in symlink_res.stderr
+    assert "secret feedback" not in symlink_res.output
+    assert local_cli.events == []
+
+    missing_res = runner.invoke(
+        main, ["amend", "T1", "--feedback-file", str(tmp_path / "missing.txt")]
+    )
+    assert missing_res.exit_code == 1
+    assert "could not safely read" in missing_res.stderr
+    assert local_cli.events == []
+
+    real_file = tmp_path / "feedback.txt"
+    real_file.write_text("Tighten error wording", encoding="utf-8")
+    file_ok = runner.invoke(main, ["amend", "T1", "--feedback-file", str(real_file)])
+    assert file_ok.exit_code == 0, file_ok.stderr
+    assert local_cli.events == [("amend", "T1", "Tighten error wording")]

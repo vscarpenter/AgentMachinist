@@ -1,5 +1,95 @@
 # Changelog
 
+## Unreleased
+
+### Bug fixes
+
+- **B1 — Local gate migration deadlock:** `machinist config set --local` now
+  clears legacy `tests.command` before validating when setting
+  `verification.gates` to a non-empty list, and symmetrically clears an empty or
+  sole `legacy-tests` gate list when setting `tests.command` to a non-empty
+  command. Custom named gates are never silently cleared.
+- **B2 — Effective base SHA after `retry --onto-head`:** added
+  `effective_base_sha(task)` (`task.onto_base_sha or task.base_sha`) and used
+  it consistently across `integrate` / `integrate --queue`, `status` risk
+  evaluation, `inspect` risk and diffs (`task_changes.base_sha`), publication PR
+  diffstats, and visual evidence `before` capture. Top-level `base_sha` still
+  reports the immutable original Task base.
+- **B3 — `inspect T1` for integrated and `needs_human` Tasks:** integrated Tasks
+  remain inspectable after their Task branch is deleted or moved (verifying the
+  reviewed candidate commit object still exists and evaluating risk on
+  `(reverified_base_sha, rebased_sha)` when rebased). Escalated `needs_human`
+  Tasks remain inspectable without crashing in `ready_candidate(...)`, keep
+  `candidate.reviewed` set to `false`, and preserve failed rework Execute
+  `verification` reports when `approved_sha == task.spec_sha`.
+- **B4 — Unconfigured `status --local --json` and local Tasks in `status --all`:**
+  in a repository with neither `machinist.yaml`, saved local settings, nor
+  legacy `.machinist/runs/` artifacts, `machinist status --local --json` now
+  returns `{"configured": false, "tasks": []}`. `machinist status --all` now
+  discovers read-only local Task summaries (`local_configured`, `local_tasks`,
+  `local_error`) alongside legacy `report`, with `ok` reflecting both `error`
+  and `local_error`.
+- **B5 — Rebased local integrations in `reporting.py`:** `_local_delivery` now
+  counts rebased integrations where `status == "integrated"` with a 40-char
+  `integrated_sha` or `observed_sha`, while remaining compatible with legacy
+  pre-0.24 records lacking `status`.
+- **B6 — Interactive post-rebase elevated-risk confirmation:** when
+  `machinist integrate T1 --rebase` escalates a candidate to `elevated` risk
+  with `require_elevated_ack: true`, interactive TTY runs prompt for
+  confirmation via `confirm_elevated`. Non-interactive and `--json` runs still
+  require `--ack-elevated`, and `integrate --queue` continues skipping
+  elevated-risk Tasks unless `--ack-elevated` is explicitly passed.
+
+### Additive CLI contracts and commands
+
+- **C1 — Enriched `inspect T1 --json` and `status --json` (`schema_version: 1`):**
+  `inspect T1 --json` adds `onto_base_sha`, `source`, `approval`, `rework`,
+  `visual_evidence`, `integration` (with bounded `conflicting_paths` and
+  formatted nested `verification_report`), `publication`, and bounded `rounds`.
+  Malformed Review JSON now projects an incomplete `review` object
+  (`completed: false`, `criteria: []`, `verdict: "NEEDS_HUMAN"`,
+  `review_parse_status: "invalid"`, `override_reasons`, `missing_criteria`)
+  instead of `null`.
+  Human `inspect` adds concise `Rework`, `Visual evidence`, and `Integration`
+  lines. `status T1 --json` adds `onto_base_sha` and `source`, and human
+  `status` adds a one-line `Visual evidence` summary when present.
+- **C2 — Structured `doctor --local --json`:** `DoctorCheck` adds optional
+  sanitized `fix_hint` on every check dict in `DoctorReport.to_dict()` (populated
+  for every `FAIL` check). `run_local_doctor` always emits a top-level
+  `detected` object (`config_source`, `harness`, `test_command`, `gates`,
+  `screenshot_cmd`) and runs the read-only `screenshot_cmd` PATH availability
+  probe whenever `evidence.screenshot_cmd` is configured (without requiring
+  `--run-gates` or `--fresh-workshop`).
+- **C3 — `integrate [--queue] --json`:** `machinist integrate T1 --json` prints
+  the updated `status T1 --json` payload (never prompting interactively).
+  `machinist integrate --queue --json` emits `schema_version: 1`, `integrated`,
+  `skipped_elevated`, and `failed`, exiting `1` after printing JSON when
+  `failed` is non-empty.
+- **C4 — `clean --json`:** emits `schema_version: 1`, `action` (`"list"` or
+  `"remove"`), `configured`, `workspaces` (with `kind`, `id`, `path`,
+  `claimed`), and `removed`. Read-only `machinist clean --json` returns
+  `configured: false` with empty lists and exit `0` when unconfigured; removal
+  and non-JSON calls retain existing `ConfigError` handling.
+- **C5 — `machinist harnesses [--json]`:** new read-only discovery command
+  listing built-in adapters in canonical order (`claude-code`, `codex`,
+  `opencode`, `pi`, `goose`) followed by healthy `agentmachinist.harnesses.v1`
+  plugins sorted alphabetically, with `default_command`, `executable_path`,
+  `installed`, `auto_select`, `phases`, `spec_custody`, `supports_ci_spec`,
+  `documentation_url`, and isolated `plugin_failures`. Never executes any
+  Harness binary.
+- **C6 — `kaizen close`, 1-based index, and JSON output:** added stable 1-based
+  `index` to `KaizenEntry.as_dict()` and `#<index>` prefixes in plain-text
+  `kaizen list`. Added `machinist kaizen add --json` and
+  `machinist kaizen close (--index N | --task T1 [--station S]) [--json]`,
+  updating only the targeted entry in `.machinist/kaizen.md` without staging or
+  committing.
+- **C7 — `config validate --local` and `amend --feedback-file -`:** added
+  `--local` (mutually exclusive with `--path`) to `machinist config validate`,
+  validating both `MachinistConfig` schema and local invariants using the shared
+  `ConfigValidationResult` JSON shape. `machinist amend --feedback-file -` now
+  reads bounded UTF-8 feedback from stdin with the same size, UTF-8, NUL, and
+  non-empty checks as regular files.
+
 ## 0.24.0 — 2026-12-12
 
 - Evidence-first PR/MR packaging and visual diff hooks (Deterministic Factory

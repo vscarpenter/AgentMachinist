@@ -1,7 +1,12 @@
 # Harness support matrix
 
 AgentMachinist 0.24.0 includes five built-in adapters, including Goose, and
-discovers installed v1 plugins. The guided local workflow requires executable adapters for all three
+discovers installed v1 plugins. Run `machinist harnesses` (or
+`machinist harnesses --json`) to list built-in adapters in canonical order and
+healthy `agentmachinist.harnesses.v1` plugins sorted alphabetically — including
+`default_command`, `executable_path`, `installed`, `auto_select`, supported
+`phases`, `spec_custody`, `supports_ci_spec`, `documentation_url`, and any
+isolated `plugin_failures` — without executing any Harness binary. The guided local workflow requires executable adapters for all three
 Phases; the first-run selector accepts a full-pipeline adapter. Phase profiles
 may subsequently select different supported adapters. “Spec and Review control”
 describes adapter arguments; the controller also checks repository custody and
@@ -217,6 +222,9 @@ machinist doctor
 The compatibility rows execute `--help` against the configured Spec and Execute
 argv, plus Review when enabled, without starting a Harness Task. If an argument
 changes, update the adapter, its exact argv test, this matrix, and the changelog together.
+Run `machinist harnesses` (or `machinist harnesses --json`) to inspect all
+built-in and installed plugin Harnesses without executing any binary.
+
 Plain `doctor` reads root `machinist.yaml` and checks GitHub setup when that
 file exists; without it, plain `doctor` runs the local checks below. The
 `machinist doctor --local` option reads saved local settings or previews

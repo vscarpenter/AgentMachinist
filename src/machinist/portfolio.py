@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from machinist.lifecycle import TaskLifecycle
+from machinist.local_setup import load_local_config
+from machinist.local_tasks import LocalTaskStore
+from machinist.local_workflow import LocalWorkflow
 from machinist.observability import RunReport, build_run_report
 
 _SCHEMA_VERSION = 1
@@ -41,10 +44,13 @@ class RepositoryStatus:
     report: object | None = None
     error_type: str | None = None
     error: str | None = None
+    local_configured: bool = False
+    local_tasks: tuple[dict[str, Any], ...] = ()
+    local_error: str | None = None
 
     @property
     def ok(self) -> bool:
-        return self.error is None
+        return self.error is None and self.local_error is None
 
     def to_dict(self) -> dict[str, Any]:
         report = self.report
@@ -56,8 +62,13 @@ class RepositoryStatus:
             "ok": self.ok,
             "report": report,
             "error": (
-                None if self.ok else {"type": self.error_type, "message": self.error}
+                None
+                if self.error is None
+                else {"type": self.error_type, "message": self.error}
             ),
+            "local_configured": self.local_configured,
+            "local_tasks": list(self.local_tasks),
+            "local_error": self.local_error,
         }
 
 
@@ -269,18 +280,39 @@ def collect_local_status(
     status_loader = loader or _load_local_status
     results: list[RepositoryStatus] = []
     for path in registry.list():
+        report: object | None = None
+        error_type: str | None = None
+        error: str | None = None
         try:
             report = status_loader(path)
         except Exception as exc:  # noqa: BLE001 - one repo must not hide the others
-            results.append(
-                RepositoryStatus(
-                    path=path,
-                    error_type=type(exc).__name__,
-                    error=str(exc).strip() or type(exc).__name__,
+            error_type = type(exc).__name__
+            error = str(exc).strip() or type(exc).__name__
+        local_configured = (
+            path.is_dir()
+            and (path / ".machinist" / "runs" / "local" / "config.yaml").is_file()
+        )
+        local_tasks: tuple[dict[str, Any], ...] = ()
+        local_error: str | None = None
+        if local_configured:
+            try:
+                local_tasks = _load_local_tasks(path)
+            except Exception as exc:  # noqa: BLE001 - one repo must not hide the others
+                detail = str(exc).strip()
+                local_error = (
+                    f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
                 )
+        results.append(
+            RepositoryStatus(
+                path=path,
+                report=report,
+                error_type=error_type,
+                error=error,
+                local_configured=local_configured,
+                local_tasks=local_tasks,
+                local_error=local_error,
             )
-        else:
-            results.append(RepositoryStatus(path=path, report=report))
+        )
     return tuple(results)
 
 
@@ -288,3 +320,25 @@ def _load_local_status(path: Path) -> RunReport:
     if not path.is_dir():
         raise PortfolioError("registered repository no longer exists")
     return build_run_report(TaskLifecycle(path / ".machinist" / "runs"))
+
+
+def _load_local_tasks(path: Path) -> tuple[dict[str, Any], ...]:
+    config = load_local_config(path)
+    tasks = LocalTaskStore(path).list()
+    if not tasks:
+        return ()
+    workflow = LocalWorkflow(config, repo_root=path, progress=None)
+    summaries: list[dict[str, Any]] = []
+    for task in tasks:
+        snap = workflow.status(task.id)
+        risk = snap.get("risk")
+        summaries.append(
+            {
+                "id": snap["id"],
+                "title": snap["title"],
+                "state": snap["state"],
+                "next_action": snap["next_action"],
+                "risk_tier": risk.get("tier") if isinstance(risk, dict) else None,
+            }
+        )
+    return tuple(summaries)

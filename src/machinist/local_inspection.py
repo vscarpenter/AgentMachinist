@@ -37,8 +37,14 @@ from machinist.lifecycle import (
     RunStatus,
     TaskLifecycle,
 )
+from machinist.local_artifacts import build_task_rounds, read_task_json_artifact
 from machinist.local_setup import load_local_config
-from machinist.local_tasks import LocalTask, LocalTaskError, LocalTaskStore
+from machinist.local_tasks import (
+    LocalTask,
+    LocalTaskError,
+    LocalTaskStore,
+    effective_base_sha,
+)
 from machinist.local_workspace import LocalWorkspace
 from machinist.observability import build_run_report
 from machinist.phases.review import ReviewPhaseError, parse_review_report
@@ -47,6 +53,7 @@ from machinist.publication import PublicationError, ready_candidate
 from machinist.risk import evaluate_git_risk, format_risk_banner
 from machinist.transitions import classify_local_task, with_pending_cancellation
 from machinist.verification import GateStatus
+from machinist.visual_evidence import load_visual_evidence
 from machinist.workspace import Workspace, WorkspaceError
 
 _MAX_DIFF_BYTES = 2 * 1024 * 1024
@@ -56,6 +63,7 @@ _MAX_DIFF_CHARS = 40_000
 _MAX_ITEMS = 30
 _MAX_HISTORY = 50
 _MAX_SUMMARY_ITEMS = 8
+_FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
 
 
 class LocalInspectionError(Exception):
@@ -87,6 +95,8 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             ).requested(task.number),
             claim_held=claim_held,
         )
+        is_integrated = decision.state == "integrated"
+        is_needs_human = decision.state == "needs_human"
         workspace = LocalWorkspace(root, config.workspace)
         issues: list[str] = []
         spec = _saved_spec(task, records[Phase.SPEC], workspace, issues)
@@ -95,6 +105,15 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
         execute = records[Phase.EXECUTE]
         execute_evidence = (
             TaskEvidence.load(execute.evidence) if execute is not None else None
+        )
+        failed_rework_execute = (
+            is_needs_human
+            and _current_approval(task)
+            and execute is not None
+            and execute.status is RunStatus.FAILED
+            and execute_evidence is not None
+            and execute_evidence.approved_sha == task.spec_sha
+            and isinstance(execute.evidence.get("verification_report"), dict)
         )
         if (
             _current_approval(task)
@@ -117,29 +136,53 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             candidate["sha"] = task.candidate_sha
             if _bound_execute(task, execute) and spec["verified"]:
                 verification = _verification(execute, "execute")
+                candidate_ref_ok = False
                 if verification is None or verification["success"] is not True:
                     issues.append("Candidate has no successful Verification report.")
+                elif is_integrated:
+                    try:
+                        if (
+                            workspace.resolve_commit(task.candidate_sha)
+                            != task.candidate_sha
+                        ):
+                            issues.append("Integrated candidate commit is unavailable.")
+                        else:
+                            candidate_ref_ok = True
+                    except WorkspaceError as exc:
+                        issues.append(
+                            f"Cannot inspect the integrated candidate commit: {exc}"
+                        )
                 elif workspace.branch_sha(task.branch) != task.candidate_sha:
                     issues.append("Local candidate branch changed since Execute.")
                 else:
+                    candidate_ref_ok = True
+                if candidate_ref_ok:
                     candidate["verified"] = True
                     try:
                         diff, task_changes = _exact_diffs(root, workspace, task, config)
-                        risk = evaluate_git_risk(
+                        risk = _inspection_risk(
                             root,
                             workspace,
-                            base_sha=task.base_sha,
-                            spec_sha=task.spec_sha,
-                            candidate_sha=task.candidate_sha,
-                            task_spec_path=f".machinist/specs/task-{task.number}-spec.md",
-                            policy=config.risk_policy,
-                        ).as_dict()
+                            task,
+                            config,
+                            is_integrated=is_integrated,
+                        )
                     except WorkspaceError as exc:
                         issues.append(f"Cannot inspect the exact candidate diff: {exc}")
                     review = _exact_review(task, records[Phase.REVIEW], issues)
-                    if review is not None and not issues:
-                        ready_candidate(task, workspace, lifecycle)
+                    if review is None:
+                        review = _invalid_review(root, task, records[Phase.REVIEW])
+                    if (
+                        review is not None
+                        and review.get("completed") is True
+                        and not issues
+                        and not is_needs_human
+                    ):
+                        if not is_integrated:
+                            ready_candidate(task, workspace, lifecycle)
                         candidate["reviewed"] = True
+            elif failed_rework_execute:
+                verification = _verification(execute, "execute")
             else:
                 issues.append(
                     "Execute Evidence does not match this Spec and candidate."
@@ -164,13 +207,27 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                 )
         except LifecycleError:
             issues.append("Current Phase Evidence is corrupt or unavailable.")
-        expected_branch = task.candidate_sha if candidate["verified"] else task.spec_sha
-        if expected_branch and workspace.branch_sha(task.branch) != expected_branch:
+        expected_branch = (
+            task.candidate_sha
+            if candidate["verified"] or (failed_rework_execute and task.candidate_sha)
+            else task.spec_sha
+        )
+        if (
+            not is_integrated
+            and expected_branch
+            and workspace.branch_sha(task.branch) != expected_branch
+        ):
             issues.append("Local Task branch changed; inspect its commit history.")
             diff = None
             task_changes = None
             candidate["verified"] = False
-        if task.candidate_sha and candidate["reviewed"] and not issues:
+        if (
+            not is_integrated
+            and not is_needs_human
+            and task.candidate_sha
+            and candidate["reviewed"]
+            and not issues
+        ):
             ready_candidate(store.get(task.id), workspace, lifecycle)
 
         corrupt = [
@@ -236,17 +293,29 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             "title": _text(task.title, limit=500),
             "base_branch": _text(task.base_branch, limit=500),
             "base_sha": task.base_sha,
+            "onto_base_sha": task.onto_base_sha,
             "branch": _text(task.branch, limit=500),
             "objective": _text(task.body, limit=4_000),
             "state": state,
+            "source": _sanitize_source(task.source),
+            "approval": _sanitize_approval(task.approval),
             "spec": spec,
             "candidate": candidate,
             "diff": diff,
             "task_changes": task_changes,
             "risk": risk,
+            "rework": _sanitize_rework(task.rework),
+            "visual_evidence": _sanitize_visual_evidence(
+                load_visual_evidence(root, task.id)
+            ),
+            "integration": _sanitize_integration(task.integration),
+            "publication": _sanitize_publication(task.publication),
             "unplanned_paths": _unplanned_paths(spec, diff),
             "verification": verification,
             "review": review,
+            "rounds": _sanitize_rounds(
+                build_task_rounds(lifecycle, task)[-_MAX_HISTORY:]
+            ),
             "history": [
                 _attempt(record, lifecycle) for record in history[-_MAX_HISTORY:]
             ],
@@ -340,6 +409,19 @@ def render_local_inspection(
     review = payload["review"]
     if review is None:
         lines.append("No completed Review is bound to this exact candidate.")
+    elif (
+        review.get("completed") is False
+        or review.get("review_parse_status") == "invalid"
+    ):
+        if review.get("review_parse_status") == "invalid":
+            lines.append("Review incomplete (invalid review JSON).")
+        else:
+            lines.append("Review incomplete.")
+        if review.get("reviewed_sha"):
+            lines.append(f"Candidate commit: {review['reviewed_sha']}")
+        if review.get("verdict"):
+            lines.append(f"Verdict: {review['verdict']}")
+        lines.append(review["summary"])
     else:
         lines.append(f"Reviewed commit: {review['reviewed_sha']}")
         if review.get("verdict"):
@@ -412,13 +494,78 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
     risk = payload.get("risk")
     if isinstance(risk, dict):
         lines.append(format_risk_banner(risk))
+    rework = payload.get("rework")
+    if isinstance(rework, dict):
+        status = _summary_text(rework.get("status") or "unknown", limit=100)
+        if status == "needs_human":
+            reason = _summary_text(rework.get("reason") or "needs_human", limit=100)
+            summary = _summary_text(rework.get("summary") or "", limit=300)
+            lines.append(
+                f"Rework: needs_human ({reason}): {summary}"
+                if summary
+                else f"Rework: needs_human ({reason})"
+            )
+        elif (
+            rework.get("rounds_used") is not None
+            and rework.get("max_rounds") is not None
+        ):
+            lines.append(
+                f"Rework: {status} ({rework['rounds_used']}/{rework['max_rounds']} rounds used)"
+            )
+        else:
+            lines.append(f"Rework: {status}")
+    visual = payload.get("visual_evidence")
+    if isinstance(visual, dict):
+        paired = visual.get("paired_files")
+        before = visual.get("before_files")
+        after = visual.get("after_files")
+        paired_count = len(paired) if isinstance(paired, list) else 0
+        before_count = len(before) if isinstance(before, list) else 0
+        after_count = len(after) if isinstance(after, list) else 0
+        lines.append(
+            f"Visual evidence: {paired_count} paired "
+            f"({before_count} before, {after_count} after)"
+        )
+    integration = payload.get("integration")
+    if isinstance(integration, dict):
+        integ_status = _summary_text(integration.get("status") or "pending", limit=100)
+        conflicts = integration.get("conflicting_paths")
+        if isinstance(conflicts, list) and conflicts:
+            shown = ", ".join(
+                _summary_text(path, limit=200)
+                for path in conflicts[:_MAX_SUMMARY_ITEMS]
+            )
+            total = integration.get("conflicting_path_count", len(conflicts))
+            more = total - len(conflicts[:_MAX_SUMMARY_ITEMS])
+            lines.append(
+                f"Integration: {integ_status} (conflicts: {shown}"
+                + (f" and {more} more)" if more > 0 else ")")
+            )
+        elif integration.get("integrated_sha") or integration.get("observed_sha"):
+            sha = _summary_text(
+                integration.get("integrated_sha") or integration.get("observed_sha"),
+                limit=64,
+            )
+            lines.append(f"Integration: {integ_status} ({sha})")
+        elif isinstance(integration.get("verification_report"), dict):
+            outcome = (
+                "passed"
+                if integration["verification_report"].get("success") is True
+                else "failed"
+            )
+            lines.append(f"Integration: {integ_status} (rebased gates {outcome})")
+        else:
+            lines.append(f"Integration: {integ_status}")
     changes = payload["task_changes"]
     if changes is None:
         lines.append("Task changes: no verified candidate diff is available.")
     else:
         paths = changes["changed_files"][:_MAX_SUMMARY_ITEMS]
+        base_label = (
+            "replayed base" if payload.get("onto_base_sha") else "original base"
+        )
         lines.append(
-            f"Task changes (original base to candidate): {changes['changed_file_count']} files"
+            f"Task changes ({base_label} to candidate): {changes['changed_file_count']} files"
         )
         lines.extend(f"  {_summary_text(path, limit=200)}" for path in paths)
         if changes["changed_file_count"] > len(paths):
@@ -452,6 +599,19 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
     review = payload["review"]
     if review is None:
         lines.append("Independent Review: no completed exact-candidate report.")
+    elif (
+        review.get("completed") is False
+        or review.get("review_parse_status") == "invalid"
+    ):
+        detail = (
+            "invalid review JSON"
+            if review.get("review_parse_status") == "invalid"
+            else "not completed"
+        )
+        verdict_suffix = (
+            f" Verdict: {review['verdict']}." if review.get("verdict") else ""
+        )
+        lines.append(f"Independent Review: incomplete ({detail}).{verdict_suffix}")
     else:
         counts = review["severity_counts"]
         verdict_suffix = (
@@ -671,13 +831,58 @@ def _bound_execute(task: LocalTask, record: RunRecord | None) -> bool:
     )
 
 
+def _inspection_risk(
+    root: Path,
+    workspace: LocalWorkspace,
+    task: LocalTask,
+    config: MachinistConfig,
+    *,
+    is_integrated: bool,
+) -> dict[str, Any]:
+    task_spec_path = f".machinist/specs/task-{task.number}-spec.md"
+    if is_integrated and isinstance(task.integration, dict):
+        reverified_base = task.integration.get("reverified_base_sha")
+        rebased_sha = task.integration.get("rebased_sha")
+        if (
+            isinstance(reverified_base, str)
+            and _FULL_SHA.fullmatch(reverified_base)
+            and isinstance(rebased_sha, str)
+            and _FULL_SHA.fullmatch(rebased_sha)
+        ):
+            try:
+                return evaluate_git_risk(
+                    root,
+                    workspace,
+                    base_sha=reverified_base,
+                    spec_sha=None,
+                    candidate_sha=rebased_sha,
+                    task_spec_path=task_spec_path,
+                    policy=config.risk_policy,
+                ).as_dict()
+            except WorkspaceError:
+                if isinstance(task.risk_report, dict):
+                    return dict(task.risk_report)
+                raise
+    assert task.candidate_sha is not None
+    return evaluate_git_risk(
+        root,
+        workspace,
+        base_sha=effective_base_sha(task),
+        spec_sha=task.spec_sha,
+        candidate_sha=task.candidate_sha,
+        task_spec_path=task_spec_path,
+        policy=config.risk_policy,
+    ).as_dict()
+
+
 def _exact_diffs(
     root: Path, local: LocalWorkspace, task: LocalTask, config: MachinistConfig
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     assert task.spec_sha and task.candidate_sha
+    base_sha = effective_base_sha(task)
     # Resolution validates exact commit references through the Workshop's
     # custody boundary. Git receives no caller-supplied flags or external tools.
-    for sha in (task.base_sha, task.spec_sha, task.candidate_sha):
+    for sha in (base_sha, task.spec_sha, task.candidate_sha):
         if local.resolve_commit(sha) != sha:
             raise WorkspaceError("Task diff reference is not its exact commit")
     git = Workspace(
@@ -696,7 +901,7 @@ def _exact_diffs(
     names = git._git(root, *controls, "--name-only", "-z", *refs)
     raw = git._git(root, *controls, "--no-renames", *refs)
     changed_files = [name for name in names.split("\0") if name]
-    task_refs = (task.base_sha, task.candidate_sha, "--")
+    task_refs = (base_sha, task.candidate_sha, "--")
     task_names = git._git(root, *controls, "--name-only", "-z", *task_refs)
     task_files = [name for name in task_names.split("\0") if name]
     # Classified over every Task path, before the display list is trimmed.
@@ -714,7 +919,7 @@ def _exact_diffs(
         "command": shlex.join(["git", "diff", "--no-ext-diff", "--no-textconv", *refs]),
     }
     task_changes = {
-        "base_sha": task.base_sha,
+        "base_sha": base_sha,
         "candidate_sha": task.candidate_sha,
         "changed_files": [_text(name, limit=500) for name in task_files[:_MAX_ITEMS]],
         "changed_file_count": len(task_files),
@@ -730,6 +935,281 @@ def _exact_diffs(
     return diff, task_changes
 
 
+def _sanitize_fields(
+    data: dict[str, Any],
+    *,
+    str_limits: dict[str, int] | None = None,
+    int_keys: tuple[str, ...] = (),
+    float_keys: tuple[str, ...] = (),
+    nullable_str_limits: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, limit in (str_limits or {}).items():
+        value = data.get(key)
+        if isinstance(value, str):
+            result[key] = _text(value, limit=limit)
+    for key, limit in (nullable_str_limits or {}).items():
+        if key in data:
+            value = data[key]
+            if value is None:
+                result[key] = None
+            elif isinstance(value, str):
+                result[key] = _text(value, limit=limit)
+    for key in int_keys:
+        value = data.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            result[key] = value
+    for key in float_keys:
+        value = data.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            result[key] = value
+    return result
+
+
+def _sanitize_source(source: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(source, dict):
+        return None
+    return _sanitize_fields(
+        source,
+        str_limits={
+            "provider": 100,
+            "host": 255,
+            "repository": 500,
+            "url": 1_000,
+        },
+        int_keys=("number",),
+    )
+
+
+def _sanitize_approval(approval: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(approval, dict):
+        return None
+    return _sanitize_fields(
+        approval,
+        str_limits={
+            "repository": 500,
+            "task_id": 40,
+            "spec_sha": 64,
+            "replayed_from_spec_sha": 64,
+            "actor": 200,
+            "approved_at": 100,
+        },
+    )
+
+
+def _sanitize_rework(rework: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(rework, dict):
+        return None
+    result = _sanitize_fields(
+        rework,
+        str_limits={
+            "status": 100,
+            "reason": 200,
+            "summary": 2_000,
+            "retry_command": 500,
+            "last_fingerprint": 200,
+        },
+        int_keys=("rounds_used", "max_rounds"),
+    )
+    branches = rework.get("round_branches")
+    if isinstance(branches, list):
+        result["round_branches"] = [
+            _text(branch, limit=500)
+            for branch in branches[:_MAX_ITEMS]
+            if isinstance(branch, str)
+        ]
+    return result
+
+
+def _sanitize_visual_evidence(
+    manifest: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if not isinstance(manifest, dict):
+        return None
+    result = _sanitize_fields(
+        manifest,
+        str_limits={
+            "base_sha": 64,
+            "candidate_sha": 64,
+            "command": 1_000,
+            "before_dir": 500,
+            "after_dir": 500,
+            "captured_at": 100,
+        },
+        int_keys=("schema_version",),
+    )
+    for key in (
+        "before_files",
+        "after_files",
+        "paired_files",
+        "before_only",
+        "after_only",
+    ):
+        value = manifest.get(key)
+        if isinstance(value, list):
+            result[key] = [
+                _text(item, limit=500)
+                for item in value[:_MAX_ITEMS]
+                if isinstance(item, str)
+            ]
+    return result
+
+
+def _sanitize_integration(integration: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(integration, dict):
+        return None
+    result = _sanitize_fields(
+        integration,
+        str_limits={
+            "status": 100,
+            "base_branch": 500,
+            "base_sha": 64,
+            "target_base_sha": 64,
+            "reverified_base_sha": 64,
+            "candidate_sha": 64,
+            "rebased_sha": 64,
+            "integrated_sha": 64,
+            "observed_sha": 64,
+            "log_dir": 500,
+        },
+        float_keys=("duration_seconds",),
+    )
+    conflicts = integration.get("conflicting_paths")
+    if isinstance(conflicts, list):
+        str_conflicts = [path for path in conflicts if isinstance(path, str)]
+        result["conflicting_paths"] = [
+            _text(path, limit=500) for path in str_conflicts[:_MAX_ITEMS]
+        ]
+        result["conflicting_path_count"] = len(str_conflicts)
+    if "verification_report" in integration:
+        result["verification_report"] = _verification_from_report(
+            integration["verification_report"], phase="integration"
+        )
+    return result
+
+
+def _sanitize_publication(publication: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(publication, dict):
+        return None
+    return _sanitize_fields(
+        publication,
+        str_limits={
+            "provider": 100,
+            "host": 255,
+            "repository": 500,
+            "branch": 500,
+            "base_branch": 500,
+            "stage": 100,
+            "intended_sha": 64,
+            "published_sha": 64,
+            "url": 1_000,
+        },
+        nullable_str_limits={"expected_remote_sha": 64},
+        int_keys=("version", "change_number"),
+    )
+
+
+def _sanitize_rounds(rounds: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    sanitized: list[dict[str, Any]] = []
+    for item in rounds:
+        failing_gates = item.get("failing_gates")
+        failed_criteria = item.get("failed_criteria")
+        duration = item.get("duration_seconds")
+        sanitized.append(
+            {
+                "round": item["round"],
+                "implement_harness": _text(item["implement_harness"], limit=100)
+                if isinstance(item.get("implement_harness"), str)
+                else None,
+                "review_harness": _text(item["review_harness"], limit=100)
+                if isinstance(item.get("review_harness"), str)
+                else None,
+                "gate_status": _text(item["gate_status"], limit=40)
+                if isinstance(item.get("gate_status"), str)
+                else None,
+                "failing_gates": [
+                    _text(cmd, limit=500)
+                    for cmd in failing_gates[:_MAX_ITEMS]
+                    if isinstance(cmd, str)
+                ]
+                if isinstance(failing_gates, list)
+                else [],
+                "review_verdict": _text(item["review_verdict"], limit=40)
+                if isinstance(item.get("review_verdict"), str)
+                else None,
+                "failed_criteria": [
+                    _text(cid, limit=40)
+                    for cid in failed_criteria[:_MAX_ITEMS]
+                    if isinstance(cid, str)
+                ]
+                if isinstance(failed_criteria, list)
+                else [],
+                "duration_seconds": duration
+                if isinstance(duration, (int, float)) and not isinstance(duration, bool)
+                else None,
+            }
+        )
+    return sanitized
+
+
+def _invalid_review(
+    root: Path, task: LocalTask, record: RunRecord | None
+) -> dict[str, Any] | None:
+    if record is None or record.status is RunStatus.SUCCEEDED:
+        return None
+    if TaskEvidence.load(record.evidence).review_parse_status != "invalid":
+        return None
+    try:
+        raw = read_task_json_artifact(root, task.id, "review.json")
+    except LocalTaskError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    artifact_sha = raw.get("candidate_sha")
+    if not isinstance(artifact_sha, str) or artifact_sha != task.candidate_sha:
+        return None
+    raw_summary = raw.get("summary")
+    summary = (
+        raw_summary
+        if isinstance(raw_summary, str) and raw_summary.strip()
+        else "Review output could not be parsed as valid JSON."
+    )
+    raw_verdict = raw.get("verdict")
+    verdict = (
+        raw_verdict
+        if isinstance(raw_verdict, str) and raw_verdict.strip()
+        else "NEEDS_HUMAN"
+    )
+    override_reasons = raw.get("override_reasons")
+    missing_criteria = raw.get("missing_criteria")
+    return {
+        "completed": False,
+        "reviewed_sha": _text(artifact_sha, limit=64),
+        "summary": _text(summary, limit=2_000),
+        "criteria": [],
+        "findings": [],
+        "finding_count": 0,
+        "severity_counts": {"high": 0, "medium": 0, "low": 0},
+        "high_findings": [],
+        "verdict": _text(verdict, limit=40),
+        "override_reasons": [
+            _text(reason, limit=100)
+            for reason in override_reasons[:_MAX_ITEMS]
+            if isinstance(reason, str)
+        ]
+        if isinstance(override_reasons, list)
+        else ["invalid_review_json"],
+        "missing_criteria": [
+            _text(cid, limit=40)
+            for cid in missing_criteria[:_MAX_ITEMS]
+            if isinstance(cid, str)
+        ]
+        if isinstance(missing_criteria, list)
+        else [],
+        "review_parse_status": "invalid",
+    }
+
+
 def _verification(record: RunRecord | None, phase: str) -> dict[str, Any] | None:
     if record is None:
         return None
@@ -739,6 +1219,10 @@ def _verification(record: RunRecord | None, phase: str) -> dict[str, Any] | None
         if phase == "execute"
         else record.evidence.get("baseline_report")
     )
+    return _verification_from_report(report, phase=phase)
+
+
+def _verification_from_report(report: object, *, phase: str) -> dict[str, Any] | None:
     if not isinstance(report, dict):
         return None
     gates = report.get("gates")

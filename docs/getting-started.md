@@ -174,13 +174,17 @@ new Spec before fresh Approval. Local amendment is for a completed candidate.
 Once integration begins, start a new Task from the updated base instead.
 
 Local setup and the existing GitHub setup use separate configuration and run
-namespaces. `watch`, `queue`, `runs`, numeric `inspect 42`, `explain`, and portfolio
-`status --all` retain their legacy scope and do not manage or aggregate `T1`
-records. `inspect T1` selects the local plan, diff, checks, and Review.
+namespaces. `watch`, `queue`, `runs`, numeric `inspect 42`, and `explain`
+retain their legacy scope and do not manage `T1` records; portfolio
+`status --all` reads legacy runs and attaches read-only local Task summaries
+(`local_configured`, `local_tasks`, `local_error`). `inspect T1` selects the
+local plan, diff, checks, and Review (including integrated Tasks after branch
+deletion/move and `needs_human` Tasks).
 Plain `doctor` and `config` follow the root `machinist.yaml` when it
 exists and the local workflow otherwise. `clean` covers issue Workshops and local
 Task Workshops whenever their configuration exists, so `clean --all` removes both
-kinds in a mixed checkout. Aggregate `report` reads both namespaces by
+kinds in a mixed checkout (`clean --json` returns structured `list`/`remove`
+output). Aggregate `report` reads both namespaces by
 default; `--source local` selects foreground Tasks without
 root configuration. See the [command and storage
 boundaries](local-workflow.md#command-and-storage-boundaries) before operating
@@ -517,6 +521,7 @@ state here. Once the current head's Approval is recorded, run the amendment:
 ```sh
 machinist amend 42 --feedback "Keep the public API; add the missing edge-case test."
 # or: machinist amend 42 --feedback-file review-notes.txt
+# or: machinist amend 42 --feedback-file -   # reads bounded UTF-8 stdin
 ```
 
 Legacy GitHub amendment provisions a fresh Execute attempt from the approved
@@ -561,15 +566,21 @@ change that file explicitly:
 
 ```sh
 machinist config show --local
-machinist config validate --path .machinist/runs/local/config.yaml
+machinist config validate --local
+machinist config validate --local --json
 machinist config set tests.command "uv run pytest" --local
 ```
 
-Use `tests.command` only for the single-Gate form; if named Gates are present,
-edit `verification.gates` instead. Local loading additionally requires at least
-one required Gate, Review enabled, local Spec source, managed workflows off,
-telemetry endpoint unset, and an absolute Workshop root outside the repository.
-Generic `config validate` checks the shared schema, not all local constraints.
+Use `tests.command` for the single-Gate form or `verification.gates` for named
+Gates. When migrating via `config set --local`, setting `verification.gates` to
+a non-empty list clears legacy `tests.command` before validation, and setting
+`tests.command` to a non-empty command clears an empty or sole `legacy-tests`
+Gate list without touching custom named Gates. Local loading additionally
+requires at least one required Gate, Review enabled, local Spec source, managed
+workflows off, telemetry endpoint unset, and an absolute Workshop root outside
+the repository. `config validate --local` checks both the shared schema and
+those local constraints; generic `config validate` checks only the shared
+schema.
 The explicit `--path .machinist/runs/local/config.yaml` form remains available;
 `show --local` and `set ... --local` remove ambiguity in mixed checkouts.
 Changing `github.repo` does not choose a local publication target: that target
@@ -859,9 +870,9 @@ and a Spec declares a `(verify: screenshot)` criterion — or when you pass
 `--capture-evidence` to `machinist approve` or `machinist continue` — the
 controller captures before (`base_sha`) and after (`candidate_sha`) outputs in
 disposable Workshops under `.machinist/runs/local/<task>/evidence/{before,after}/`
-and shares them read-only with independent Review. `machinist doctor --local
---run-gates` verifies that a configured `screenshot_cmd` entry point is
-executable.
+and shares them read-only with independent Review. `machinist doctor --local`
+verifies that a configured `screenshot_cmd` entry point is executable without
+running it.
 
 `rework` enables opt-in bounded fresh-session
 rework (`max_rounds: 1..3`; default `0` preserves manual retry). It is mutually
@@ -982,7 +993,9 @@ contacting a forge; legacy GitHub Phases also check live remote branch changes. 
 Installed Python distributions may add a trusted adapter through the
 `agentmachinist.harnesses.v1` entry-point group. The entry-point name must
 match its lowercase adapter identifier; built-in names are reserved. Discovery
-isolates broken plugins and `doctor` reports their failures. See
+isolates broken plugins and `doctor` reports their failures. Run
+`machinist harnesses` or `machinist harnesses --json` to list built-in and
+plugin Harnesses without executing any binary. See
 [Harness support](harnesses.md) for the version-1 descriptor and CI contract.
 
 `harness.model` selects an adapter-specific model. `harness.extra_args` appends
@@ -1223,8 +1236,9 @@ machinist status --all --json
 
 To unregister a repository later, run `machinist repo remove /absolute/path/to/project`.
 
-Portfolio status reads local legacy issue-run Evidence without GitHub requests.
-It reports an unavailable repository alongside
+Portfolio status reads local legacy issue-run Evidence and read-only local
+Task summaries (`local_configured`, `local_tasks`, `local_error`) without
+GitHub requests. It reports an unavailable repository alongside
 healthy ones instead of failing the entire view.
 
 ## Troubleshooting

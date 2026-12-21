@@ -16,6 +16,7 @@ from machinist.local_tasks import LocalTask
 
 _DURATION = re.compile(r"^([1-9][0-9]*)([hdw])$")
 _EXCEPTION_TYPE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*):")
+_SHA = re.compile(r"^[0-9a-fA-F]{40}$")
 _TERMINAL = frozenset(
     {
         RunStatus.SUCCEEDED,
@@ -305,10 +306,7 @@ def _local_delivery(
         if not _has_reviewed_candidate(task, latest):
             continue
         counts["reviewed_candidates"] += 1
-        if task.integration and all(
-            task.integration.get(key) == task.candidate_sha
-            for key in ("candidate_sha", "observed_sha")
-        ):
+        if _is_integrated(task):
             counts["integrated"] += 1
         if (
             task.publication
@@ -317,6 +315,21 @@ def _local_delivery(
         ):
             counts["published"] += 1
     return counts
+
+
+def _is_integrated(task: LocalTask) -> bool:
+    integration = task.integration
+    if not isinstance(integration, dict):
+        return False
+    if integration.get("candidate_sha") != task.candidate_sha:
+        return False
+    if integration.get("status") == "integrated":
+        recorded = integration.get("integrated_sha") or integration.get("observed_sha")
+        return isinstance(recorded, str) and bool(_SHA.fullmatch(recorded))
+    return (
+        "status" not in integration
+        and integration.get("observed_sha") == task.candidate_sha
+    )
 
 
 def _has_reviewed_candidate(

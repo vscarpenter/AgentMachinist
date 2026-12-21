@@ -210,3 +210,126 @@ def test_git_root_probe_is_bounded(tmp_path):
 
     assert registry.add(repository) == repository.resolve()
     assert calls[0][1]["timeout"] == 10
+
+
+def _git_repo_with_commit(path):
+    repository = _git_repository(path)
+    for key, value in (
+        ("user.name", "Test Operator"),
+        ("user.email", "test@example.invalid"),
+        ("user.useConfigOnly", "true"),
+        ("maintenance.auto", "false"),
+    ):
+        subprocess.run(["git", "-C", str(repository), "config", key, value], check=True)
+    (repository / "README.md").write_text("seed\n")
+    subprocess.run(["git", "-C", str(repository), "add", "README.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repository), "commit", "-q", "-m", "init"], check=True
+    )
+    head = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return repository, head
+
+
+def test_default_status_reads_local_tasks_without_mutating_repository(tmp_path):
+    from machinist.local_tasks import LocalTaskStore
+
+    repository, head = _git_repo_with_commit(tmp_path / "project")
+    workshops = tmp_path / "workshops"
+    config_path = repository / ".machinist" / "runs" / "local" / "config.yaml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        "version: 1\n"
+        "harness:\n"
+        "  name: codex\n"
+        "tests:\n"
+        "  command: pytest\n"
+        "workspace:\n"
+        f"  root: {workshops}\n"
+        "review:\n"
+        "  enabled: true\n"
+        "github:\n"
+        "  spec_source: local\n"
+        "  manage_workflows: false\n"
+    )
+    LocalTaskStore(repository).create(
+        "Read-only check",
+        "Ensure portfolio does not mutate.",
+        base_branch="main",
+        base_sha=head,
+        branch_prefix="machinist/",
+    )
+    registry = PortfolioRegistry(tmp_path / "portfolio.json")
+    registry.add(repository)
+    before = {
+        path.relative_to(repository): path.stat().st_mtime_ns
+        for path in repository.rglob("*")
+        if path.is_file()
+    }
+
+    (status,) = collect_local_status(registry)
+    payload = status.to_dict()
+
+    assert status.ok
+    assert payload["error"] is None
+    assert payload["local_configured"] is True
+    assert payload["local_error"] is None
+    assert payload["local_tasks"][0]["id"] == "T1"
+    assert payload["local_tasks"][0]["title"] == "Read-only check"
+    after = {
+        path.relative_to(repository): path.stat().st_mtime_ns
+        for path in repository.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+
+
+def test_default_status_preserves_local_tasks_when_legacy_loader_fails(tmp_path):
+    from machinist.local_tasks import LocalTaskStore
+
+    repository, head = _git_repo_with_commit(tmp_path / "project")
+    workshops = tmp_path / "workshops"
+    config_path = repository / ".machinist" / "runs" / "local" / "config.yaml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        "version: 1\n"
+        "harness:\n"
+        "  name: codex\n"
+        "tests:\n"
+        "  command: pytest\n"
+        "workspace:\n"
+        f"  root: {workshops}\n"
+        "review:\n"
+        "  enabled: true\n"
+        "github:\n"
+        "  spec_source: local\n"
+        "  manage_workflows: false\n"
+    )
+    LocalTaskStore(repository).create(
+        "Still visible",
+        "Visible despite legacy failure.",
+        base_branch="main",
+        base_sha=head,
+        branch_prefix="machinist/",
+    )
+    registry = PortfolioRegistry(tmp_path / "portfolio.json")
+    registry.add(repository)
+
+    def fail_legacy(path):
+        raise RuntimeError("legacy runs corrupt")
+
+    (status,) = collect_local_status(registry, loader=fail_legacy)
+    payload = status.to_dict()
+
+    assert not status.ok
+    assert payload["error"] == {
+        "type": "RuntimeError",
+        "message": "legacy runs corrupt",
+    }
+    assert payload["local_configured"] is True
+    assert payload["local_error"] is None
+    assert payload["local_tasks"][0]["id"] == "T1"

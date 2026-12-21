@@ -29,6 +29,9 @@ from machinist.config import (
     strict_yaml_load,
 )
 from machinist.config_cli import (
+    ConfigValidationError,
+    ConfigValidationErrorKind,
+    ConfigValidationResult,
     render_starter_config,
     show_effective,
 )
@@ -62,7 +65,12 @@ from machinist.github import (
     GitHubError,
     PullRequest,
 )
-from machinist.harness import HarnessError, get_harness, get_harness_descriptor
+from machinist.harness import (
+    HarnessError,
+    get_harness,
+    get_harness_descriptor,
+    list_harness_inventory,
+)
 from machinist.init_wizard import (
     BUILT_IN_HARNESSES,
     HarnessChoice,
@@ -97,6 +105,7 @@ from machinist.local_config_cli import (
     local_config_path,
     set_local_value,
     show_local_effective,
+    validate_local_config,
 )
 from machinist.local_doctor import local_fix_hint_for_check_name, run_local_doctor
 from machinist.local_inspection import LocalInspectionError, render_local_inspection
@@ -580,7 +589,7 @@ _COMMAND_GROUPS: list[tuple[str, list[str]]] = [
     ),
     (
         "Readiness and settings",
-        ["rehearse", "doctor", "config", "update-check"],
+        ["rehearse", "doctor", "harnesses", "config", "update-check"],
     ),
     (
         "GitHub automation — optional",
@@ -1679,7 +1688,8 @@ def _doctor_fix_hints(
     return [
         f"  → fix ({check.name}): {hint}"
         for check in report.checks
-        if check.level is CheckLevel.FAIL and (hint := lookup(check.name))
+        if check.level is CheckLevel.FAIL
+        and (hint := check.fix_hint or lookup(check.name))
     ]
 
 
@@ -1774,6 +1784,33 @@ def update_check_command(timeout_seconds: int, as_json: bool) -> None:
         raise click.exceptions.Exit(1)
 
 
+@main.command("harnesses")
+@click.option("--json", "as_json", is_flag=True, help="Emit a machine-readable result.")
+def harnesses_command(as_json: bool) -> None:
+    """List built-in and plugin Harnesses without running any binary."""
+    payload = list_harness_inventory()
+    if as_json:
+        click.echo(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    for item in payload["harnesses"]:
+        origin = "built-in" if item["builtin"] else "plugin"
+        location = item["executable_path"] or "not on PATH"
+        phases = ", ".join(item["phases"])
+        details = [origin, phases, f"spec custody: {item['spec_custody']}"]
+        if not item["auto_select"]:
+            details.append("manual selection")
+        if not item["supports_ci_spec"]:
+            details.append("no CI spec")
+        click.echo(f"{item['name']}: {location} ({'; '.join(details)})")
+    if payload["plugin_failures"]:
+        click.echo("")
+        click.echo("Plugin load failures:")
+        for failure in payload["plugin_failures"]:
+            click.echo(
+                f"  {failure['entry_point']} ({failure['value']}): {failure['message']}"
+            )
+
+
 @main.group("config")
 def config_command() -> None:
     """Validate, inspect, and update saved workflow settings."""
@@ -1786,15 +1823,41 @@ _CONFIG_PATH_HELP = (
 
 @config_command.command("validate")
 @click.option("--path", type=click.Path(path_type=Path), help=_CONFIG_PATH_HELP)
+@click.option(
+    "--local",
+    "local_only",
+    is_flag=True,
+    help="Validate the saved settings used by local Tasks.",
+)
 @click.option("--json", "as_json", is_flag=True, help="Emit a machine-readable result.")
-def config_validate(path: Path | None, as_json: bool) -> None:
+def config_validate(path: Path | None, as_json: bool, local_only: bool = False) -> None:
     """Validate a config file without running a pipeline command."""
-    path = path or _default_config_path()
-    result = validate_config(path)
+    if local_only and path is not None:
+        raise click.UsageError("choose --local or --path, not both")
+    if local_only:
+        cwd = Path.cwd()
+        try:
+            root = find_repository_root(cwd)
+        except (ConfigError, OSError, ValueError) as exc:
+            result = ConfigValidationResult(
+                path=str(cwd),
+                error=ConfigValidationError(
+                    kind=ConfigValidationErrorKind.IO,
+                    path=str(cwd),
+                    message=str(exc),
+                ),
+            )
+        else:
+            result = validate_local_config(root)
+        display_path = _display_path(Path(result.path))
+    else:
+        path = path or _default_config_path()
+        result = validate_config(path)
+        display_path = _display_path(path)
     if as_json:
         click.echo(json.dumps(result.as_dict(), sort_keys=True))
     elif result.ok:
-        click.echo(f"{_display_path(path)} is valid.")
+        click.echo(f"{display_path} is valid.")
     else:
         assert result.error is not None
         click.echo(result.error.message, err=True)
@@ -2528,6 +2591,29 @@ def _read_feedback_file(path: Path) -> str:
             os.close(descriptor)
 
 
+def _read_feedback_stdin() -> str:
+    """Read bounded UTF-8 feedback text from standard input."""
+    try:
+        payload = sys.stdin.buffer.read(MAX_FEEDBACK_FILE_BYTES + 1)
+    except OSError as exc:
+        raise click.ClickException(
+            f"could not read feedback from stdin: {exc}"
+        ) from exc
+    if len(payload) > MAX_FEEDBACK_FILE_BYTES:
+        raise click.UsageError(
+            f"feedback from stdin is too large (maximum {MAX_FEEDBACK_FILE_BYTES} UTF-8 bytes)"
+        )
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeError as exc:
+        raise click.ClickException("feedback from stdin is not valid UTF-8") from exc
+    if "\x00" in text:
+        raise click.UsageError("feedback from stdin must not contain NUL bytes")
+    if not text.strip():
+        raise click.UsageError("operator feedback must contain non-whitespace text")
+    return text
+
+
 @main.command()
 @click.argument("target", required=False)
 @click.option(
@@ -2538,13 +2624,13 @@ def _read_feedback_file(path: Path) -> str:
 @click.option("--feedback", help="Bounded operator feedback for the amendment.")
 @click.option(
     "--feedback-file",
-    type=click.Path(path_type=Path, exists=True, dir_okay=False),
-    help="Read operator feedback from a UTF-8 file.",
+    type=str,
+    help="Read operator feedback from a UTF-8 file, or '-' for stdin.",
 )
 def amend(
     target: str | None,
     feedback: str | None,
-    feedback_file: Path | None,
+    feedback_file: str | None,
     task_target: str | None = None,
 ) -> None:
     """Rework a reviewed local candidate or a GitHub PR from explicit feedback."""
@@ -2556,7 +2642,11 @@ def amend(
     if (feedback is None) == (feedback_file is None):
         raise click.UsageError("provide exactly one of --feedback or --feedback-file")
     if feedback_file is not None:
-        feedback = _read_feedback_file(feedback_file)
+        feedback = (
+            _read_feedback_stdin()
+            if feedback_file == "-"
+            else _read_feedback_file(Path(feedback_file))
+        )
     assert feedback is not None
     if resolved_task is not None:
         amend_local(resolved_task, feedback)
@@ -2832,6 +2922,52 @@ def queue_show(as_json: bool) -> None:
         click.echo(f"  Deferred #{issue}: {entry['reason']}")
 
 
+def _clean_workspace_entry(
+    kind: str,
+    path: Path,
+    *,
+    repo_root: Path,
+    lifecycle: TaskLifecycle,
+    local_lifecycle: TaskLifecycle,
+) -> dict[str, Any]:
+    if kind == "issue":
+        number = _issue_from_workspace_path(repo_root, path)
+        label = f"#{number}" if number is not None else None
+        claimed = number is not None and lifecycle.claim_held(number)
+    else:
+        number = _task_from_workspace_path(repo_root, path)
+        label = f"T{number}" if number is not None else None
+        claimed = number is not None and local_lifecycle.claim_held(number)
+    return {
+        "kind": kind,
+        "id": label,
+        "path": str(path),
+        "claimed": claimed,
+    }
+
+
+def _emit_clean_json(
+    *,
+    action: str,
+    configured: bool,
+    workspaces: list[dict[str, Any]],
+    removed: list[dict[str, Any]],
+) -> None:
+    click.echo(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "action": action,
+                "configured": configured,
+                "workspaces": workspaces,
+                "removed": removed,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+
+
 @main.command()
 @click.argument("target", required=False)
 @click.option(
@@ -2852,12 +2988,14 @@ def queue_show(as_json: bool) -> None:
 @click.option(
     "--force", is_flag=True, help="Force removal of uncommitted or dirty workspaces."
 )
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
 def clean(
     target: str | None,
     issue_number: int | None,
     task_id: str | None,
     all_workspaces: bool,
     force: bool,
+    as_json: bool = False,
 ) -> None:
     """Remove retained or stale workspaces under workspace.root."""
     _, task_id = resolve_cli_target(target, task_id, allow_issue_number=False)
@@ -2874,6 +3012,20 @@ def clean(
         if (repo_root / ".machinist/runs/local/config.yaml").is_file():
             local_ws = LocalWorkspace(repo_root, load_local_config(repo_root).workspace)
         if legacy_ws is None and local_ws is None:
+            if (
+                as_json
+                and target is None
+                and task_id is None
+                and issue_number is None
+                and not all_workspaces
+            ):
+                _emit_clean_json(
+                    action="list",
+                    configured=False,
+                    workspaces=[],
+                    removed=[],
+                )
+                return
             raise ConfigError(_NO_CONFIGURATION)
         lifecycle = TaskLifecycle(repo_root / ".machinist/runs")
         local_lifecycle = TaskLifecycle(
@@ -2895,11 +3047,38 @@ def clean(
                 )
             targets = local_ws.list_task_workspaces(number)
             if not targets:
+                if as_json:
+                    _emit_clean_json(
+                        action="remove",
+                        configured=True,
+                        workspaces=[],
+                        removed=[],
+                    )
+                    return
                 click.echo(f"No workspace found for local Task {task_id}.")
                 return
-            for target in targets:
-                local_ws.remove_workspace(target, force=force)
-                click.echo(f"Removed workspace for {task_id} ({target}).")
+            entries = [
+                {
+                    "kind": "task",
+                    "id": task_id,
+                    "path": str(ws_path),
+                    "claimed": False,
+                }
+                for ws_path in targets
+            ]
+            removed: list[dict[str, Any]] = []
+            for ws_path, entry in zip(targets, entries, strict=True):
+                local_ws.remove_workspace(ws_path, force=force)
+                removed.append(entry)
+                if not as_json:
+                    click.echo(f"Removed workspace for {task_id} ({ws_path}).")
+            if as_json:
+                _emit_clean_json(
+                    action="remove",
+                    configured=True,
+                    workspaces=entries,
+                    removed=removed,
+                )
             return
 
         if issue_number is not None:
@@ -2913,12 +3092,42 @@ def clean(
                 )
             targets = legacy_ws.list_task_workspaces(f"issue-{issue_number}")
             if not targets:
-                target = legacy_ws.workspace_for_task(f"issue-{issue_number}")
-                click.echo(f"No workspace found for issue #{issue_number} ({target}).")
+                if as_json:
+                    _emit_clean_json(
+                        action="remove",
+                        configured=True,
+                        workspaces=[],
+                        removed=[],
+                    )
+                    return
+                ws_path = legacy_ws.workspace_for_task(f"issue-{issue_number}")
+                click.echo(f"No workspace found for issue #{issue_number} ({ws_path}).")
                 return
-            for target in targets:
-                legacy_ws.remove_workspace(target, force=force)
-                click.echo(f"Removed workspace for issue #{issue_number} ({target}).")
+            label = f"#{issue_number}"
+            entries = [
+                {
+                    "kind": "issue",
+                    "id": label,
+                    "path": str(ws_path),
+                    "claimed": False,
+                }
+                for ws_path in targets
+            ]
+            removed = []
+            for ws_path, entry in zip(targets, entries, strict=True):
+                legacy_ws.remove_workspace(ws_path, force=force)
+                removed.append(entry)
+                if not as_json:
+                    click.echo(
+                        f"Removed workspace for issue #{issue_number} ({ws_path})."
+                    )
+            if as_json:
+                _emit_clean_json(
+                    action="remove",
+                    configured=True,
+                    workspaces=entries,
+                    removed=removed,
+                )
             return
 
         # Each Workshop is removed by the Workspace kind that owns its marker.
@@ -2928,31 +3137,63 @@ def clean(
         if local_ws is not None:
             owned.extend(("task", path) for path in local_ws.list_workspaces())
         if not owned:
+            if as_json:
+                _emit_clean_json(
+                    action="remove" if all_workspaces else "list",
+                    configured=True,
+                    workspaces=[],
+                    removed=[],
+                )
+                return
             click.echo("No workspaces found for this repository.")
             return
 
+        entries = [
+            _clean_workspace_entry(
+                kind,
+                path,
+                repo_root=repo_root,
+                lifecycle=lifecycle,
+                local_lifecycle=local_lifecycle,
+            )
+            for kind, path in owned
+        ]
+
         if all_workspaces:
-            claimed: set[str] = set()
-            for kind, path in owned:
-                if kind == "issue":
-                    number = _issue_from_workspace_path(repo_root, path)
-                    if number is not None and lifecycle.claim_held(number):
-                        claimed.add(f"#{number}")
-                else:
-                    number = _task_from_workspace_path(repo_root, path)
-                    if number is not None and local_lifecycle.claim_held(number):
-                        claimed.add(f"T{number}")
+            claimed = {
+                entry["id"] for entry in entries if entry["claimed"] and entry["id"]
+            }
             if claimed:
                 raise LifecycleError(
                     "active Task Claims prevent cleanup for "
                     + ", ".join(sorted(claimed))
                 )
-            for kind, path in owned:
+            removed = []
+            for (kind, path), entry in zip(owned, entries, strict=True):
                 owner = legacy_ws if kind == "issue" else local_ws
                 assert owner is not None
                 owner.remove_workspace(path, force=force)
-                click.echo(f"Removed {path}")
+                removed.append(entry)
+                if not as_json:
+                    click.echo(f"Removed {path}")
+            if as_json:
+                _emit_clean_json(
+                    action="remove",
+                    configured=True,
+                    workspaces=entries,
+                    removed=removed,
+                )
+                return
             click.echo(f"Cleaned {len(owned)} workspace(s).")
+            return
+
+        if as_json:
+            _emit_clean_json(
+                action="list",
+                configured=True,
+                workspaces=entries,
+                removed=[],
+            )
             return
 
         click.echo(f"Found {len(owned)} workspace(s) for this repository:")
@@ -3116,6 +3357,20 @@ def inspect(target: str, offline: bool = False, as_json: bool = False) -> None:
         click.echo(f"  Corrupt runtime artifact: {artifact.path}", err=True)
 
 
+def _has_legacy_runs(root: Path) -> bool:
+    runs = root / ".machinist/runs"
+    try:
+        if runs.is_symlink():
+            return True
+        if not runs.exists():
+            return False
+        if not runs.is_dir():
+            return True
+        return any(entry.name != "local" for entry in runs.iterdir())
+    except OSError:
+        return True
+
+
 @main.command()
 @click.argument("task_id", required=False)
 @click.option(
@@ -3171,7 +3426,11 @@ def status(
             task_id, as_json=as_json, watch=watch_status, interval=status_interval
         )
         return
-    unconfigured = not (local_only or all_repositories) and not _root_config_present()
+    unconfigured = (
+        not all_repositories
+        and not _root_config_present()
+        and (not local_only or not _has_legacy_runs(Path.cwd()))
+    )
     if unconfigured and as_json:
         # A JSON client gets JSON, even before the first local Task exists.
         click.echo(json.dumps({"configured": False, "tasks": []}, sort_keys=True))
@@ -3206,11 +3465,27 @@ def status(
             return
         for item in statuses:
             click.echo(str(item.path))
-            if not item.ok:
+            if item.error is not None:
                 click.echo(f"  unavailable: {item.error_type}: {item.error}")
-                continue
-            for line in summarize_run_report(item.report):
-                click.echo(f"  {line}")
+            elif item.report is not None:
+                for line in summarize_run_report(item.report):
+                    click.echo(f"  {line}")
+            if item.local_error is not None:
+                click.echo(f"  local unavailable: {item.local_error}")
+            elif item.local_configured:
+                for task in item.local_tasks:
+                    tier = (
+                        f" [risk: {task['risk_tier']}]" if task.get("risk_tier") else ""
+                    )
+                    next_action = (
+                        f" — next: {task['next_action']}"
+                        if task.get("next_action")
+                        else ""
+                    )
+                    click.echo(
+                        f"  {task['id']} {task['state']}{tier}: "
+                        f"{task['title']}{next_action}"
+                    )
         return
     try:
         lifecycle = TaskLifecycle(Path(".machinist/runs"))

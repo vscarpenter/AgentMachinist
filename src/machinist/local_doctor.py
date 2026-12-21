@@ -5,14 +5,18 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
+from machinist import local_setup
 from machinist.config import (
+    CONFIG_FILENAME,
     MachinistConfig,
     VerificationGateConfig,
     WorkspaceConfig,
     WorkspaceStrategy,
+    harness_identifier,
 )
 from machinist.doctor import (
     _COMMAND_TIMEOUT_SECONDS,
@@ -24,6 +28,7 @@ from machinist.doctor import (
     _run_gate_readiness,
     _run_read_only,
     _verification_command_check,
+    _with_fix_hints,
     _workspace_writability_check,
     fix_hint_for_check_name,
 )
@@ -308,6 +313,64 @@ def _run_fresh_workshop_readiness(
         )
 
 
+def _empty_detected() -> dict[str, Any]:
+    return {
+        "config_source": None,
+        "harness": None,
+        "test_command": None,
+        "gates": [],
+        "screenshot_cmd": None,
+    }
+
+
+def _best_effort_detected(
+    root: Path, which: Callable[[str], str | None]
+) -> dict[str, Any]:
+    try:
+        harness = local_setup._select_harness(
+            local_setup.discover_harnesses(), None, which
+        )
+    except Exception:  # noqa: BLE001 - diagnostics keep fallback discovery best-effort
+        harness = None
+    try:
+        test_command = local_setup.detect_test_command(root, which=which)
+    except Exception:  # noqa: BLE001 - diagnostics keep fallback discovery best-effort
+        test_command = None
+    return {
+        "config_source": None,
+        "harness": harness,
+        "test_command": test_command,
+        "gates": [],
+        "screenshot_cmd": None,
+    }
+
+
+def _resolved_detected(
+    root: Path,
+    config: MachinistConfig,
+    gates: Sequence[VerificationGateConfig],
+    *,
+    saved: bool,
+) -> dict[str, Any]:
+    if saved:
+        config_source: str | None = "saved"
+    elif (root / CONFIG_FILENAME).is_file():
+        config_source = "root"
+    else:
+        config_source = "discovered"
+    required = [gate.command for gate in gates if gate.required]
+    return {
+        "config_source": config_source,
+        "harness": harness_identifier(config.harness_for("execute").name),
+        "test_command": required[0] if len(required) == 1 else None,
+        "gates": [
+            {"name": gate.name, "command": gate.command, "required": gate.required}
+            for gate in gates
+        ],
+        "screenshot_cmd": config.evidence.screenshot_cmd,
+    }
+
+
 def run_local_doctor(
     repo_root: Path,
     *,
@@ -326,15 +389,26 @@ def run_local_doctor(
     """
     root = Path(repo_root).expanduser().resolve()
     checks: list[DoctorCheck] = []
+
+    def finish(*, detected: dict[str, Any]) -> DoctorReport:
+        return DoctorReport(
+            _with_fix_hints(
+                checks,
+                lambda name: local_fix_hint_for_check_name(
+                    name, fresh_workshop=fresh_workshop
+                ),
+            ),
+            detected=detected,
+        )
+
     try:
         location = which("git")
     except Exception as exc:  # noqa: BLE001 - diagnostics aggregate PATH failures
         checks.append(DoctorCheck(CheckLevel.FAIL, "git", f"PATH lookup failed: {exc}"))
-        return DoctorReport(tuple(checks))
+        return finish(detected=_empty_detected())
     if not location:
-        return DoctorReport(
-            (DoctorCheck(CheckLevel.FAIL, "git", "git is not on PATH"),)
-        )
+        checks.append(DoctorCheck(CheckLevel.FAIL, "git", "git is not on PATH"))
+        return finish(detected=_empty_detected())
     checks.append(DoctorCheck(CheckLevel.PASS, "git", location))
 
     def bounded_runner(args, **kwargs):
@@ -357,7 +431,7 @@ def run_local_doctor(
                 or "current directory is not a Git working tree; run git init or change directory",
             )
         )
-        return DoctorReport(tuple(checks))
+        return finish(detected=_empty_detected())
     root = Path(result.stdout.strip()).resolve()
     checks.append(DoctorCheck(CheckLevel.PASS, "repository", str(root)))
     _add_local_git_checks(checks, workspace, root)
@@ -382,7 +456,7 @@ def run_local_doctor(
                     "skipped: local configuration is not ready",
                 )
             )
-        return DoctorReport(tuple(checks))
+        return finish(detected=_best_effort_detected(root, which))
 
     saved = (root / ".machinist/runs/local/config.yaml").is_file()
     checks.append(
@@ -412,10 +486,9 @@ def run_local_doctor(
         )
     )
     checks.append(_verification_command_check(gates, root, which))
-    if run_gates or fresh_workshop:
-        visual_check = probe_screenshot_command(config, root, which)
-        if visual_check is not None:
-            checks.append(visual_check)
+    visual_check = probe_screenshot_command(config, root, which)
+    if visual_check is not None:
+        checks.append(visual_check)
     if not run_gates and not fresh_workshop:
         checks.append(
             DoctorCheck(
@@ -449,4 +522,4 @@ def run_local_doctor(
         )
     else:
         checks.append(_run_gate_readiness(root, config, gates, gate_runner=gate_runner))
-    return DoctorReport(tuple(checks))
+    return finish(detected=_resolved_detected(root, config, gates, saved=saved))

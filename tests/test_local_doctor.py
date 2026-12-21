@@ -120,7 +120,7 @@ def test_pre_adoption_readiness_is_no_origin_no_task_no_writes_and_no_gates(repo
     assert tree(repo) == before
     assert git(repo, "remote") == ""
     assert not (repo / ".machinist").exists()
-    assert set(report.to_dict()) == {"ok", "checks"}
+    assert set(report.to_dict()) == {"ok", "checks", "detected"}
     assert all(local_fix_hint_for_check_name(check.name) for check in report.checks)
 
 
@@ -604,3 +604,151 @@ def test_git_author_warning_includes_inline_setup_command(repo):
     check = checks_by_name(report)["Git author"]
     assert check.level is CheckLevel.WARN
     assert "git config" in check.detail
+
+
+def test_local_doctor_json_includes_fix_hints_and_detected_block(repo, monkeypatch):
+    # Discovered configuration (neither saved config nor root machinist.yaml).
+    discovered_payload = run_local_doctor(
+        repo, which=which, runner=probe_runner([])
+    ).to_dict()
+    assert discovered_payload["detected"] == {
+        "config_source": "discovered",
+        "harness": "codex",
+        "test_command": "python -m pytest",
+        "gates": [
+            {
+                "name": "legacy-tests",
+                "command": "python -m pytest",
+                "required": True,
+            }
+        ],
+        "screenshot_cmd": None,
+    }
+    for item in discovered_payload["checks"]:
+        if item["level"] in {"PASS", "WARN"}:
+            assert item["fix_hint"] is None
+
+    # Root machinist.yaml with multiple gates (1 required + 1 advisory).
+    (repo / "machinist.yaml").write_text(
+        "harness:\n"
+        "  name: codex\n"
+        "verification:\n"
+        "  gates:\n"
+        "    - name: tests\n"
+        "      command: pytest\n"
+        "    - name: lint\n"
+        "      command: pytest --lint\n"
+        "      required: false\n"
+    )
+    git(repo, "add", "machinist.yaml")
+    git(repo, "commit", "-qm", "root config")
+    root_payload = run_local_doctor(
+        repo, which=which, runner=probe_runner([])
+    ).to_dict()
+    assert root_payload["detected"] == {
+        "config_source": "root",
+        "harness": "codex",
+        "test_command": "pytest",
+        "gates": [
+            {"name": "tests", "command": "pytest", "required": True},
+            {"name": "lint", "command": "pytest --lint", "required": False},
+        ],
+        "screenshot_cmd": None,
+    }
+
+    # Saved local config wins over root machinist.yaml.
+    monkeypatch.setattr("machinist.local_setup.shutil.which", which)
+    ensure_local_config(repo, harness_name="codex", test_command="pytest")
+    saved_payload = run_local_doctor(
+        repo, which=which, runner=probe_runner([])
+    ).to_dict()
+    assert saved_payload["detected"]["config_source"] == "saved"
+    assert saved_payload["detected"]["harness"] == "codex"
+    assert saved_payload["detected"]["test_command"] == "pytest"
+
+    # Failing local check carries its fix_hint.
+    (repo / "dirty.txt").write_text("uncommitted\n")
+    failing_payload = run_local_doctor(
+        repo, which=which, runner=probe_runner([])
+    ).to_dict()
+    dirty_check = next(
+        item for item in failing_payload["checks"] if item["name"] == "working tree"
+    )
+    assert dirty_check["level"] == "FAIL"
+    assert dirty_check["fix_hint"] == local_fix_hint_for_check_name("working tree")
+
+    # Config error (missing test command) still emits detected with config_source None.
+    (repo / ".machinist/runs/local/config.yaml").unlink()
+    (repo / "machinist.yaml").unlink()
+    (repo / "pyproject.toml").unlink()
+    (repo / "dirty.txt").unlink()
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "unconfigured without manifest")
+    broken_payload = run_local_doctor(
+        repo, which=which, runner=probe_runner([])
+    ).to_dict()
+    assert broken_payload["detected"] == {
+        "config_source": None,
+        "harness": "codex",
+        "test_command": None,
+        "gates": [],
+        "screenshot_cmd": None,
+    }
+    config_check = next(
+        item
+        for item in broken_payload["checks"]
+        if item["name"] == "local configuration"
+    )
+    assert config_check["level"] == "FAIL"
+    assert config_check["fix_hint"] == local_fix_hint_for_check_name(
+        "local configuration"
+    )
+
+    # Non-Git directory early return still includes detected and fix_hint.
+    non_git = repo.parent / "not-a-repo"
+    non_git.mkdir()
+    non_git_payload = run_local_doctor(
+        non_git, which=which, runner=probe_runner([])
+    ).to_dict()
+    assert non_git_payload["detected"] == {
+        "config_source": None,
+        "harness": None,
+        "test_command": None,
+        "gates": [],
+        "screenshot_cmd": None,
+    }
+    repo_check = next(
+        item for item in non_git_payload["checks"] if item["name"] == "repository"
+    )
+    assert repo_check["level"] == "FAIL"
+    assert repo_check["fix_hint"] == local_fix_hint_for_check_name("repository")
+
+
+def test_local_doctor_probes_visual_evidence_without_run_gates(repo):
+    (repo / "machinist.yaml").write_text(
+        "evidence:\n  screenshot_cmd: 'missing-screenshot-bin {output_dir}'\n"
+    )
+    git(repo, "add", "machinist.yaml")
+    git(repo, "commit", "-qm", "add screenshot command")
+
+    report = run_local_doctor(
+        repo,
+        run_gates=False,
+        fresh_workshop=False,
+        which=which,
+        runner=probe_runner([]),
+        gate_runner=lambda *a, **k: pytest.fail("gates must not run"),
+    )
+
+    assert not report.ok
+    checks = checks_by_name(report)
+    assert checks["visual evidence"].level is CheckLevel.FAIL
+    assert checks["visual evidence"].fix_hint
+    assert checks["visual evidence"].fix_hint == local_fix_hint_for_check_name(
+        "visual evidence"
+    )
+    assert checks["verification execution"].level is CheckLevel.WARN
+    payload = report.to_dict()
+    assert payload["detected"]["screenshot_cmd"] == (
+        "missing-screenshot-bin {output_dir}"
+    )

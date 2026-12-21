@@ -1517,6 +1517,178 @@ def test_portfolio_repo_commands_and_status_all_json():
         assert payload["repositories"][0]["report"]["current"][0]["issue"] == 7
 
 
+def _init_git_repo_with_commit(path: Path) -> str:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    for key, value in (
+        ("user.name", "Test Operator"),
+        ("user.email", "test@example.invalid"),
+        ("user.useConfigOnly", "true"),
+        ("maintenance.auto", "false"),
+    ):
+        subprocess.run(["git", "-C", str(path), "config", key, value], check=True)
+    (path / "README.md").write_text("hello\n")
+    subprocess.run(["git", "-C", str(path), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(path), "commit", "-q", "-m", "init"], check=True)
+    return subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _write_local_config(repo: Path, workshops: Path) -> Path:
+    config_path = repo / ".machinist" / "runs" / "local" / "config.yaml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        "version: 1\n"
+        "harness:\n"
+        "  name: codex\n"
+        "tests:\n"
+        "  command: pytest\n"
+        "workspace:\n"
+        f"  root: {workshops}\n"
+        "review:\n"
+        "  enabled: true\n"
+        "github:\n"
+        "  spec_source: local\n"
+        "  manage_workflows: false\n"
+    )
+    return config_path
+
+
+def test_status_local_json_unconfigured_repo_without_legacy_runs():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        subprocess.run(["git", "init", "-q", "-b", "main"], check=True)
+        result = runner.invoke(main, ["status", "--local", "--json"])
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output) == {"configured": False, "tasks": []}
+
+
+def test_status_local_fails_closed_for_file_or_unreadable_legacy_runs(monkeypatch):
+    import os
+
+    from machinist.cli import _has_legacy_runs
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        subprocess.run(["git", "init", "-q", "-b", "main"], check=True)
+        runs = Path(".machinist/runs")
+        runs.parent.mkdir(parents=True, exist_ok=True)
+        runs.write_text("not a directory")
+
+        assert _has_legacy_runs(Path.cwd()) is True
+        file_result = runner.invoke(main, ["status", "--local", "--json"])
+        assert file_result.exit_code != 0
+        assert '"configured": false' not in file_result.output.lower()
+        assert "Traceback" not in file_result.output
+
+    with runner.isolated_filesystem():
+        subprocess.run(["git", "init", "-q", "-b", "main"], check=True)
+        runs = Path(".machinist/runs")
+        runs.mkdir(parents=True, exist_ok=True)
+        real_iterdir = Path.iterdir
+
+        def deny_runs(self: Path):
+            if self.resolve() == runs.resolve():
+                raise PermissionError("permission denied")
+            return real_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", deny_runs)
+        assert _has_legacy_runs(Path.cwd()) is True
+        unreadable_result = runner.invoke(main, ["status", "--local", "--json"])
+        assert '"configured": false' not in unreadable_result.output.lower()
+        assert "Traceback" not in unreadable_result.output
+
+        if os.geteuid() != 0:
+            monkeypatch.undo()
+            runs.chmod(0o000)
+            try:
+                chmod_result = runner.invoke(main, ["status", "--local", "--json"])
+                assert chmod_result.exit_code != 0
+                assert '"configured": false' not in chmod_result.output.lower()
+                assert "Traceback" not in chmod_result.output
+            finally:
+                runs.chmod(0o700)
+
+
+def test_status_all_json_and_text_includes_local_tasks_and_isolates_local_error(
+    tmp_path,
+):
+    from machinist.lifecycle import Phase, TaskLifecycle
+    from machinist.local_tasks import LocalTaskStore
+
+    healthy_repo = tmp_path / "alpha-local"
+    broken_repo = tmp_path / "beta-corrupt-local"
+    workshops = tmp_path / "workshops"
+    head_sha = _init_git_repo_with_commit(healthy_repo)
+    _init_git_repo_with_commit(broken_repo)
+    _write_local_config(healthy_repo, workshops)
+    LocalTaskStore(healthy_repo).create(
+        "Ship parity",
+        "Add portfolio local status.",
+        base_branch="main",
+        base_sha=head_sha,
+        branch_prefix="machinist/",
+    )
+
+    TaskLifecycle(broken_repo / ".machinist" / "runs").run(
+        9, Phase.SPEC, lambda claim: None
+    )
+    corrupt_config = broken_repo / ".machinist" / "runs" / "local" / "config.yaml"
+    corrupt_config.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_config.write_text(":\n  - [not valid yaml\n")
+
+    registry = tmp_path / "portfolio.json"
+    runner = CliRunner()
+    for repo in (healthy_repo, broken_repo):
+        added = runner.invoke(
+            main, ["repo", "add", str(repo), "--registry", str(registry)]
+        )
+        assert added.exit_code == 0, added.output
+
+    json_result = runner.invoke(
+        main, ["status", "--all", "--json", "--registry", str(registry)]
+    )
+    assert json_result.exit_code == 0, json_result.output
+    payload = json.loads(json_result.output)
+    by_path = {entry["path"]: entry for entry in payload["repositories"]}
+
+    alpha = by_path[str(healthy_repo.resolve())]
+    assert alpha["ok"] is True
+    assert alpha["error"] is None
+    assert alpha["local_configured"] is True
+    assert alpha["local_error"] is None
+    assert len(alpha["local_tasks"]) == 1
+    task_row = alpha["local_tasks"][0]
+    assert set(task_row) == {"id", "title", "state", "next_action", "risk_tier"}
+    assert task_row["id"] == "T1"
+    assert task_row["title"] == "Ship parity"
+    assert isinstance(task_row["state"], str) and task_row["state"]
+    assert isinstance(task_row["next_action"], str) and task_row["next_action"]
+    assert task_row["risk_tier"] is None
+
+    beta = by_path[str(broken_repo.resolve())]
+    assert beta["ok"] is False
+    assert beta["error"] is None
+    assert beta["report"]["current"][0]["issue"] == 9
+    assert beta["local_configured"] is True
+    assert beta["local_tasks"] == []
+    assert isinstance(beta["local_error"], str) and beta["local_error"]
+
+    text_result = runner.invoke(main, ["status", "--all", "--registry", str(registry)])
+    assert text_result.exit_code == 0, text_result.output
+    assert str(healthy_repo.resolve()) in text_result.output
+    assert "T1" in text_result.output
+    assert "Ship parity" in text_result.output
+    assert str(broken_repo.resolve()) in text_result.output
+    assert "#9 spec succeeded" in text_result.output
+    assert "local unavailable:" in text_result.output
+
+
 @pytest.mark.parametrize("invalid_utf8", [False, True])
 def test_service_install_renders_config_errors_without_traceback(
     monkeypatch, invalid_utf8
@@ -3622,3 +3794,102 @@ def test_clean_refuses_an_actively_claimed_local_task(tmp_path, monkeypatch):
         assert everything.exit_code != 0
         assert "T2" in everything.output
         assert second.exists()
+
+
+def test_harnesses_command_json_and_text_and_help_group(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    runner = _BaseCliRunner()
+
+    # Unpatched call must work cleanly outside any Git repository.
+    live_json = runner.invoke(main, ["harnesses", "--json"])
+    assert live_json.exit_code == 0, live_json.output
+    live_payload = json.loads(live_json.output)
+    assert live_payload["schema_version"] == 1
+    assert [item["name"] for item in live_payload["harnesses"][:5]] == [
+        "claude-code",
+        "codex",
+        "opencode",
+        "pi",
+        "goose",
+    ]
+    assert isinstance(live_payload["plugin_failures"], list)
+
+    fake_payload = {
+        "schema_version": 1,
+        "harnesses": [
+            {
+                "name": "claude-code",
+                "display_name": "Claude Code",
+                "builtin": True,
+                "default_command": "claude",
+                "executable_path": "/usr/local/bin/claude",
+                "installed": True,
+                "auto_select": True,
+                "phases": ["spec", "execute", "review"],
+                "spec_custody": "cli-enforced",
+                "supports_ci_spec": True,
+                "documentation_url": "https://docs.anthropic.com/en/docs/claude-code",
+            },
+            {
+                "name": "goose",
+                "display_name": "Goose",
+                "builtin": True,
+                "default_command": "goose",
+                "executable_path": None,
+                "installed": False,
+                "auto_select": False,
+                "phases": ["spec", "execute", "review"],
+                "spec_custody": "advisory",
+                "supports_ci_spec": False,
+                "documentation_url": "https://goose-docs.ai/docs/",
+            },
+            {
+                "name": "acme-reviewer",
+                "display_name": "Acme Reviewer",
+                "builtin": False,
+                "default_command": "acme",
+                "executable_path": "/opt/bin/acme",
+                "installed": True,
+                "auto_select": True,
+                "phases": ["spec", "review"],
+                "spec_custody": "advisory",
+                "supports_ci_spec": False,
+                "documentation_url": "https://example.com/acme",
+            },
+        ],
+        "plugin_failures": [
+            {
+                "entry_point": "broken",
+                "value": "acme:broken",
+                "message": "boom",
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        "machinist.cli.list_harness_inventory",
+        lambda: fake_payload,
+    )
+
+    json_result = runner.invoke(main, ["harnesses", "--json"])
+    assert json_result.exit_code == 0, json_result.output
+    assert json.loads(json_result.output) == fake_payload
+
+    text_result = runner.invoke(main, ["harnesses"])
+    assert text_result.exit_code == 0, text_result.output
+    assert "claude-code" in text_result.output
+    assert "/usr/local/bin/claude" in text_result.output
+    assert "built-in" in text_result.output
+    assert "not on PATH" in text_result.output
+    assert "acme-reviewer" in text_result.output
+    assert "plugin" in text_result.output
+    assert "spec, review" in text_result.output
+    assert "broken" in text_result.output
+    assert "acme:broken" in text_result.output
+    assert "boom" in text_result.output
+
+    help_result = runner.invoke(main, ["--help"])
+    assert help_result.exit_code == 0, help_result.output
+    readiness_section = help_result.output.split("Readiness and settings:", 1)[1].split(
+        "\n\n", 1
+    )[0]
+    assert "harnesses" in readiness_section

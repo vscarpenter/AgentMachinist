@@ -221,11 +221,17 @@ def test_doctor_local_probes_screenshot_cmd_when_run_gates_passed(
             return subprocess.run(args, **kwargs)
         return subprocess.CompletedProcess(args, 0, "codex 1.0; logged in", "")
 
-    # Without --run-gates: no visual evidence failure check added
+    # Without --run-gates: read-only screenshot_cmd probe still runs (gates stay skipped)
     quiet_report = run_local_doctor(
         git_repo, which=fake_which, runner=probe_runner, run_gates=False
     )
-    assert "visual evidence" not in {c.name for c in quiet_report.checks}
+    quiet_checks = {c.name: c for c in quiet_report.checks}
+    assert quiet_checks["visual evidence"].level is CheckLevel.FAIL
+    assert "missing-shot-tool" in quiet_checks["visual evidence"].detail
+    assert quiet_checks["visual evidence"].fix_hint == local_fix_hint_for_check_name(
+        "visual evidence"
+    )
+    assert quiet_checks["verification execution"].level is CheckLevel.WARN
 
     # With --run-gates: probes screenshot_cmd and fails when missing
     gated_report = run_local_doctor(

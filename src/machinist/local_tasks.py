@@ -80,6 +80,11 @@ class LocalTask:
         return f"T{self.number}"
 
 
+def effective_base_sha(task: LocalTask) -> str:
+    """Return the replayed onto-head base when set, else the original Task base."""
+    return task.onto_base_sha or task.base_sha
+
+
 _TASK_FIELDS = frozenset(field.name for field in fields(LocalTask))
 _OPTIONAL_COMPAT_FIELDS = frozenset({"risk_report", "rework", "onto_base_sha"})
 _IMMUTABLE_FIELDS = frozenset(

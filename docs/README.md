@@ -68,6 +68,8 @@ numbers, and worker instructions describe the work at the time.
 | 2026-09-03 | [Resume/push and Approval plan](superpowers/plans/2026-09-03-resume-push-and-approve-flags.md) |
 | 2026-09-03 | [Spec-to-Execute simplification plan](superpowers/plans/2026-09-03-spec-to-execute-simplification.md) |
 | 2026-09-07 | [Local workflow and GitLab plan](superpowers/plans/2026-09-07-local-workflow-gitlab.md) |
+| 2026-12-20 | [CLI parity contracts specification](superpowers/specs/2026-12-20-cli-parity-contracts-design.md) |
+| 2026-12-20 | [CLI parity contracts plan](superpowers/plans/2026-12-20-cli-parity-contracts.md) |
 
 The [old onboarding URL](onboarding.html) redirects to the visual first-run guide.
 The retired [job card](job-card.html) and [animated explainer](explainer.html)

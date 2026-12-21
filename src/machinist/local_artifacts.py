@@ -476,6 +476,16 @@ def collect_round_records(
     return rounds
 
 
+def build_task_rounds(
+    lifecycle: TaskLifecycle,
+    task: LocalTask,
+    *,
+    review_override: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Project ordered round summaries shared by ``run.json`` and ``inspect --json``."""
+    return _build_rounds(lifecycle, task, review_override=review_override)
+
+
 def _build_rounds(
     lifecycle: TaskLifecycle,
     task: LocalTask,

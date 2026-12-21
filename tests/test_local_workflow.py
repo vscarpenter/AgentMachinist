@@ -875,3 +875,23 @@ def test_status_checks_the_exact_saved_spec_for_hidden_characters(local):
         "count": 1,
         "kinds": {"bidirectional": {"count": 1, "first_line": 4}},
     }
+
+
+def test_status_json_includes_onto_base_sha_and_source(local):
+    _root, workflow, _harness = local
+    source = {
+        "provider": "github",
+        "host": "github.com",
+        "repository": "acme/widget",
+        "number": 7,
+        "url": "https://github.com/acme/widget/issues/7",
+    }
+    task = workflow.start("Improve the answer with its regression test", source=source)
+    initial_status = workflow.status(task.id)
+    assert initial_status["onto_base_sha"] is None
+    assert initial_status["source"] == source
+
+    updated = workflow.store.update(task, onto_base_sha=task.spec_sha)
+    updated_status = workflow.status(updated.id)
+    assert updated_status["onto_base_sha"] == updated.onto_base_sha
+    assert updated_status["source"] == updated.source

@@ -40,7 +40,12 @@ from machinist.local_artifacts import (
     task_artifact_dir,
     write_task_json_artifact,
 )
-from machinist.local_tasks import LocalTask, LocalTaskError, LocalTaskStore
+from machinist.local_tasks import (
+    LocalTask,
+    LocalTaskError,
+    LocalTaskStore,
+    effective_base_sha,
+)
 from machinist.local_workspace import LocalWorkspace
 from machinist.phases.execute import ExecutePhaseError
 from machinist.phases.review import ReviewPhaseError
@@ -402,7 +407,7 @@ class LocalWorkflow:
                     previous_fingerprint = fp
                     next_round = round_number + 1
                     diff_stat = self.workspace.product_diff_stat(
-                        task.base_sha, failed_sha
+                        effective_base_sha(task), failed_sha
                     )
                     rework_context = ReworkPromptContext(
                         round_number=next_round,
@@ -529,7 +534,7 @@ class LocalWorkflow:
                 previous_fingerprint = fp
                 next_round = round_number + 1
                 diff_stat = self.workspace.product_diff_stat(
-                    task.base_sha, task.candidate_sha
+                    effective_base_sha(task), task.candidate_sha
                 )
                 rework_context = ReworkPromptContext(
                     round_number=next_round,
@@ -873,6 +878,7 @@ class LocalWorkflow:
         *,
         ack_elevated: bool = False,
         rebase: bool = False,
+        confirm_elevated: Callable[[dict[str, Any]], bool] | None = None,
         _lock_held: bool = False,
     ) -> LocalTask:
         started_at = time.monotonic()
@@ -883,7 +889,7 @@ class LocalWorkflow:
         )
         with lock_ctx, self.store.claim(task_id) as task:
             candidate = ready_candidate(task, self.workspace, self.lifecycle)
-            effective_base = task.onto_base_sha or task.base_sha
+            effective_base = effective_base_sha(task)
             risk = evaluate_git_risk(
                 self.repo_root,
                 self.workspace,
@@ -898,15 +904,22 @@ class LocalWorkflow:
                 and self.config.risk_policy.require_elevated_ack
                 and not ack_elevated
             ):
-                flag_hint = (
-                    f"machinist integrate {task.id} --rebase --ack-elevated"
-                    if rebase
-                    else f"machinist integrate {task.id} --ack-elevated"
-                )
-                raise LocalWorkflowError(
-                    f"{format_risk_banner(risk)}. Elevated risk requires explicit "
-                    f"acknowledgement: rerun '{flag_hint}'."
-                )
+                if confirm_elevated is not None:
+                    if not confirm_elevated(risk):
+                        raise LocalWorkflowError(
+                            f"Elevated-risk integration of {task.id} declined."
+                        )
+                    ack_elevated = True
+                else:
+                    flag_hint = (
+                        f"machinist integrate {task.id} --rebase --ack-elevated"
+                        if rebase
+                        else f"machinist integrate {task.id} --ack-elevated"
+                    )
+                    raise LocalWorkflowError(
+                        f"{format_risk_banner(risk)}. Elevated risk requires explicit "
+                        f"acknowledgement: rerun '{flag_hint}'."
+                    )
 
             actual_base = self.workspace.branch_sha(task.base_branch)
             if actual_base not in (effective_base, candidate):
@@ -925,6 +938,7 @@ class LocalWorkflow:
                     new_base_sha=actual_base,
                     ack_elevated=ack_elevated,
                     started_at=started_at,
+                    confirm_elevated=confirm_elevated,
                 )
 
             intent = {
@@ -981,6 +995,7 @@ class LocalWorkflow:
         new_base_sha: str,
         ack_elevated: bool,
         started_at: float,
+        confirm_elevated: Callable[[dict[str, Any]], bool] | None = None,
     ) -> LocalTask:
         assert task.spec_sha is not None
         self.workspace.assert_clean_base_for_integration(task.base_branch, new_base_sha)
@@ -1057,11 +1072,17 @@ class LocalWorkflow:
             and self.config.risk_policy.require_elevated_ack
             and not ack_elevated
         ):
-            raise LocalWorkflowError(
-                f"{format_risk_banner(rebased_risk)}. Rebased diff is elevated "
-                f"risk and requires explicit acknowledgement: rerun "
-                f"'machinist integrate {task.id} --rebase --ack-elevated'."
-            )
+            if confirm_elevated is not None:
+                if not confirm_elevated(rebased_risk):
+                    raise LocalWorkflowError(
+                        f"Elevated-risk integration of {task.id} declined."
+                    )
+            else:
+                raise LocalWorkflowError(
+                    f"{format_risk_banner(rebased_risk)}. Rebased diff is elevated "
+                    f"risk and requires explicit acknowledgement: rerun "
+                    f"'machinist integrate {task.id} --rebase --ack-elevated'."
+                )
 
         intent = {
             "base_branch": task.base_branch,
@@ -1131,7 +1152,7 @@ class LocalWorkflow:
             failed: list[tuple[str, str]] = []
 
             for task in ready_tasks:
-                effective_base = task.onto_base_sha or task.base_sha
+                effective_base = effective_base_sha(task)
                 if task.candidate_sha is None:
                     continue
                 risk = evaluate_git_risk(
@@ -1207,12 +1228,12 @@ class LocalWorkflow:
             )
 
     def _base_unmoved(self, task: LocalTask) -> bool:
-        return self.workspace.branch_sha(task.base_branch) == task.base_sha
+        return self.workspace.branch_sha(task.base_branch) == effective_base_sha(task)
 
     @staticmethod
     def _moved_base_message(task: LocalTask, actual_base: str | None) -> str:
         found = actual_base[:12] if actual_base else "no commit"
-        expected = (task.onto_base_sha or task.base_sha)[:12]
+        expected = effective_base_sha(task)[:12]
         return (
             f"base branch {task.base_branch} moved since {task.id} started "
             f"(expected {expected}, found {found}), so the candidate "
@@ -1293,7 +1314,9 @@ class LocalWorkflow:
             "title": task.title,
             "base_branch": task.base_branch,
             "base_sha": task.base_sha,
+            "onto_base_sha": task.onto_base_sha,
             "branch": task.branch,
+            "source": dict(task.source) if isinstance(task.source, dict) else None,
             "state": decision.state,
             "progress": self._live_progress(records, claim_held=claim_held),
             "cancellation": {
@@ -1378,7 +1401,7 @@ class LocalWorkflow:
             return evaluate_git_risk(
                 self.repo_root,
                 self.workspace,
-                base_sha=task.base_sha,
+                base_sha=effective_base_sha(task),
                 spec_sha=task.spec_sha,
                 candidate_sha=task.candidate_sha,
                 task_spec_path=f".machinist/specs/task-{task.number}-spec.md",

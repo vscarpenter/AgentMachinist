@@ -32,6 +32,7 @@ from machinist.kaizen import (
     ALLOWED_KAIZEN_STATIONS,
     KaizenError,
     append_kaizen_entry,
+    close_kaizen_entry,
     load_kaizen_entries,
 )
 from machinist.lifecycle import LifecycleError, Phase, TaskLifecycle
@@ -251,6 +252,18 @@ def _render_status(
                 f"Rework: {rework.get('status')} after {rework['rounds_used']} "
                 f"of {rework.get('max_rounds')} rework round(s)."
             )
+    visual = payload.get("visual_evidence")
+    if isinstance(visual, dict):
+        paired = visual.get("paired_files")
+        before = visual.get("before_files")
+        after = visual.get("after_files")
+        paired_count = len(paired) if isinstance(paired, list) else 0
+        before_count = len(before) if isinstance(before, list) else 0
+        after_count = len(after) if isinstance(after, list) else 0
+        click.echo(
+            f"Visual evidence: {paired_count} paired "
+            f"({before_count} before, {after_count} after)"
+        )
     cancellation = payload.get("cancellation")
     if cancellation:
         click.echo(f"Cancellation pending: {cancellation['reason']}")
@@ -837,12 +850,16 @@ def continue_command(task_id: str, capture_evidence: bool = False) -> None:
     is_flag=True,
     help="With --queue, continue draining remaining Tasks after a failure.",
 )
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+@click.pass_context
 def integrate_command(
+    ctx: click.Context,
     task_id: str | None,
     ack_elevated: bool,
     rebase: bool = False,
     queue: bool = False,
     keep_going: bool = False,
+    as_json: bool = False,
 ) -> None:
     """Explicitly integrate reviewed local candidate(s) into the local base branch."""
     if queue and task_id is not None:
@@ -851,12 +868,30 @@ def integrate_command(
         raise click.UsageError("provide a TASK_ID (such as T1) or pass --queue")
     if keep_going and not queue:
         raise click.UsageError("--keep-going requires --queue")
+
+    def _open_workflow() -> LocalWorkflow:
+        if as_json:
+            root = find_repository_root(Path.cwd())
+            return _workflow(load_local_config(root), root, progress=False)
+        return _existing_workflow()
+
     if queue:
         with local_errors():
-            workflow = _existing_workflow()
+            workflow = _open_workflow()
             result = workflow.integrate_queue(
                 ack_elevated=ack_elevated, keep_going=keep_going
             )
+            if as_json:
+                click.echo(
+                    json.dumps(
+                        {"schema_version": 1, **result.as_dict()},
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                if result.failed:
+                    ctx.exit(1)
+                return
             if (
                 not result.integrated
                 and not result.skipped_elevated
@@ -879,8 +914,12 @@ def integrate_command(
     assert task_id is not None
     validate_task_id(task_id)
     with local_errors():
-        workflow = _existing_workflow()
-        if not ack_elevated and workflow.config.risk_policy.require_elevated_ack:
+        workflow = _open_workflow()
+        if (
+            not as_json
+            and not ack_elevated
+            and workflow.config.risk_policy.require_elevated_ack
+        ):
             snapshot = workflow.status(task_id)
             risk = snapshot.get("risk")
             if (
@@ -902,8 +941,18 @@ def integrate_command(
             kwargs["ack_elevated"] = True
         if rebase:
             kwargs["rebase"] = True
+        if not as_json and stdin_is_interactive():
+
+            def _confirm_elevated(risk: dict[str, Any]) -> bool:
+                click.echo(format_risk_banner(risk))
+                return click.confirm(
+                    f"Acknowledge elevated risk and integrate {task_id}?",
+                    default=False,
+                )
+
+            kwargs["confirm_elevated"] = _confirm_elevated
         task = workflow.integrate(task_id, **kwargs)
-        _render_status(workflow.status(task.id))
+        _render_status(workflow.status(task.id), as_json=as_json)
 
 
 _KNOWN_FORGE_HOSTS = {
@@ -1002,7 +1051,10 @@ def kaizen_group() -> None:
 @click.option(
     "--fix", required=True, help="Process or deterministic gate fix to apply."
 )
-def kaizen_add_command(task_id: str, station: str, symptom: str, fix: str) -> None:
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def kaizen_add_command(
+    task_id: str, station: str, symptom: str, fix: str, as_json: bool
+) -> None:
     """Append a dated entry to .machinist/kaizen.md without mutating the Git index."""
     validate_task_id(task_id)
     with local_errors():
@@ -1014,9 +1066,78 @@ def kaizen_add_command(task_id: str, station: str, symptom: str, fix: str) -> No
             symptom=symptom,
             fix=fix,
         )
+        if as_json:
+            click.echo(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "path": str(path),
+                        "entry": entry.as_dict(),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return
         click.echo(
             f"Appended Kaizen entry for {entry.task_id} [{entry.station}] to {path} "
             "(not staged or committed)."
+        )
+
+
+@kaizen_group.command("close")
+@click.option(
+    "--index",
+    "entry_index",
+    type=int,
+    help="1-based entry index from machinist kaizen list.",
+)
+@click.option("--task", "task_id", help="Local Task ID such as T1.")
+@click.option(
+    "--station",
+    type=click.Choice(list(ALLOWED_KAIZEN_STATIONS), case_sensitive=False),
+    help="Optional station filter when closing by --task.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def kaizen_close_command(
+    entry_index: int | None,
+    task_id: str | None,
+    station: str | None,
+    as_json: bool,
+) -> None:
+    """Mark one open entry closed in .machinist/kaizen.md without staging."""
+    if entry_index is not None and task_id is not None:
+        raise click.UsageError("Pass either --index or --task, not both.")
+    if entry_index is None and task_id is None:
+        raise click.UsageError("Pass --index or --task.")
+    if station is not None and task_id is None:
+        raise click.UsageError("--station can only be used with --task.")
+    if task_id is not None:
+        validate_task_id(task_id)
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        path, entry = close_kaizen_entry(
+            root,
+            index=entry_index,
+            task_id=task_id,
+            station=station,
+        )
+        if as_json:
+            click.echo(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "path": str(path),
+                        "entry": entry.as_dict(),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return
+        click.echo(
+            f"Closed Kaizen entry #{entry.index} for {entry.task_id} "
+            f"[{entry.station}] in {path} (not staged or committed)."
         )
 
 
@@ -1053,8 +1174,8 @@ def kaizen_list_command(status_filter: str, as_json: bool) -> None:
             return
         for entry in entries:
             click.echo(
-                f"{entry.date} — {entry.task_id} [{entry.station}] ({entry.status}): "
-                f"{entry.symptom} -> {entry.fix}"
+                f"#{entry.index} {entry.date} — {entry.task_id} [{entry.station}] "
+                f"({entry.status}): {entry.symptom} -> {entry.fix}"
             )
 
 

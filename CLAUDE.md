@@ -50,8 +50,9 @@ never-merges rule only for that human-directed local operation.
 ### Module map (`src/machinist/`)
 
 - `local_tasks.py` — controller-owned `T1` identities, safe atomic records,
-  revision-checked updates, operation Claims, reports, and external provenance
-  under `.machinist/runs/local/`. These IDs never alias legacy issue numbers.
+  revision-checked updates, operation Claims, reports, external provenance, and
+  `effective_base_sha(task)` (`onto_base_sha or base_sha`) under
+  `.machinist/runs/local/`. These IDs never alias legacy issue numbers.
 - `criteria.py` — Spec `## Acceptance Criteria` (`AC-n` + `verify` tag) parser
   with legacy fallback, and deterministic structured Review verdict validator
   (`PASS`/`FAIL`/`NEEDS_HUMAN`) enforcing consistency (`met: false` -> `FAIL`),
@@ -64,9 +65,10 @@ never-merges rule only for that human-directed local operation.
   authoritative `LocalTaskStore` and `TaskLifecycle` records, plus round-aligned
   attempt aggregation shared with `publication.py`.
 - `visual_evidence.py` — controller-owned before/after screenshot capture in
-  disposable isolated Workshops against `base_sha` and `candidate_sha`,
-  read-only Review exposure and SHA-256 tamper detection, and the
-  `doctor --local --run-gates` probe for `evidence.screenshot_cmd`.
+  disposable isolated Workshops against `effective_base_sha(task)`
+  (`onto_base_sha` when set, else `base_sha`) and `candidate_sha`,
+  read-only Review exposure and SHA-256 tamper detection, and the read-only
+  `doctor --local` probe whenever `evidence.screenshot_cmd` is configured.
 - `rework.py` — opt-in bounded fresh-session rework prompts (Spec + `HEAD`/diff
   + failing gate tail or unmet `criteria[]`/`findings[]`), repeat-failure
   fingerprinting, and ordinary-gate-failure eligibility.
@@ -76,17 +78,21 @@ never-merges rule only for that human-directed local operation.
   collision capture, and FIFO queue drain (`integrate --queue`).
 - `stats.py`, `kaizen.py` — `machinist stats` run-ledger analytics (first-pass
   yield, rework recovery, failure rankings, risk distribution, median/p90 phase
-  latency, open Kaizen matching) and `machinist kaizen add/list` over the
-  optional committed `.machinist/kaizen.md` log.
+  latency, open Kaizen matching) and `machinist kaizen add/list/close` (1-based
+  index, `--json`, targeted in-place close without staging) over the optional
+  committed `.machinist/kaizen.md` log.
 - `local_setup.py` — minimal foreground configuration in local runtime storage,
   shared read-only resolution for start/readiness, installed Harness and
   verification discovery, and local Git exclusion only during setup.
 - `local_doctor.py` — optional `doctor --local` checks Git, resolved local
-  configuration, Harness probes, and verification availability without forge
-  setup, update checks, or runtime writes; plain `doctor` runs the same checks
-  when no root `machinist.yaml` exists. `--run-gates` explicitly executes
-  Verification in the controller checkout. `--fresh-workshop` checks committed
-  HEAD in a disposable clone without a Task/model or controller runtime writes.
+  configuration, Harness probes, verification availability, and always-on
+  read-only `screenshot_cmd` availability without forge setup, update checks,
+  or runtime writes; plain `doctor` runs the same checks when no root
+  `machinist.yaml` exists. Attaches `fix_hint` to failing checks and emits
+  structured `detected` metadata (`config_source`, `harness`, `test_command`,
+  `gates`, `screenshot_cmd`). `--run-gates` explicitly executes Verification in
+  the controller checkout. `--fresh-workshop` checks committed HEAD in a
+  disposable clone without a Task/model or controller runtime writes.
 - `local_workflow.py` — guided local Spec, exact-SHA Approval, Execute, Review,
   initial plan revision, amendment/recovery, and explicit integration. Revision
   retains prior plans and requires a new Approval SHA even for unchanged text.
@@ -99,14 +105,21 @@ never-merges rule only for that human-directed local operation.
   Task Run construction still
   belongs to `dispatch.py`; verification belongs to `verification.py`.
 - `local_inspection.py` — bounded read-only `inspect T1 [--json]` decision view:
-  saved plan, exact diff, checks, advisory findings and history. Mismatched
-  Evidence prevents delivery guidance. Two advisory summary lines: hidden
-  characters counted in the committed Spec, and changed control files (a
-  script a Gate command names, `instructions.paths`, `machinist.yaml`, CI
-  workflows) under `task_changes.control_paths`.
-- `local_config_cli.py` — explicit `config show/set --local`, active-source
-  metadata, and safe edits validated against foreground local requirements.
-  A running command retains its already-loaded configuration.
+  saved plan, exact diff (using `effective_base_sha`), checks, advisory
+  findings, `onto_base_sha`, `source`, `approval`, `rework`, `visual_evidence`,
+  `integration`, `publication`, bounded `rounds`, and history. Supports
+  integrated Tasks after branch deletion/move, escalated `needs_human` Tasks
+  (preserving failed rework Execute Verification reports), and incomplete
+  invalid-parse Review projections. Mismatched Evidence prevents delivery
+  guidance. Two advisory summary lines: hidden characters counted in the
+  committed Spec, and changed control files (a script a Gate command names,
+  `instructions.paths`, `machinist.yaml`, CI workflows) under
+  `task_changes.control_paths`.
+- `local_config_cli.py` — explicit `config validate/show/set --local`,
+  `validate_local_config` reusing `ConfigValidationResult`, active-source
+  metadata, safe `tests.command` ↔ `verification.gates` migration without
+  wiping custom named gates, and edits validated against foreground local
+  requirements. A running command retains its already-loaded configuration.
 - `local_workspace.py` — Workshops provisioned from local commits without
   requiring a forge (worktrees share repository remotes; clones remove origin),
   durable candidate refs, Git custody, explicit clean fast-forward integration,
@@ -119,10 +132,11 @@ never-merges rule only for that human-directed local operation.
   and exact PR/MR publication. GitLab supports nested projects and explicit
   hosts; it does not provide hosted Spec CI or remote Approval.
 - `cli.py` — Click entrypoints: `init [--harness --test-cmd]`, `doctor`,
-  `sync-workflows [--check]`, `spec`, `approve`, `run [--force]`,
-  `review`, `amend`, `revise T1 --feedback`, `watch [--once -v --interval]`,
+  `harnesses [--json]`, `sync-workflows [--check]`, `spec`, `approve`,
+  `run [--force]`, `review`, `amend` (`--feedback-file -` reads bounded stdin),
+  `revise T1 --feedback`, `watch [--once -v --interval]`,
   `retry [--phase --run]`, `status [-v]`, `update-check [--json --timeout]`,
-  `clean [--issue --task --all --force]`, `inspect`. Ergonomics worth knowing:
+  `clean [--issue --task --all --force --json]`, `inspect`. Ergonomics worth knowing:
   `init` auto-detects the test gate from the project manifest
   (`_detect_test_command`: pyproject with pytest → `uv run pytest` when `uv`
   is on PATH, else `python3 -m pytest`; package.json
@@ -188,9 +202,14 @@ never-merges rule only for that human-directed local operation.
   bounded failure context, and no replay of interrupted paid repair work.
   Phases retain custody and limit checks around every process. Verification
   remains authoritative; failed Task Runs still require explicit retry.
+- `portfolio.py` — optional repository registry and read-only `status --all`
+  collector combining legacy `RunReport` records with read-only local Task
+  summaries (`local_configured`, `local_tasks`, `local_error`; `ok` reflects
+  both `error` and `local_error`).
 - `reporting.py` — read-only aggregation of local and legacy attempt histories,
   with separate Task namespaces, first-pass Execute and repair outcomes, usage
-  completeness, and current local delivery snapshots. Missing usage is unknown.
+  completeness, and current local delivery snapshots (counting both standard and
+  rebased integrations). Missing usage is unknown.
 - `telemetry.py` — allowlisted aggregate OTLP export. Reports including local
   Tasks require an explicit endpoint; configured root export applies only to
   `report --source legacy`.
@@ -207,7 +226,8 @@ never-merges rule only for that human-directed local operation.
   `environment_overrides()` pins non-secret variables after credential
   scrubbing (Goose sets `GOOSE_MODE=auto`), and `auto_select = False` keeps an
   adapter out of first-run PATH discovery (Goose, whose executable name
-  pressly/goose shares).
+  pressly/goose shares). `list_harness_inventory()` backs `machinist harnesses
+  [--json]` without executing any adapter binary.
 - `phases/spec.py` — Phase 1: issue → harness in read-only mode → spec file →
   branch → push → draft PR ("Closes #n"). Rejects empty specs and any
   working-tree change made by the harness.
@@ -397,8 +417,24 @@ a GitHub Release tagged `v<version>`. The release workflow enforces
 tag/version equality, reruns the suite, smoke-tests the installed wheel
 (including packaged templates), and publishes last.
 
-## Current checkout (2026-12-12)
+## Current checkout (2026-12-21)
 
+- **Unreleased (`feat/cli-parity-contracts`): CLI parity contracts and bug-fix
+  pass (Track 1).** Fixes 6 `v0.24.0` local workflow bugs (`B1`–`B6`: local
+  `tests.command` ↔ `verification.gates` migration deadlock in
+  `local_config_cli.py`, `effective_base_sha` across all 6 `onto_base_sha`
+  sites, `inspect T1` on deleted/moved integrated branches and `needs_human`
+  Tasks with failed rework Verification preservation, unconfigured
+  `status --local --json` and local Tasks in `status --all`, rebased
+  integrations in `reporting.py`, and interactive TTY post-rebase elevated-risk
+  confirmation via `confirm_elevated`). Adds strictly additive `v1` JSON
+  contracts and local verbs (`C1`–`C7`): enriched `inspect T1 --json` /
+  `status T1 --json` plus incomplete invalid-parse `review` projections,
+  `doctor --local --json` `fix_hint` / `detected` / always-on read-only
+  `screenshot_cmd` probe, `integrate [--queue] --json`, `clean --json`,
+  `machinist harnesses [--json]`, `kaizen` 1-based `#<index>` + `add --json` +
+  `close (--index | --task [--station]) [--json]`, `config validate --local`,
+  and `amend --feedback-file -`. See `CHANGELOG.md` (`## Unreleased`).
 - **0.24.0, merged in PR #94 / #95: Deterministic Factory Hardening Phases 3–6.**
   Phase 3 adds optional `evidence` config (`screenshot_cmd`, `timeout_seconds`),
   disposable before/after visual capture (`visual_evidence.py`) triggered by

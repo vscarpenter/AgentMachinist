@@ -24,6 +24,7 @@ from machinist.forge import (
 )
 from machinist.lifecycle import LifecycleError, Phase, RunStatus, TaskLifecycle
 from machinist.local_artifacts import collect_round_records, read_task_json_artifact
+from machinist.local_tasks import effective_base_sha
 from machinist.risk import format_risk_banner
 from machinist.visual_evidence import load_visual_evidence
 from machinist.workspace import WorkspaceError
@@ -453,7 +454,9 @@ def _publication_body(
         and isinstance(task.candidate_sha, str)
     ):
         try:
-            diff_stat = workspace.product_diff_stat(task.base_sha, task.candidate_sha)
+            diff_stat = workspace.product_diff_stat(
+                effective_base_sha(task), task.candidate_sha
+            )
         except WorkspaceError:
             diff_stat = None
 

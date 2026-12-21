@@ -71,10 +71,13 @@ machinist doctor --local --json
 No setup step is added. The check resolves the same local settings as `start`,
 including first-run discovery without saving it, and inspects Git branch,
 commit, identity, cleanliness, Workshop location, Harness Phase support and
-available version/help/authentication probes, and required Gate entry points.
+available version/help/authentication probes, required Gate entry points, and `screenshot_cmd` availability whenever
+`evidence.screenshot_cmd` is configured (read-only PATH lookup).
 It creates no Task, Claim, Workshop, runtime/config file, exclusion, or ref and
 does not invoke a model, forge, update probe, or Gate by default. JSON uses the
-existing doctor report shape; failed checks return a nonzero exit status.
+existing doctor report shape plus per-check `fix_hint` (`null` unless failed)
+and a top-level `detected` block (`config_source`, `harness`, `test_command`,
+`gates`, `screenshot_cmd`); failed checks return a nonzero exit status.
 An available command or successful authentication probe does not prove passing
 tests, model access, or quota.
 
@@ -105,16 +108,21 @@ First start saves applicable root settings once in
 
 ```sh
 machinist config show --local
-machinist config validate --path .machinist/runs/local/config.yaml
+machinist config validate --local
+machinist config validate --local --json
 machinist config set tests.command "uv run pytest" --local
 machinist status T1 --json
 machinist status T1 --watch --interval 2
 ```
 
-The explicit `--path .machinist/runs/local/config.yaml` form remains available.
-The `tests.command` example applies to the single-Gate form; edit
-`verification.gates` when using named Gates. Shared schema validation does not
-replace the local constraints checked on load: required verification, Review
+The explicit `--path .machinist/runs/local/config.yaml` form remains available
+(`--local` and `--path` are mutually exclusive).
+Setting `verification.gates` to a non-empty list via `config set --local`
+clears legacy `tests.command` before validation; setting `tests.command` to a
+non-empty command clears an empty or sole `legacy-tests` Gate list without
+touching custom named Gates. `config validate --local` checks both the shared
+schema and the local constraints checked on load (returning the shared `ok`,
+`path`, and `error` JSON payload under `--json`): required verification, Review
 enabled, local Spec source, managed workflows off, telemetry endpoint unset,
 and an absolute Workshop root outside the repository. `machinist status T1`
 reports a baseline Gate failure as `baseline failed` with the Gate's error and
@@ -143,12 +151,18 @@ Phase so a parse failure never masquerades as `PASS`. Inspect the raw output and
 rerun `machinist retry T1 --phase review`.
 
 If integration fails, resolve a dirty checkout or select the recorded base
-branch, then rerun `machinist integrate T1`. When
-`risk_policy.require_elevated_ack: true` is configured and a candidate triggers
-an `ELEVATED` risk tier (`protected_paths`, `max_diff_lines`, or
-`max_files_changed`), inspect the tripwires in `machinist inspect T1` and either
-confirm interactively in a terminal or pass `machinist integrate T1 --ack-elevated`.
-A changed base/candidate is a
+branch, then rerun `machinist integrate T1` (pass `--json` for the updated
+`status T1 --json` payload). When `risk_policy.require_elevated_ack: true` is
+configured and a candidate triggers an `ELEVATED` risk tier (`protected_paths`,
+`max_diff_lines`, or `max_files_changed`) — either before integration or after
+`integrate T1 --rebase` — inspect the tripwires in `machinist inspect T1` and
+either confirm interactively in a terminal or pass
+`machinist integrate T1 --ack-elevated` (non-TTY and `--json` runs never
+prompt). For batch drains, `machinist integrate --queue --json` emits
+`schema_version: 1`, `integrated`, `skipped_elevated`, and `failed` (exiting
+`1` after printing JSON if any Task failed) and continues skipping
+elevated-risk Tasks unless `--ack-elevated` is explicitly passed. A changed
+base/candidate is a
 conflict requiring a new decision, not authorization to force a merge. Repeat
 an interrupted integration using its saved intent. For publication failures,
 repeat the same `publish` command; resolve pending publication before amending.
@@ -178,8 +192,11 @@ controller leaves the base untouched, keeps the logs under
 `integration_gate_failed`. In either case, replay the approved Spec onto the
 current base `HEAD` and re-run Execute + Review with
 `machinist retry --task T1 --phase execute --onto-head`. Use `machinist stats`
-to track recurring gate or rebase failures and `machinist kaizen add` to log
-process fixes in `.machinist/kaizen.md`.
+to track recurring gate or rebase failures, `machinist kaizen add [--json]` to
+log process fixes in `.machinist/kaizen.md`, `machinist kaizen list` to view
+entries with their stable 1-based `#<index>`, and
+`machinist kaizen close (--index N | --task T1 [--station S]) [--json]` to mark
+one open entry closed without staging or committing it.
 
 ### Bounded repair recovery
 
@@ -234,18 +251,28 @@ legacy amendment also needs `--fresh` if a new repair would require that feedbac
 
 With local configuration present, `status` lists local Tasks; `status T1`
 selects one, and `--watch` follows local changes. It does not query GitHub.
-`inspect T1` reads the local plan, diff, checks, and Review. Legacy `runs`,
-numeric `inspect 42`, `explain`, and portfolio `status --all` continue
-reading `.machinist/runs/` issue records. Aggregate `report` reads both local and
-legacy history by default; `--source local` or `--source legacy` selects one. `status --local` reads legacy records only when local configuration is
-absent. Use `runs` and `inspect 42` for legacy Evidence in a mixed checkout.
+`inspect T1` reads the local plan, diff, checks, and Review (including
+integrated Tasks after branch deletion/move and `needs_human` Tasks). Legacy
+`runs`, numeric `inspect 42`, and `explain` continue reading `.machinist/runs/`
+issue records; portfolio `status --all` reads legacy runs and also includes
+read-only local Task summaries (`local_configured`, `local_tasks`,
+`local_error`). Aggregate `report` reads both local and
+legacy history by default; `--source local` or `--source legacy` selects one.
+`status --local` reads legacy records when `machinist.yaml` or legacy
+`.machinist/runs/` artifacts exist; in an empty repository with no local
+configuration, `status --local --json` returns
+`{"configured": false, "tasks": []}`. Use `runs` and `inspect 42` for legacy
+Evidence in a mixed checkout.
 
 Plain `doctor` is a GitHub setup preflight when `machinist.yaml` exists and
 runs local readiness otherwise; `doctor --local` always checks local readiness.
 `watch`, `queue`, service scheduling, admission budgets, and notifications
 belong to the legacy workflow; they do not govern foreground Tasks. `clean`
 lists issue and local Task Workshops together, and `clean --task T1` removes
-one local Task's retained Workshops. Local success cleanup follows
+one local Task's retained Workshops; add `--json` for structured output
+(`schema_version`, `action`, `configured`, `workspaces`, `removed`). Read-only
+`clean --json` returns `configured: false` with empty lists when unconfigured.
+Local success cleanup follows
 `workspace.cleanup`; keep
 failed local Workshops until you have selected a recovery action.
 
@@ -469,8 +496,10 @@ machinist status --all --json
 machinist repo remove /absolute/path/to/repository
 ```
 
-Portfolio status reads locally persisted legacy issue-run Evidence, isolates
-per-repository errors, and does not include the foreground Task namespace.
+Portfolio status reads locally persisted legacy issue-run Evidence plus
+read-only local Task summaries (`local_configured`, `local_tasks`, and
+`local_error`, with `ok` reflecting both `error` and `local_error`), and
+isolates per-repository errors so one failing repo never hides the others.
 
 ## Recover a failed GitHub issue Task
 
@@ -568,6 +597,8 @@ Approval, so do not wait for an `approved` status. Then run:
 
 ```sh
 machinist amend 42 --feedback-file review-notes.txt
+# Or read bounded UTF-8 feedback from stdin:
+# cat review-notes.txt | machinist amend 42 --feedback-file -
 ```
 
 Exactly one of `--feedback` or `--feedback-file` is required. Amendment does
@@ -594,6 +625,7 @@ inspection before changing the GitHub watcher:
 
 ```sh
 machinist config validate
+machinist config validate --local
 machinist config show
 machinist config schema --output machinist.schema.json
 ```
@@ -630,9 +662,10 @@ prune managed workspaces directly:
 
 ```sh
 machinist clean
+machinist clean --json
 machinist clean --issue 42
-machinist clean --task T1
-machinist clean --all
+machinist clean --task T1 --json
+machinist clean --all --json
 ```
 
 Or manage worktrees manually from the source checkout:

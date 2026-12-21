@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+from click.testing import CliRunner
 
+from machinist.cli import main
 from machinist.config import ConfigError, HarnessName, MachinistConfig
 from machinist.config_cli import (
     ConfigValidationErrorKind,
@@ -304,3 +307,156 @@ def test_set_value_refuses_invalid_or_unknown_update_without_replacing_file(tmp_
         set_value("unknown.field", "true", path)
 
     assert path.read_text() == original
+
+
+def _init_git_repo(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "init", str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(path), "config", "user.useConfigOnly", "true"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(path), "config", "maintenance.auto", "false"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return path
+
+
+def _write_saved_local_config(repo: Path, tmp_path: Path, **overrides: object) -> Path:
+    path = repo / ".machinist/runs/local/config.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, object] = {
+        "harness": {"name": "codex"},
+        "github": {"spec_source": "local", "manage_workflows": False},
+        "tests": {"command": "python -m pytest"},
+        "workspace": {"root": str(tmp_path / "workshops")},
+        "review": {"enabled": True},
+    }
+    payload.update(overrides)
+    path.write_text(yaml.safe_dump(payload))
+    return path
+
+
+def test_config_validate_local_json_valid_and_invalid_local_invariant(
+    tmp_path, monkeypatch
+):
+    repo = _init_git_repo(tmp_path / "repo")
+    saved = _write_saved_local_config(repo, tmp_path)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    valid = runner.invoke(main, ["config", "validate", "--local", "--json"])
+
+    assert valid.exit_code == 0
+    assert json.loads(valid.stdout) == {
+        "ok": True,
+        "path": str(saved.resolve()),
+        "error": None,
+    }
+
+    _write_saved_local_config(repo, tmp_path, review={"enabled": False})
+    invalid = runner.invoke(main, ["config", "validate", "--local", "--json"])
+
+    assert invalid.exit_code == 1
+    payload = json.loads(invalid.stdout)
+    assert payload["ok"] is False
+    assert payload["path"] == str(saved.resolve())
+    assert payload["error"]["kind"] == "validation"
+    assert payload["error"]["path"] == str(saved.resolve())
+    assert "review.enabled" in payload["error"]["message"]
+
+
+def test_config_validate_local_json_pre_read_failures(tmp_path, monkeypatch):
+    runner = CliRunner()
+
+    # (a) missing config.yaml inside a Git repo
+    missing_repo = _init_git_repo(tmp_path / "missing-repo")
+    monkeypatch.chdir(missing_repo)
+    missing = runner.invoke(main, ["config", "validate", "--local", "--json"])
+    assert missing.exit_code == 1
+    missing_payload = json.loads(missing.stdout)
+    assert missing_payload["ok"] is False
+    assert missing_payload["error"]["kind"] == "not_found"
+    assert missing_payload["error"]["path"] == str(
+        (missing_repo / ".machinist/runs/local/config.yaml").resolve()
+    )
+
+    # (b) symlink at .machinist/runs/local/config.yaml
+    symlink_repo = _init_git_repo(tmp_path / "symlink-repo")
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("version: 1\n")
+    symlink_path = symlink_repo / ".machinist/runs/local/config.yaml"
+    symlink_path.parent.mkdir(parents=True)
+    symlink_path.symlink_to(outside)
+    monkeypatch.chdir(symlink_repo)
+    symlinked = runner.invoke(main, ["config", "validate", "--local", "--json"])
+    assert symlinked.exit_code == 1
+    symlink_payload = json.loads(symlinked.stdout)
+    assert symlink_payload["ok"] is False
+    assert symlink_payload["error"]["kind"] == "io"
+
+    # (c) invoked outside a Git repository
+    outside_dir = tmp_path / "not-a-repo"
+    outside_dir.mkdir()
+    monkeypatch.chdir(outside_dir)
+    no_repo = runner.invoke(main, ["config", "validate", "--local", "--json"])
+    assert no_repo.exit_code == 1
+    no_repo_payload = json.loads(no_repo.stdout)
+    assert no_repo_payload["ok"] is False
+    assert no_repo_payload["error"]["kind"] == "io"
+    assert no_repo_payload["error"]["path"] == str(outside_dir)
+
+
+def test_config_validate_local_rejects_path_combination(tmp_path, monkeypatch):
+    repo = _init_git_repo(tmp_path / "repo")
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    result = runner.invoke(
+        main, ["config", "validate", "--local", "--path", "machinist.yaml"]
+    )
+
+    assert result.exit_code == 2
+    assert "choose --local or --path, not both" in result.output
+
+
+def test_config_validate_local_json_classifies_yaml_and_invalid_utf8(
+    tmp_path, monkeypatch
+):
+    repo = _init_git_repo(tmp_path / "repo")
+    saved = repo / ".machinist/runs/local/config.yaml"
+    saved.parent.mkdir(parents=True)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    saved.write_text("harness: [unclosed\n")
+    bad_yaml = runner.invoke(main, ["config", "validate", "--local", "--json"])
+    assert bad_yaml.exit_code == 1
+    assert json.loads(bad_yaml.stdout)["error"]["kind"] == "yaml"
+
+    saved.write_bytes(b"version: 1\n# \xff\n")
+    bad_utf8 = runner.invoke(main, ["config", "validate", "--local", "--json"])
+    assert bad_utf8.exit_code == 1
+    assert json.loads(bad_utf8.stdout)["error"]["kind"] == "io"
+
+
+def test_config_validate_local_text_output(tmp_path, monkeypatch):
+    repo = _init_git_repo(tmp_path / "repo")
+    _write_saved_local_config(repo, tmp_path)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    result = runner.invoke(main, ["config", "validate", "--local"])
+
+    assert result.exit_code == 0
+    assert ".machinist/runs/local/config.yaml is valid." in result.stdout
