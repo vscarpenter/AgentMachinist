@@ -1396,7 +1396,10 @@ def test_inspect_json_surfaces_invalid_parse_review_compatible_with_v1(local, tm
     assert review["finding_count"] == 0
     assert review["severity_counts"] == {"high": 0, "medium": 0, "low": 0}
     assert review["high_findings"] == []
+    current = workflow.store.get(task.id)
     assert review["verdict"] == "NEEDS_HUMAN"
+    assert review["criteria"] == []
+    assert review["reviewed_sha"] == current.candidate_sha
     assert review["review_parse_status"] == "invalid"
     assert review["override_reasons"] == ["invalid_review_json"]
     assert insp["candidate"]["reviewed"] is False
@@ -1460,3 +1463,177 @@ def test_inspect_text_renders_rework_visual_evidence_and_integration(local):
     assert "Visual evidence: 2 paired (2 before, 3 after)" in header
     assert "Integration: needs_rebase" in header
     assert "feature.py" in header
+
+
+def test_invalid_review_fails_closed_and_sanitizes_fields(local, tmp_path):
+    from machinist.phases.review import ReviewPhaseError
+
+    def invalid_review(prompt: str, cwd: Path) -> str:
+        return "not json {{{"
+
+    root = local[0]
+    workflow = _rework_workflow(local, tmp_path, max_rounds=0, review_fn=invalid_review)
+    task = workflow.start("Return a better answer", "Return two.")
+    with pytest.raises(ReviewPhaseError):
+        workflow.approve(task.id, expected_sha=task.spec_sha)
+
+    review_path = root / ".machinist/runs/local" / task.id / "review.json"
+    base_payload = json.loads(review_path.read_text())
+
+    # Missing, non-string, and mismatched candidate_sha must fail closed.
+    for bad_sha_payload in (
+        {k: v for k, v in base_payload.items() if k != "candidate_sha"},
+        {**base_payload, "candidate_sha": 123},
+        {**base_payload, "candidate_sha": "0" * 40},
+    ):
+        review_path.write_text(json.dumps(bad_sha_payload))
+        insp = build_local_inspection(root, task.id)
+        assert insp["review"] is None
+
+    # Non-string/blank summary & verdict fall back; lists are filtered & bounded to 30.
+    noisy = {
+        **base_payload,
+        "summary": {"unexpected": 1},
+        "verdict": 42,
+        "override_reasons": [f"reason-{i:02d}" for i in range(35)] + [123],
+        "missing_criteria": [f"AC-{i:02d}" for i in range(35)] + [None],
+    }
+    review_path.write_text(json.dumps(noisy))
+    insp = build_local_inspection(root, task.id)
+    review = insp["review"]
+    assert review is not None
+    assert review["criteria"] == []
+    assert review["summary"] == "Review output could not be parsed as valid JSON."
+    assert review["verdict"] == "NEEDS_HUMAN"
+    assert len(review["override_reasons"]) == 30
+    assert review["override_reasons"] == [f"reason-{i:02d}" for i in range(30)]
+    assert len(review["missing_criteria"]) == 30
+    assert review["missing_criteria"] == [f"AC-{i:02d}" for i in range(30)]
+
+    blank = {**base_payload, "summary": "   ", "verdict": "\n\t"}
+    review_path.write_text(json.dumps(blank))
+    blank_review = build_local_inspection(root, task.id)["review"]
+    assert blank_review is not None
+    assert blank_review["summary"] == "Review output could not be parsed as valid JSON."
+    assert blank_review["verdict"] == "NEEDS_HUMAN"
+
+
+def test_visual_evidence_is_sanitized_bounded_and_tolerates_non_list_fields(local):
+    from machinist.local_inspection import _decision_summary
+
+    root, _workflow, _harness, task = delivered(local)
+    evidence_dir = root / ".machinist/runs/local" / task.id / "evidence"
+    evidence_dir.mkdir(parents=True)
+    many_files = [f"shot-{i:02d}.png" for i in range(35)]
+    manifest = {
+        "schema_version": True,
+        "base_sha": task.base_sha,
+        "candidate_sha": task.candidate_sha,
+        "command": "API_KEY=sk-visual-secret\x1b[31m capture\x1b[0m",
+        "before_dir": str(evidence_dir / "before"),
+        "after_dir": str(evidence_dir / "after"),
+        "before_files": many_files + [99],
+        "after_files": ["a.png", 123],
+        "paired_files": 1,
+        "before_only": "not-a-list",
+        "after_only": {"bad": True},
+        "captured_at": "2026-12-20T00:00:00+00:00",
+    }
+    (evidence_dir / "manifest.json").write_text(json.dumps(manifest))
+
+    insp = build_local_inspection(root, task.id)
+    visual = insp["visual_evidence"]
+    assert isinstance(visual, dict)
+    assert "schema_version" not in visual
+    assert "sk-visual-secret" not in visual["command"]
+    assert "\x1b" not in visual["command"]
+    assert "[REDACTED]" in visual["command"]
+    assert visual["before_files"] == many_files[:30]
+    assert visual["after_files"] == ["a.png"]
+    assert "paired_files" not in visual
+    assert "before_only" not in visual
+    assert "after_only" not in visual
+
+    rendered = render_local_inspection(root, task.id)
+    assert "Visual evidence: 0 paired (30 before, 1 after)" in rendered
+
+    # Guard _decision_summary directly against unsanitized non-list fields too.
+    raw_summary = _decision_summary(
+        {
+            **insp,
+            "visual_evidence": {
+                "paired_files": 1,
+                "before_files": "abc",
+                "after_files": {"k": "v"},
+            },
+        }
+    )
+    assert "Visual evidence: 0 paired (0 before, 0 after)" in raw_summary
+
+
+def test_failed_rework_execute_requires_current_approval(local, tmp_path):
+    exec_calls = {"n": 0}
+
+    def implement_then_fail_gate(prompt: str, cwd: Path) -> str:
+        exec_calls["n"] += 1
+        if exec_calls["n"] == 1:
+            (cwd / "feature.py").write_text("def answer():\n    return 2\n")
+            (cwd / "tests/test_feature.py").write_text(
+                "import unittest\nfrom feature import answer\n"
+                "class TestFeature(unittest.TestCase):\n"
+                "    def test_answer(self): self.assertEqual(answer(), 2)\n"
+            )
+            return "Round 1 passes."
+        (cwd / "feature.py").write_text("def answer():\n    return 999\n")
+        return "Round 2 breaks unit gate."
+
+    def review_fail(prompt: str, cwd: Path) -> str:
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "version": 1,
+                "verdict": "FAIL",
+                "criteria": [
+                    {
+                        "id": "AC-1",
+                        "verify": "unit",
+                        "met": False,
+                        "evidence": "Missing docstring.",
+                        "gap": "Add a docstring.",
+                    }
+                ],
+                "findings": [],
+                "summary": "AC-1 not met.",
+            }
+        )
+
+    root = local[0]
+    workflow = _rework_workflow(
+        local,
+        tmp_path,
+        max_rounds=1,
+        review_fn=review_fail,
+        implement_fn=implement_then_fail_gate,
+    )
+    task = workflow.start("Return a better answer", "Return two.")
+    stopped = workflow.approve(task.id, expected_sha=task.spec_sha)
+    assert stopped.rework is not None and stopped.rework["status"] == "needs_human"
+
+    # Invalidate approval; failed_rework_execute must not fire and branch check
+    # must expect spec_sha rather than candidate_sha.
+    workflow.store.update(stopped, approval=None)
+    git(root, "branch", "-f", stopped.branch, stopped.spec_sha)
+
+    payload = build_local_inspection(root, task.id)
+    assert payload["state"] == "awaiting approval"
+    assert payload["verification"] is not None
+    assert payload["verification"]["phase"] == "baseline"
+    assert all("Local Task branch changed" not in issue for issue in payload["issues"])
+
+
+def test_inspect_text_labels_replayed_base_when_onto_base_sha_is_set(local):
+    root, workflow, _harness, task = delivered(local)
+    workflow.store.update(task, onto_base_sha=task.base_sha)
+
+    rendered = render_local_inspection(root, task.id)
+    assert "Task changes (replayed base to candidate):" in rendered

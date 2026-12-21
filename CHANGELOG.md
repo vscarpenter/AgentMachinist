@@ -47,8 +47,9 @@
   `visual_evidence`, `integration` (with bounded `conflicting_paths` and
   formatted nested `verification_report`), `publication`, and bounded `rounds`.
   Malformed Review JSON now projects an incomplete `review` object
-  (`completed: false`, `verdict: "NEEDS_HUMAN"`, `review_parse_status:
-  "invalid"`, `override_reasons`, `missing_criteria`) instead of `null`.
+  (`completed: false`, `criteria: []`, `verdict: "NEEDS_HUMAN"`,
+  `review_parse_status: "invalid"`, `override_reasons`, `missing_criteria`)
+  instead of `null`.
   Human `inspect` adds concise `Rework`, `Visual evidence`, and `Integration`
   lines. `status T1 --json` adds `onto_base_sha` and `source`, and human
   `status` adds a one-line `Visual evidence` summary when present.

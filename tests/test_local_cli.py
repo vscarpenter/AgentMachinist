@@ -1342,6 +1342,21 @@ def test_status_text_renders_visual_evidence_line(local_cli, monkeypatch):
     assert "Visual evidence: 2 paired (3 before, 2 after)" in result.output
 
 
+def test_status_text_handles_malformed_visual_evidence_lists(local_cli, monkeypatch):
+    payload = local_cli.workflow.status("T1")
+    payload["visual_evidence"] = {
+        "paired_files": 1,
+        "before_files": "abc",
+        "after_files": {"k": "v"},
+    }
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: payload)
+
+    result = CliRunner().invoke(main, ["status", "T1"])
+
+    assert result.exit_code == 0, result.output
+    assert "Visual evidence: 0 paired (0 before, 0 after)" in result.output
+
+
 def test_integrate_queue_json_success_and_failure_exit_codes(local_cli, monkeypatch):
     from machinist.integration_queue import QueueDrainResult
 
@@ -1846,6 +1861,15 @@ def test_amend_feedback_file_stdin(local_cli, tmp_path):
         )
         assert failed.exit_code != 0, repr(bad_input[:20])
         assert local_cli.events == [], repr(bad_input[:20])
+
+    too_large = runner.invoke(
+        main,
+        ["amend", "T1", "--feedback-file", "-"],
+        input=b"x" * (MAX_FEEDBACK_FILE_BYTES + 1),
+    )
+    assert too_large.exit_code == 2
+    assert "feedback from stdin is too large" in too_large.stderr
+    assert local_cli.events == []
 
     outside = tmp_path / "outside.txt"
     outside.write_text("secret feedback", encoding="utf-8")

@@ -108,6 +108,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
         )
         failed_rework_execute = (
             is_needs_human
+            and _current_approval(task)
             and execute is not None
             and execute.status is RunStatus.FAILED
             and execute_evidence is not None
@@ -304,7 +305,9 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             "task_changes": task_changes,
             "risk": risk,
             "rework": _sanitize_rework(task.rework),
-            "visual_evidence": load_visual_evidence(root, task.id),
+            "visual_evidence": _sanitize_visual_evidence(
+                load_visual_evidence(root, task.id)
+            ),
             "integration": _sanitize_integration(task.integration),
             "publication": _sanitize_publication(task.publication),
             "unplanned_paths": _unplanned_paths(spec, diff),
@@ -513,9 +516,12 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
             lines.append(f"Rework: {status}")
     visual = payload.get("visual_evidence")
     if isinstance(visual, dict):
-        paired_count = len(visual.get("paired_files") or ())
-        before_count = len(visual.get("before_files") or ())
-        after_count = len(visual.get("after_files") or ())
+        paired = visual.get("paired_files")
+        before = visual.get("before_files")
+        after = visual.get("after_files")
+        paired_count = len(paired) if isinstance(paired, list) else 0
+        before_count = len(before) if isinstance(before, list) else 0
+        after_count = len(after) if isinstance(after, list) else 0
         lines.append(
             f"Visual evidence: {paired_count} paired "
             f"({before_count} before, {after_count} after)"
@@ -555,8 +561,11 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
         lines.append("Task changes: no verified candidate diff is available.")
     else:
         paths = changes["changed_files"][:_MAX_SUMMARY_ITEMS]
+        base_label = (
+            "replayed base" if payload.get("onto_base_sha") else "original base"
+        )
         lines.append(
-            f"Task changes (original base to candidate): {changes['changed_file_count']} files"
+            f"Task changes ({base_label} to candidate): {changes['changed_file_count']} files"
         )
         lines.extend(f"  {_summary_text(path, limit=200)}" for path in paths)
         if changes["changed_file_count"] > len(paths):
@@ -1012,6 +1021,40 @@ def _sanitize_rework(rework: dict[str, Any] | None) -> dict[str, Any] | None:
     return result
 
 
+def _sanitize_visual_evidence(
+    manifest: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if not isinstance(manifest, dict):
+        return None
+    result = _sanitize_fields(
+        manifest,
+        str_limits={
+            "base_sha": 64,
+            "candidate_sha": 64,
+            "command": 1_000,
+            "before_dir": 500,
+            "after_dir": 500,
+            "captured_at": 100,
+        },
+        int_keys=("schema_version",),
+    )
+    for key in (
+        "before_files",
+        "after_files",
+        "paired_files",
+        "before_only",
+        "after_only",
+    ):
+        value = manifest.get(key)
+        if isinstance(value, list):
+            result[key] = [
+                _text(item, limit=500)
+                for item in value[:_MAX_ITEMS]
+                if isinstance(item, str)
+            ]
+    return result
+
+
 def _sanitize_integration(integration: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(integration, dict):
         return None
@@ -1123,33 +1166,43 @@ def _invalid_review(
     if not isinstance(raw, dict):
         return None
     artifact_sha = raw.get("candidate_sha")
-    if isinstance(artifact_sha, str) and artifact_sha != task.candidate_sha:
+    if not isinstance(artifact_sha, str) or artifact_sha != task.candidate_sha:
         return None
+    raw_summary = raw.get("summary")
+    summary = (
+        raw_summary
+        if isinstance(raw_summary, str) and raw_summary.strip()
+        else "Review output could not be parsed as valid JSON."
+    )
+    raw_verdict = raw.get("verdict")
+    verdict = (
+        raw_verdict
+        if isinstance(raw_verdict, str) and raw_verdict.strip()
+        else "NEEDS_HUMAN"
+    )
     override_reasons = raw.get("override_reasons")
     missing_criteria = raw.get("missing_criteria")
     return {
         "completed": False,
-        "reviewed_sha": _text(artifact_sha, limit=64)
-        if isinstance(artifact_sha, str)
-        else task.candidate_sha,
-        "summary": _text(
-            raw.get("summary") or "Review output could not be parsed as valid JSON.",
-            limit=2_000,
-        ),
+        "reviewed_sha": _text(artifact_sha, limit=64),
+        "summary": _text(summary, limit=2_000),
+        "criteria": [],
         "findings": [],
         "finding_count": 0,
         "severity_counts": {"high": 0, "medium": 0, "low": 0},
         "high_findings": [],
-        "verdict": _text(raw.get("verdict") or "NEEDS_HUMAN", limit=40),
+        "verdict": _text(verdict, limit=40),
         "override_reasons": [
             _text(reason, limit=100)
-            for reason in override_reasons
+            for reason in override_reasons[:_MAX_ITEMS]
             if isinstance(reason, str)
         ]
         if isinstance(override_reasons, list)
         else ["invalid_review_json"],
         "missing_criteria": [
-            _text(cid, limit=40) for cid in missing_criteria if isinstance(cid, str)
+            _text(cid, limit=40)
+            for cid in missing_criteria[:_MAX_ITEMS]
+            if isinstance(cid, str)
         ]
         if isinstance(missing_criteria, list)
         else [],

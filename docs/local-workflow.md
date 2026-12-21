@@ -191,8 +191,8 @@ replayed `onto_base_sha` while top-level `base_sha` keeps the original base.
 `inspect T1 --json` preserves `schema_version: 1` and adds `onto_base_sha`,
 `source`, `approval`, `rework`, `visual_evidence`, `integration`,
 `publication`, and bounded `rounds`; malformed Review JSON renders as an
-incomplete `review` object (`completed: false`, `verdict: "NEEDS_HUMAN"`,
-`review_parse_status: "invalid"`) instead of `null`.
+incomplete `review` object (`completed: false`, `criteria: []`,
+`verdict: "NEEDS_HUMAN"`, `review_parse_status: "invalid"`) instead of `null`.
 Its decision summary comes first: accumulated changed files from the effective
 Task base to the candidate, Gate outcomes, high-severity Review findings,
 concise `Rework`, `Visual evidence`, and `Integration` lines when present, and

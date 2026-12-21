@@ -790,3 +790,251 @@ def test_integrate_rebase_post_escalation_invokes_confirm_callback(
     assert integrated.integration["status"] == "integrated"
     assert integrated.risk_report is not None
     assert integrated.risk_report["tier"] == "elevated"
+
+
+def test_integrate_confirm_elevated_handles_pre_rebase_live_risk_escalation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from machinist import local_workflow
+    from machinist.integration_queue import RebaseReverifyResult
+
+    repo = _make_repo(tmp_path, monkeypatch)
+    base_cfg = {
+        "workspace": {
+            "root": str(tmp_path / "workshops"),
+            "branch_prefix": "machinist/",
+        },
+        "tests": {"command": _test_cmd()},
+        "risk_policy": {
+            "max_diff_lines": 50,
+            "require_elevated_ack": True,
+            "protected_paths": ["machinist.yaml", ".machinist/**"],
+        },
+        "notifications": {"backend": "disabled"},
+        "github": {"spec_source": "local", "manage_workflows": False},
+    }
+    wf = LocalWorkflow(
+        MachinistConfig.model_validate(base_cfg),
+        repo_root=repo,
+        harness_factory=lambda phase, number: _FakeHarness(
+            _spec("Medium change"),
+            lambda cwd: (cwd / "note.py").write_text(
+                "\n".join(f"LINE_{idx} = {idx}" for idx in range(1, 8)) + "\n"
+            ),
+        ),
+    )
+    task = wf.start("Medium change")
+    assert task.spec_sha is not None
+    task = wf.approve(task.id, expected_sha=task.spec_sha, actor="dev")
+    assert task.risk_report is not None
+    assert task.risk_report["tier"] == "standard"
+
+    # Tighten policy after Execute so live pre-rebase risk is elevated.
+    strict_cfg = MachinistConfig.model_validate(
+        {
+            **base_cfg,
+            "risk_policy": {
+                **base_cfg["risk_policy"],
+                "max_diff_lines": 5,
+            },
+        }
+    )
+    strict_wf = LocalWorkflow(
+        strict_cfg,
+        repo_root=repo,
+        harness_factory=lambda phase, number: _FakeHarness(
+            _spec("Medium change"),
+            lambda cwd: None,
+        ),
+    )
+
+    with pytest.raises(LocalWorkflowError, match="--ack-elevated"):
+        strict_wf.integrate(task.id)
+    assert _git(repo, "rev-parse", "HEAD") == task.base_sha
+
+    seen_declined: list[dict[str, Any]] = []
+    with pytest.raises(
+        LocalWorkflowError,
+        match=rf"^Elevated-risk integration of {task.id} declined\.$",
+    ):
+        strict_wf.integrate(
+            task.id,
+            confirm_elevated=lambda risk: seen_declined.append(risk) or False,
+        )
+    assert len(seen_declined) == 1
+    assert seen_declined[0]["tier"] == "elevated"
+    assert _git(repo, "rev-parse", "HEAD") == task.base_sha
+
+    # Advance main so rebase also runs; confirm_elevated must be prompted only once.
+    (repo / "moved.py").write_text("MOVED = True\n")
+    _git(repo, "add", "moved.py")
+    _git(repo, "commit", "-qm", "advance main")
+    new_base_sha = _git(repo, "rev-parse", "HEAD")
+
+    spec_text = _git(repo, "show", f"{task.spec_sha}:.machinist/specs/task-1-spec.md")
+    temp_branch = "temp-rebased-pre-elevated"
+    _git(repo, "checkout", "-qb", temp_branch, new_base_sha)
+    spec_file = repo / ".machinist/specs/task-1-spec.md"
+    spec_file.parent.mkdir(parents=True, exist_ok=True)
+    spec_file.write_text(spec_text + "\n")
+    (repo / "note.py").write_text(
+        "\n".join(f"LINE_{idx} = {idx}" for idx in range(1, 8)) + "\n"
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "rebased commit")
+    rebased_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "branch", "-D", temp_branch)
+
+    monkeypatch.setattr(
+        local_workflow,
+        "rebase_and_reverify",
+        lambda **kwargs: RebaseReverifyResult(
+            rebased_sha=rebased_sha,
+            reverified_base_sha=new_base_sha,
+            verification_report={"success": True, "gates": []},
+            log_dir=str(tmp_path),
+        ),
+    )
+
+    seen_accepted: list[dict[str, Any]] = []
+
+    def accept(risk: dict[str, Any]) -> bool:
+        seen_accepted.append(risk)
+        return True
+
+    integrated = strict_wf.integrate(task.id, rebase=True, confirm_elevated=accept)
+    assert len(seen_accepted) == 1
+    assert seen_accepted[0]["tier"] == "elevated"
+    assert _git(repo, "rev-parse", "HEAD") == rebased_sha
+    assert integrated.integration is not None
+    assert integrated.integration["status"] == "integrated"
+    assert integrated.risk_report is not None
+    assert integrated.risk_report["tier"] == "elevated"
+
+
+def test_amend_and_rework_diffstat_use_effective_base_sha_after_onto_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    cfg = MachinistConfig.model_validate(
+        {
+            "workspace": {
+                "root": str(tmp_path / "workshops"),
+                "branch_prefix": "machinist/",
+            },
+            "tests": {"command": _test_cmd()},
+            "review": {"enabled": True},
+            "rework": {"max_rounds": 2},
+            "notifications": {"backend": "disabled"},
+            "github": {"spec_source": "local", "manage_workflows": False},
+        }
+    )
+
+    class _ReworkHarness(_FakeHarness):
+        def __init__(self, spec_text: str):
+            super().__init__(spec_text, lambda cwd: None)
+            self.rework_mode = False
+            self.exec_calls = 0
+            self.review_calls = 0
+
+        def implement(self, prompt: str, cwd: Path) -> str:
+            if not self.rework_mode:
+                (cwd / "feature.py").write_text("FEATURE = 0\n")
+                return "Initial implementation."
+            self.exec_calls += 1
+            if self.exec_calls == 1:
+                # Gate failure on round 1 -> triggers rework diffstat #1
+                (cwd / "feature.py").write_text("FEATURE = 1\n")
+                (cwd / "test_fail.py").write_text(
+                    "import unittest\nclass T(unittest.TestCase):\n"
+                    "    def test_fail(self): self.fail('boom')\n"
+                )
+                return "Round 1 fails gate."
+            # Passing implementation on round 2 and round 3 (avoid deleting
+            # test_fail.py so limits.allow_test_deletions=False is respected).
+            (cwd / "feature.py").write_text(f"FEATURE = {self.exec_calls}\n")
+            (cwd / "test_fail.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n"
+                "    def test_pass(self): self.assertTrue(True)\n"
+            )
+            return f"Round {self.exec_calls} passes."
+
+        def review(self, prompt: str, cwd: Path) -> str:
+            if not self.rework_mode:
+                verdict = "PASS"
+            else:
+                self.review_calls += 1
+                verdict = "FAIL" if self.review_calls == 1 else "PASS"
+            return json.dumps(
+                {
+                    "schema_version": 1,
+                    "version": 1,
+                    "verdict": verdict,
+                    "criteria": [
+                        {
+                            "id": "AC-1",
+                            "verify": "unit",
+                            "met": verdict == "PASS",
+                            "evidence": "Checked.",
+                            "gap": None if verdict == "PASS" else "Fix it.",
+                        }
+                    ],
+                    "findings": [],
+                    "summary": "Review done.",
+                }
+            )
+
+    from machinist.lifecycle import Phase
+
+    spec_text = (
+        "## Summary\nAdd feature.\n\n"
+        "## Acceptance Criteria\n"
+        "- [AC-1] feature.py exists. (verify: unit)\n"
+    )
+    harness = _ReworkHarness(spec_text)
+    wf = LocalWorkflow(
+        cfg,
+        repo_root=repo,
+        harness_factory=lambda phase, number: harness,
+    )
+    task = wf.start("Add feature")
+    assert task.spec_sha is not None
+    task = wf.approve(task.id, expected_sha=task.spec_sha, actor="dev")
+
+    # Advance main so onto_base_sha != task.base_sha.
+    (repo / "unrelated.py").write_text("UNRELATED = True\n")
+    _git(repo, "add", "unrelated.py")
+    _git(repo, "commit", "-qm", "advance main")
+    onto_sha = _git(repo, "rev-parse", "HEAD")
+
+    harness.rework_mode = True
+    seen_diffstat_bases: list[str] = []
+    real_diff_stat = wf.workspace.product_diff_stat
+
+    def spy_diff_stat(base_sha: str, candidate_sha: str) -> str:
+        seen_diffstat_bases.append(base_sha)
+        return real_diff_stat(base_sha, candidate_sha)
+
+    monkeypatch.setattr(wf.workspace, "product_diff_stat", spy_diff_stat)
+    delivered = wf.retry(task.id, phase=Phase.EXECUTE, onto_head=True)
+    assert delivered.onto_base_sha == onto_sha
+    assert delivered.candidate_sha is not None
+    assert len(seen_diffstat_bases) == 2
+    assert seen_diffstat_bases == [onto_sha, onto_sha]
+
+    # Attach a non-integrated integration record while base is still at onto_sha;
+    # amend must treat base as unmoved (_base_unmoved uses effective_base_sha).
+    wf.store.update(
+        delivered,
+        integration={
+            "status": "needs_rebase",
+            "base_branch": delivered.base_branch,
+            "base_sha": onto_sha,
+            "candidate_sha": delivered.candidate_sha,
+        },
+    )
+    assert wf._base_unmoved(wf.store.get(delivered.id)) is True
+    amended = wf.amend(delivered.id, "Refine docstring")
+    assert amended.integration is None
+    assert amended.spec_sha is not None

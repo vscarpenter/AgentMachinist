@@ -407,7 +407,7 @@ class LocalWorkflow:
                     previous_fingerprint = fp
                     next_round = round_number + 1
                     diff_stat = self.workspace.product_diff_stat(
-                        task.base_sha, failed_sha
+                        effective_base_sha(task), failed_sha
                     )
                     rework_context = ReworkPromptContext(
                         round_number=next_round,
@@ -534,7 +534,7 @@ class LocalWorkflow:
                 previous_fingerprint = fp
                 next_round = round_number + 1
                 diff_stat = self.workspace.product_diff_stat(
-                    task.base_sha, task.candidate_sha
+                    effective_base_sha(task), task.candidate_sha
                 )
                 rework_context = ReworkPromptContext(
                     round_number=next_round,
@@ -904,15 +904,22 @@ class LocalWorkflow:
                 and self.config.risk_policy.require_elevated_ack
                 and not ack_elevated
             ):
-                flag_hint = (
-                    f"machinist integrate {task.id} --rebase --ack-elevated"
-                    if rebase
-                    else f"machinist integrate {task.id} --ack-elevated"
-                )
-                raise LocalWorkflowError(
-                    f"{format_risk_banner(risk)}. Elevated risk requires explicit "
-                    f"acknowledgement: rerun '{flag_hint}'."
-                )
+                if confirm_elevated is not None:
+                    if not confirm_elevated(risk):
+                        raise LocalWorkflowError(
+                            f"Elevated-risk integration of {task.id} declined."
+                        )
+                    ack_elevated = True
+                else:
+                    flag_hint = (
+                        f"machinist integrate {task.id} --rebase --ack-elevated"
+                        if rebase
+                        else f"machinist integrate {task.id} --ack-elevated"
+                    )
+                    raise LocalWorkflowError(
+                        f"{format_risk_banner(risk)}. Elevated risk requires explicit "
+                        f"acknowledgement: rerun '{flag_hint}'."
+                    )
 
             actual_base = self.workspace.branch_sha(task.base_branch)
             if actual_base not in (effective_base, candidate):
@@ -1221,12 +1228,12 @@ class LocalWorkflow:
             )
 
     def _base_unmoved(self, task: LocalTask) -> bool:
-        return self.workspace.branch_sha(task.base_branch) == task.base_sha
+        return self.workspace.branch_sha(task.base_branch) == effective_base_sha(task)
 
     @staticmethod
     def _moved_base_message(task: LocalTask, actual_base: str | None) -> str:
         found = actual_base[:12] if actual_base else "no commit"
-        expected = (task.onto_base_sha or task.base_sha)[:12]
+        expected = effective_base_sha(task)[:12]
         return (
             f"base branch {task.base_branch} moved since {task.id} started "
             f"(expected {expected}, found {found}), so the candidate "

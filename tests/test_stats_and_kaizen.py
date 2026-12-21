@@ -871,3 +871,28 @@ def test_kaizen_close_inserts_missing_status_and_preserves_crlf(
         "- **Fix:** Fix fixture\r\n"
     )
     assert kaizen_path.read_bytes() == expected.encode("utf-8")
+
+
+def test_kaizen_close_task_reports_unsupported_status_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    kaizen_path = repo / KAIZEN_RELATIVE_PATH
+    kaizen_path.parent.mkdir(parents=True, exist_ok=True)
+    kaizen_path.write_text(
+        "# Log\n\n"
+        "## 2026-12-12 — T1 [verify] (open)\n\n"
+        "- **Task:** T1\n"
+        "- **Station:** verify\n"
+        "- **Status:** deferred\n"
+        "- **Symptom:** Flaky test\n"
+        "- **Fix:** Fix fixture\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(repo)
+    res = CliRunner().invoke(main, ["kaizen", "close", "--task", "T1"])
+    assert res.exit_code == 1
+    assert "already closed" not in res.output
+    assert "unsupported status" in res.output
+    assert "deferred" in res.output

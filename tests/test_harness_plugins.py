@@ -243,3 +243,85 @@ def test_list_harness_inventory_sanitizes_failures_and_handles_empty_commands():
     assert "sk-secret123" not in failure["message"]
     assert "\x1b" not in failure["message"]
     assert "[REDACTED]" in failure["message"]
+
+
+def test_plugin_with_missing_or_none_default_command_is_isolated():
+    class MissingCommandPlugin(Harness):
+        name = "missing-cmd"
+        descriptor = HarnessDescriptor(
+            contract_version=1,
+            display_name="Missing Cmd",
+            documentation_url="https://example.com/missing",
+            phases=frozenset({"spec"}),
+        )
+
+        def spec_argv(self, prompt):
+            return ["missing", "spec", prompt]
+
+        def implement_argv(self, prompt):
+            return ["missing", "run", prompt]
+
+    class NoneCommandPlugin(Harness):
+        name = "none-cmd"
+        default_command = None  # type: ignore[assignment]
+        descriptor = HarnessDescriptor(
+            contract_version=1,
+            display_name="None Cmd",
+            documentation_url="https://example.com/none",
+            phases=frozenset({"spec"}),
+        )
+
+        def spec_argv(self, prompt):
+            return ["none", "spec", prompt]
+
+        def implement_argv(self, prompt):
+            return ["none", "run", prompt]
+
+    class WhitespaceCommandPlugin(Harness):
+        name = "space-cmd"
+        default_command = "   "
+        descriptor = HarnessDescriptor(
+            contract_version=1,
+            display_name="Space Cmd",
+            documentation_url="https://example.com/space",
+            phases=frozenset({"spec"}),
+        )
+
+        def spec_argv(self, prompt):
+            return ["space", "spec", prompt]
+
+        def implement_argv(self, prompt):
+            return ["space", "run", prompt]
+
+    looked_up: list[str] = []
+
+    def fake_which(command: str) -> str | None:
+        looked_up.append(command)
+        return "/usr/bin/fake" if command == "None" else None
+
+    entries = [
+        FakeEntryPoint("missing-cmd", "acme:missing", loaded=MissingCommandPlugin),
+        FakeEntryPoint("none-cmd", "acme:none", loaded=NoneCommandPlugin),
+        FakeEntryPoint("space-cmd", "acme:space", loaded=WhitespaceCommandPlugin),
+    ]
+
+    registry = discover_harnesses(entry_points=entries)
+    assert "missing-cmd" not in registry.adapters
+    assert "none-cmd" not in registry.adapters
+    assert "space-cmd" in registry.adapters
+
+    payload = list_harness_inventory(which=fake_which, entry_points=entries)
+    assert "None" not in looked_up
+    assert "   " not in looked_up
+    by_name = {item["name"]: item for item in payload["harnesses"]}
+    assert "missing-cmd" not in by_name
+    assert "none-cmd" not in by_name
+    assert by_name["space-cmd"]["installed"] is False
+    assert by_name["space-cmd"]["executable_path"] is None
+    failures = {
+        item["entry_point"]: item["message"] for item in payload["plugin_failures"]
+    }
+    assert failures == {
+        "missing-cmd": "adapter must define a string default_command",
+        "none-cmd": "adapter must define a string default_command",
+    }

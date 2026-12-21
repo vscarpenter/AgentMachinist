@@ -219,8 +219,16 @@ def close_kaizen_entry(
         if not open_matches:
             if matching:
                 indices = ", ".join(f"#{section.entry.index}" for section in matching)
+                if all(section.entry.status == "closed" for section in matching):
+                    raise KaizenError(
+                        f"Kaizen entries matching {label} are already closed ({indices})"
+                    )
+                statuses = ", ".join(
+                    sorted({section.entry.status for section in matching})
+                )
                 raise KaizenError(
-                    f"Kaizen entries matching {label} are already closed ({indices})"
+                    f"Kaizen entries matching {label} have unsupported status "
+                    f"({statuses}: {indices})"
                 )
             raise KaizenError(f"no open Kaizen entry found for {label}")
         if len(open_matches) > 1:

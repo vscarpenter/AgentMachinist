@@ -66,8 +66,10 @@ def list_harness_inventory(
     for name in (*builtin_names, *plugin_names):
         adapter = registry.adapters[name]
         descriptor = adapter.descriptor
-        default_command = str(adapter.default_command)
-        resolved = which(default_command) if default_command else None
+        raw_command = getattr(adapter, "default_command", "")
+        default_command = raw_command if isinstance(raw_command, str) else ""
+        lookup_command = default_command.strip()
+        resolved = which(lookup_command) if lookup_command else None
         executable_path = str(resolved) if resolved else None
         documentation_url = (
             str(descriptor.documentation_url)
@@ -190,6 +192,9 @@ def _validate_adapter(entry_name: str, loaded: object) -> None:
         )
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", loaded.name):
         raise ValueError("adapter name is not a valid Harness identifier")
+    default_command = getattr(loaded, "default_command", None)
+    if not isinstance(default_command, str):
+        raise ValueError("adapter must define a string default_command")
     descriptor = getattr(loaded, "descriptor", None)
     if not isinstance(descriptor, HarnessDescriptor):
         raise ValueError("adapter must declare a HarnessDescriptor")

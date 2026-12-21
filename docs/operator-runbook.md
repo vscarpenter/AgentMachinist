@@ -71,7 +71,7 @@ machinist doctor --local --json
 No setup step is added. The check resolves the same local settings as `start`,
 including first-run discovery without saving it, and inspects Git branch,
 commit, identity, cleanliness, Workshop location, Harness Phase support and
-available version/help/authentication probes, and required Gate entry points, and `screenshot_cmd` availability whenever
+available version/help/authentication probes, required Gate entry points, and `screenshot_cmd` availability whenever
 `evidence.screenshot_cmd` is configured (read-only PATH lookup).
 It creates no Task, Claim, Workshop, runtime/config file, exclusion, or ref and
 does not invoke a model, forge, update probe, or Gate by default. JSON uses the

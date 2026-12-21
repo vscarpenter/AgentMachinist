@@ -2601,7 +2601,7 @@ def _read_feedback_stdin() -> str:
         ) from exc
     if len(payload) > MAX_FEEDBACK_FILE_BYTES:
         raise click.UsageError(
-            f"feedback file is too large (maximum {MAX_FEEDBACK_FILE_BYTES} UTF-8 bytes)"
+            f"feedback from stdin is too large (maximum {MAX_FEEDBACK_FILE_BYTES} UTF-8 bytes)"
         )
     try:
         text = payload.decode("utf-8")
@@ -3359,11 +3359,16 @@ def inspect(target: str, offline: bool = False, as_json: bool = False) -> None:
 
 def _has_legacy_runs(root: Path) -> bool:
     runs = root / ".machinist/runs"
-    if runs.is_symlink():
+    try:
+        if runs.is_symlink():
+            return True
+        if not runs.exists():
+            return False
+        if not runs.is_dir():
+            return True
+        return any(entry.name != "local" for entry in runs.iterdir())
+    except OSError:
         return True
-    if not runs.is_dir():
-        return False
-    return any(entry.name != "local" for entry in runs.iterdir())
 
 
 @main.command()

@@ -254,9 +254,12 @@ def _render_status(
             )
     visual = payload.get("visual_evidence")
     if isinstance(visual, dict):
-        paired_count = len(visual.get("paired_files") or ())
-        before_count = len(visual.get("before_files") or ())
-        after_count = len(visual.get("after_files") or ())
+        paired = visual.get("paired_files")
+        before = visual.get("before_files")
+        after = visual.get("after_files")
+        paired_count = len(paired) if isinstance(paired, list) else 0
+        before_count = len(before) if isinstance(before, list) else 0
+        after_count = len(after) if isinstance(after, list) else 0
         click.echo(
             f"Visual evidence: {paired_count} paired "
             f"({before_count} before, {after_count} after)"

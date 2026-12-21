@@ -1568,6 +1568,53 @@ def test_status_local_json_unconfigured_repo_without_legacy_runs():
         assert json.loads(result.output) == {"configured": False, "tasks": []}
 
 
+def test_status_local_fails_closed_for_file_or_unreadable_legacy_runs(monkeypatch):
+    import os
+
+    from machinist.cli import _has_legacy_runs
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        subprocess.run(["git", "init", "-q", "-b", "main"], check=True)
+        runs = Path(".machinist/runs")
+        runs.parent.mkdir(parents=True, exist_ok=True)
+        runs.write_text("not a directory")
+
+        assert _has_legacy_runs(Path.cwd()) is True
+        file_result = runner.invoke(main, ["status", "--local", "--json"])
+        assert file_result.exit_code != 0
+        assert '"configured": false' not in file_result.output.lower()
+        assert "Traceback" not in file_result.output
+
+    with runner.isolated_filesystem():
+        subprocess.run(["git", "init", "-q", "-b", "main"], check=True)
+        runs = Path(".machinist/runs")
+        runs.mkdir(parents=True, exist_ok=True)
+        real_iterdir = Path.iterdir
+
+        def deny_runs(self: Path):
+            if self.resolve() == runs.resolve():
+                raise PermissionError("permission denied")
+            return real_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", deny_runs)
+        assert _has_legacy_runs(Path.cwd()) is True
+        unreadable_result = runner.invoke(main, ["status", "--local", "--json"])
+        assert '"configured": false' not in unreadable_result.output.lower()
+        assert "Traceback" not in unreadable_result.output
+
+        if os.geteuid() != 0:
+            monkeypatch.undo()
+            runs.chmod(0o000)
+            try:
+                chmod_result = runner.invoke(main, ["status", "--local", "--json"])
+                assert chmod_result.exit_code != 0
+                assert '"configured": false' not in chmod_result.output.lower()
+                assert "Traceback" not in chmod_result.output
+            finally:
+                runs.chmod(0o700)
+
+
 def test_status_all_json_and_text_includes_local_tasks_and_isolates_local_error(
     tmp_path,
 ):
