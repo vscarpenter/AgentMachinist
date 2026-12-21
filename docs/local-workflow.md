@@ -59,19 +59,28 @@ To inspect or change saved local settings, use the explicit `--local` selector:
 ```sh
 machinist config show --local
 machinist config set tests.command "uv run pytest" --local
-machinist config validate --path .machinist/runs/local/config.yaml
+machinist config validate --local
+machinist config validate --local --json
 ```
 
-`--path .machinist/runs/local/config.yaml` remains an alternative. Without a
-root `machinist.yaml`, these commands default to the saved local file.
+`--path .machinist/runs/local/config.yaml` remains an alternative (`--local`
+and `--path` are mutually exclusive). Without a root `machinist.yaml`, these
+commands default to the saved local file.
 
 The `tests.command` example applies when you use the single Gate. If you have
 named `verification.gates`, edit those entries instead; the two forms cannot
-be combined. Local commands require at least one required Gate,
+be combined. When migrating with `config set --local`, setting
+`verification.gates` to a non-empty list clears legacy `tests.command` before
+validation, and setting `tests.command` to a non-empty command clears an empty
+or sole `legacy-tests` Gate list; custom named Gates are never silently
+cleared. Local commands require at least one required Gate,
 `review.enabled: true`, `github.spec_source: local`,
 `github.manage_workflows: false`, `telemetry.otlp_endpoint: null`, and an
-absolute Workshop root outside the repository. Generic config validation
-checks the shared schema; local commands also check these local constraints.
+absolute Workshop root outside the repository. `config validate --local` checks
+both the shared schema and these local constraints (returning the shared `ok`,
+`path`, and `error` JSON shape under `--json`, including `not_found`, `yaml`,
+`validation`, and `io` error kinds). Generic `config validate` without
+`--local` checks only the shared schema.
 Until the first Task is recorded, `start --harness` and `--test-cmd` replace the
 saved settings. Afterwards they must agree with the saved values; change the
 local file to change them. Changes to root `machinist.yaml`, including
@@ -156,21 +165,37 @@ do not invoke repair.
 
 Status shows the Spec text, exact commits, report path, and one next action.
 `status T1 --json` also includes saved publication and integration results, the
-Task's `base_branch`, `base_sha`, and `branch`, and a `progress` object while a
-Phase runs. `progress` names the Phase, the current stage, the latest Harness
+Task's `base_branch`, `base_sha`, `onto_base_sha`, `branch`, external `source`
+provenance (or `null`), and a `progress` object while a Phase runs. Plain
+text also prints a one-line `Visual evidence:` summary when captured artifacts
+are present. `progress` names the Phase, the current stage, the latest Harness
 heartbeat, and its time; it is `null` when nothing runs. Without an ID,
 `machinist status` lists local Tasks once this checkout has local
 configuration; `machinist status T1 --watch --interval 2` shows changed
 snapshots, which includes a line about every 30 seconds while a Harness works.
-`machinist status --json` prints `{"configured": false, "tasks": []}` before
-the first `start`, and a configured list carries `"configured": true`. Local
-status does not query the forge.
+`machinist status --json` (and `machinist status --local --json` in a checkout
+with neither `machinist.yaml`, saved local settings, nor legacy
+`.machinist/runs/` artifacts) prints `{"configured": false, "tasks": []}`
+before the first `start`, and a configured list carries `"configured": true`.
+Local status does not query the forge.
 
 The candidate is retained on `<branch_prefix>task-1` (`agent/task-1` by
 default). `machinist inspect T1` brings together the plan, candidate diff,
 Verification, Review, and recovery guidance without contacting a forge.
-Its decision summary comes first: accumulated changed files from the original
-Task base to the candidate, Gate outcomes, high-severity Review findings, and
+Integrated Tasks remain inspectable even after their Task branch is deleted or
+moved (evaluating risk against the rebased range when integrated via
+`--rebase`), and escalated `needs_human` Tasks remain inspectable while
+preserving any failed rework Execute Verification report. After
+`retry --onto-head`, risk, diffs, PR diffstats, and visual capture use the
+replayed `onto_base_sha` while top-level `base_sha` keeps the original base.
+`inspect T1 --json` preserves `schema_version: 1` and adds `onto_base_sha`,
+`source`, `approval`, `rework`, `visual_evidence`, `integration`,
+`publication`, and bounded `rounds`; malformed Review JSON renders as an
+incomplete `review` object (`completed: false`, `verdict: "NEEDS_HUMAN"`,
+`review_parse_status: "invalid"`) instead of `null`.
+Its decision summary comes first: accumulated changed files from the effective
+Task base to the candidate, Gate outcomes, high-severity Review findings,
+concise `Rework`, `Visual evidence`, and `Integration` lines when present, and
 the valid next actions. When the plan names files, the summary also lists
 changed paths it never mentioned, as an advisory line; an extra test file is
 often fine, but an unexpected path deserves a look. The summary repeats the
@@ -247,10 +272,12 @@ accepted candidate locally:
 
 ```sh
 machinist integrate T1
+machinist integrate T1 --json
 # When the base branch moved:
 machinist integrate T1 --rebase
 # Drain all ready-to-integrate Tasks FIFO under integration.lock:
 machinist integrate --queue
+machinist integrate --queue --json
 ```
 
 Integration is serialized under `.machinist/runs/local/integration.lock`
@@ -264,14 +291,20 @@ refusal that leaves the base untouched clears that intent, so `amend` stays
 available. When the base branch moved since the Task started, run
 `machinist integrate T1 --rebase` to replay commits onto current base `HEAD` in
 an ephemeral clone Workshop, re-run all Verification gates, and re-evaluate
-`risk_policy` before fast-forwarding. Merge conflicts abort cleanly
+`risk_policy` before fast-forwarding. If rebasing escalates risk to `elevated`
+while `require_elevated_ack` is enabled, interactive terminals prompt for
+confirmation (non-interactive and `--json` runs still require
+`--ack-elevated`). Merge conflicts abort cleanly
 (`needs_rebase`, base untouched, never calling a model) and post-rebase gate
 failures mark `integration_gate_failed` (recoverable with
 `machinist retry --task T1 --phase execute --onto-head`). `machinist integrate
 --queue` drains `ready to integrate` Tasks FIFO by approval timestamp, skipping
 elevated-risk Tasks unless `--ack-elevated` is passed, and stopping on the
-first failure unless `--keep-going` is set. The command does not push or merge
-a remote PR/MR.
+first failure unless `--keep-going` is set. `machinist integrate T1 --json`
+prints the updated `status T1 --json` payload; `--queue --json` prints
+`schema_version: 1`, `integrated`, `skipped_elevated`, and `failed` (and exits
+`1` after printing JSON when `failed` is non-empty). The command does not push
+or merge a remote PR/MR.
 
 ### Run-ledger analytics and Kaizen log
 
@@ -289,8 +322,19 @@ process-improvement entry without staging or committing it:
 
 ```sh
 machinist kaizen add --task T1 --station review --symptom "Missed edge case" --fix "Add pattern to CLAUDE.md"
+machinist kaizen add --task T1 --station review --symptom "Missed edge case" --fix "Add pattern to CLAUDE.md" --json
 machinist kaizen list
+machinist kaizen close --index 1
+machinist kaizen close --task T1 --station review --json
 ```
+
+`kaizen list` prefixes each line with its stable 1-based `#<index>` (and
+includes `"index"` in JSON across all entries regardless of `--status`).
+`kaizen close` takes either `--index N` or `--task T1` (with optional
+`--station` to disambiguate), updates only that entry from `open` to `closed`
+in `.machinist/kaizen.md`, and never stages or commits the change. Both
+`kaizen add --json` and `kaizen close --json` emit `schema_version: 1`, `path`,
+and `entry`.
 
 Local status and completion receipts name
 the next human activity and supply commands with the saved Task ID and exact
@@ -315,11 +359,18 @@ machinist doctor --local --json
 It uses the same configuration resolution as `start`: saved local settings
 win, otherwise it previews applicable root settings and discovery without
 saving them. It checks a committed named Git branch, Git identity, clean
-checkout, Workshop location, Harness executables and Phase support, and
-required Verification Gates and their command entry points. Adapter-supported
+checkout, Workshop location, Harness executables and Phase support,
+required Verification Gates and their command entry points, and `screenshot_cmd`
+availability whenever `evidence.screenshot_cmd` is configured (read-only PATH
+lookup; never executed). Adapter-supported
 version, compatibility, and authentication probes run without a model call;
 plugins without authentication probes need manual verification. Authentication
 readiness does not establish quotas or access to a particular model.
+Under `--json`, every check includes a `fix_hint` (`null` unless the check
+failed) and the top-level report includes a `detected` block with
+`config_source` (`saved`, `root`, `discovered`, or `null`), `harness`,
+`test_command`, `gates`, and `screenshot_cmd`. Run `machinist harnesses --json`
+to inspect all built-in and installed plugin Harnesses without executing them.
 
 The identity check reads only repository-local `user.name` and `user.email`;
 without them it warns that commits use the AgentMachinist identity. An
@@ -427,6 +478,9 @@ Amendment is for feedback on a completed, verified and reviewed candidate:
 
 ```sh
 machinist amend --task T1 --feedback "Also show which timezone value was rejected."
+# Or read bounded UTF-8 feedback from a file or stdin:
+# machinist amend --task T1 --feedback-file ../notes.md
+# cat ../notes.md | machinist amend --task T1 --feedback-file -
 # Inspect the new Spec and approve its newly printed SHA.
 ```
 
@@ -560,9 +614,11 @@ Local Tasks and legacy issue numbers have separate records and recovery paths:
 | Resume | `retry [--task] T1` infers the stopped Phase and reuses retained Execute edits; add `--fresh` to start over. `continue T1` only advances work that has not started | `retry 42 --phase execute --run --resume` explicitly reuses edits |
 | Inspect | `inspect T1`, `inspect T1 --json` for plan/diff/checks/Review; `status T1` for state | `explain 42` for live state/next action; `inspect 42`, `runs --issue 42` for Evidence |
 | Aggregate | `report --source local` | `report --source legacy`; the default `report` combines both namespaces |
-| Configure | `config show --local` and `config set <key> <value> --local`; explicit `--path` remains available | `config show` reads `machinist.yaml` when present |
+| Configure | `config validate --local`, `config show --local`, and `config set <key> <value> --local`; explicit `--path` remains available | `config validate` and `config show` read `machinist.yaml` when present |
+| Discover Harnesses | `harnesses [--json]` lists built-in and plugin adapters without executing them | Same command |
 | Schedule | Foreground commands | `watch`, `queue`, and macOS `service` |
-| Deliver | Explicit `integrate T1` and/or `publish T1` (`--provider` optional for github.com/gitlab.com) | Ready GitHub PR; human remote merge |
+| Deliver | Explicit `integrate T1 [--rebase] [--json]`, `integrate --queue [--json]`, and/or `publish T1` (`--provider` optional for github.com/gitlab.com) | Ready GitHub PR; human remote merge |
+| Learn | `stats`, `kaizen add\|list\|close` | `report --source legacy` |
 
 Local records, Phase history, configuration, and reports live under
 `.machinist/runs/local/`; Task records and reports are in its `tasks/` directory.
@@ -571,14 +627,19 @@ runtime records for recovery; do not commit them or edit Task JSON manually.
 
 Plain `doctor` is the root GitHub setup preflight when `machinist.yaml` exists
 and runs local readiness otherwise; `doctor --local`
-checks local readiness explicitly as described above. `runs`, numeric `inspect 42`, `explain`, and portfolio `status --all` read the legacy
-issue-run namespace under `.machinist/runs/`. Aggregate `report` reads both
+checks local readiness explicitly as described above. `runs`, numeric `inspect 42`, and `explain` read the legacy
+issue-run namespace under `.machinist/runs/`. Portfolio `status --all` reads
+legacy runs and also attaches read-only local Task summaries (`local_configured`,
+`local_tasks`, `local_error`). Aggregate `report` reads both
 namespaces by default; use
 `machinist report --source local --since 30d --json`
 for foreground Tasks only, without root configuration or forge access.
-`status --local` is an offline view of legacy issue runs only when no local
-configuration is present. In a mixed checkout, default status selects local
-Tasks; use `runs`/`inspect 42` for legacy Evidence. `inspect T1` always reads a local Task.
+`status --local` is an offline view of legacy issue runs when `machinist.yaml`
+or legacy `.machinist/runs/` artifacts exist; in an empty repository with no
+local configuration, `status --local --json` returns
+`{"configured": false, "tasks": []}`. In a mixed checkout, default status
+selects local Tasks; use `runs`/`inspect 42` for legacy Evidence. `inspect T1`
+always reads a local Task.
 
 Report `success_rate` measures terminal Phase attempts. `first_pass_execute`
 measures terminal first Execute attempts that succeeded without repair. Phase
@@ -594,7 +655,10 @@ for repair metrics, window semantics, and export behavior.
 Watcher queue windows, daily Task Run budgets, notifications, and the managed
 service do not govern foreground local Tasks. `clean` lists both kinds of Workshop
 and works without a root `machinist.yaml`; `clean --task T1` removes one local
-Task's retained Workshops. Local success cleanup follows
+Task's retained Workshops. Pass `--json` to `clean` (list or remove) for
+structured output (`schema_version`, `action`, `configured`, `workspaces`, and
+`removed`); read-only `clean --json` returns `configured: false` with empty
+lists in an unconfigured repository. Local success cleanup follows
 `workspace.cleanup`; retained failures should remain available for retry.
 
 ## Use it alone or with a small team
