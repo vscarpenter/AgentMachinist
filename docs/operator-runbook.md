@@ -286,7 +286,7 @@ lists issue and local Task Workshops together, and `clean T1` (or
 terminal (`integrated` or `abandoned`) unclaimed local Tasks without touching
 `<prefix>task-<n>`. Add `--json` for structured output
 (`schema_version`, `action`, `configured`, `workspaces`, `removed`,
-`prunable_round_branches`, and `pruned_branches` on remove). Read-only
+`prunable_round_branches` on list, and `pruned_branches` on remove). Read-only
 `clean --json` returns `configured: false` with empty lists when unconfigured.
 Local success cleanup follows
 `workspace.cleanup`; keep

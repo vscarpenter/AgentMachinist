@@ -506,8 +506,10 @@ machinist amend T1 --feedback "Also show which timezone value was rejected."
 The earlier Approval cannot authorize the new Spec. While the amended Spec is
 still unapproved and `inspect T1 --json` reports `amendment_withdrawable: true`,
 `machinist amend T1 --withdraw` restores the previously reviewed candidate and
-Spec projection without re-running Execute (it refuses if the branch moved
-unexpectedly or a cancellation is pending). Prior candidate and Task
+Spec projection without re-running Execute and clears any pending cancellation.
+It refuses if the branch moved unexpectedly, a Claim is held, the Task is
+abandoned, the amendment is already approved, a publication is in flight, or
+prior reviewed Evidence or Spec history no longer matches. Prior candidate and Task
 Run history remain available. A later successful Execute receives a fresh
 Review; continuing the same successful candidate does not repeat that Review.
 Once local integration has begun, start a new Task from the current base
@@ -592,9 +594,10 @@ machinist abandon T1 --clean --json
 `abandon` marks the Task itself terminal (`abandoned`), hiding it from default
 text `status` output while keeping it visible under
 `machinist status --include-abandoned` and always present in
-`machinist status --json`. It refuses while a Claim is held or while an
-integration is in flight (or has already advanced `base_branch` to the
-candidate). With `--clean`, retained Workshops for that Task are removed after
+`machinist status --json`. It refuses for an already-abandoned or
+already-integrated Task, while a Claim is held, while a publication is in
+flight, or while an integration is in flight or already recorded (including
+when the candidate is already on `base_branch`). With `--clean`, retained Workshops for that Task are removed after
 the standard safety checks (or with `--force` for dirty/unretained Workshops);
 if any safety check fails, `abandon` exits before marking the Task abandoned.
 
@@ -729,7 +732,7 @@ rework round branches (`<prefix>T<n>-r<m>`) for terminal (`integrated` or
 Workshops) and refuses active Tasks, while `clean --all --prune-rounds` skips
 active Tasks safely. Pass `--json` to `clean` (list or remove) for
 structured output (`schema_version`, `action`, `configured`, `workspaces`,
-`removed`, `prunable_round_branches`, and `pruned_branches` on remove);
+`removed`, `prunable_round_branches` on list, and `pruned_branches` on remove);
 read-only `clean --json` returns `configured: false` with empty lists in an
 unconfigured repository. Local success cleanup follows
 `workspace.cleanup`; retained failures should remain available for retry.
