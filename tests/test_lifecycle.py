@@ -690,3 +690,74 @@ def test_inventory_reports_noncanonical_history_artifacts(tmp_path, relative, re
     artifact.write_text("{}\n")
 
     assert lifecycle.inventory().corrupt == (lifecycle.runs_dir / "history" / reported,)
+
+
+def test_restore_succeeded_attempt_preserves_attempt_updated_at_and_history(tmp_path):
+    lifecycle = TaskLifecycle(tmp_path / "runs")
+    spec1 = "1" * 40
+    cand1 = "c" * 40
+
+    lifecycle.run(
+        1,
+        Phase.SPEC,
+        lambda claim: claim.checkpoint(spec_sha=spec1),
+    )
+    original_spec = lifecycle.record(1, Phase.SPEC)
+    assert original_spec is not None
+
+    lifecycle.run(
+        1,
+        Phase.EXECUTE,
+        lambda claim: claim.checkpoint(approved_sha=spec1, implementation_sha=cand1),
+    )
+    lifecycle.run(
+        1,
+        Phase.REVIEW,
+        lambda claim: claim.checkpoint(reviewed_sha=cand1),
+    )
+    review = lifecycle.record(1, Phase.REVIEW)
+    assert review is not None
+
+    with pytest.raises(RuntimeError, match="amendment failed"):
+        lifecycle.run(
+            1,
+            Phase.SPEC,
+            lambda _claim: (_ for _ in ()).throw(RuntimeError("amendment failed")),
+            repeat_succeeded=True,
+        )
+    assert lifecycle.record(1, Phase.SPEC).status is RunStatus.FAILED
+    assert lifecycle.latest(1).phase is Phase.SPEC
+
+    with pytest.raises(LifecycleError, match="no succeeded"):
+        lifecycle.restore_succeeded_attempt(
+            1, Phase.SPEC, spec_sha="f" * 40, reason="amendment withdrawn"
+        )
+    with pytest.raises(LifecycleError, match="reason"):
+        lifecycle.restore_succeeded_attempt(1, Phase.SPEC, spec_sha=spec1, reason="   ")
+
+    restored = lifecycle.restore_succeeded_attempt(
+        1, Phase.SPEC, spec_sha=spec1, reason="amendment withdrawn"
+    )
+    assert restored == original_spec
+    assert restored.attempt == 1
+    assert restored.updated_at == original_spec.updated_at
+    assert lifecycle.record(1, Phase.SPEC) == original_spec
+    assert lifecycle.latest(1) == review
+
+    spec_history = lifecycle.history(1, Phase.SPEC)
+    assert [(r.attempt, r.status) for r in spec_history] == [
+        (1, RunStatus.SUCCEEDED),
+        (2, RunStatus.FAILED),
+    ]
+    assert lifecycle.inventory().corrupt == ()
+
+    journal = lifecycle.runs_dir / "history" / "issue-1-spec" / "attempt-000001.jsonl"
+    events = [json.loads(line) for line in journal.read_text().splitlines() if line]
+    restored_event = events[-1]
+    assert restored_event["event"] == "restored"
+    assert restored_event["phase"] == "spec"
+    assert restored_event["attempt"] == 1
+    assert restored_event["reason"] == "amendment withdrawn"
+    assert restored_event["spec_sha"] == spec1
+    assert restored_event["record"]["attempt"] == 1
+    assert restored_event["record"]["updated_at"] == original_spec.updated_at

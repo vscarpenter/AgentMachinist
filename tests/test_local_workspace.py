@@ -799,3 +799,19 @@ def test_check_removable_workspace_rejects_locked_worktree_without_force(
     git(local_repo, "worktree", "unlock", str(path))
     ws.remove_workspace(path, force=False)
     assert not path.exists()
+
+
+def test_reset_branch_cas_updates_only_matching_expected_sha(local_repo, tmp_path):
+    ws, base, candidate = candidate_fixture(local_repo, tmp_path)
+    assert ws.branch_sha("agent/task-1") == candidate
+
+    with pytest.raises(WorkspaceError, match="changed|reset"):
+        ws.reset_branch_cas("agent/task-1", new_sha=base, expected_sha="f" * 40)
+    assert ws.branch_sha("agent/task-1") == candidate
+
+    ws.reset_branch_cas("agent/task-1", new_sha=base, expected_sha=candidate)
+    assert ws.branch_sha("agent/task-1") == base
+
+    # Refuse resetting the currently checked-out branch.
+    with pytest.raises(WorkspaceError, match="checked out"):
+        ws.reset_branch_cas("main", new_sha=candidate, expected_sha=base)

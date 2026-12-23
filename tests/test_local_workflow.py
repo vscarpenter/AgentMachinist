@@ -1169,3 +1169,195 @@ def test_abandon_refuses_active_claim_integrated_publishing_and_inflight_integra
     second = workflow.integrate(second.id)
     with pytest.raises(LocalWorkflowError, match="already integrated"):
         workflow.abandon(second.id)
+
+
+def test_amend_saves_restore_snapshot_and_withdraw_restores_ready_to_integrate(local):
+    from machinist.local_artifacts import read_task_json_artifact
+    from machinist.publication import ready_candidate
+
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    original_spec = task.spec_sha
+    original_candidate = task.candidate_sha
+    original_approval = dict(task.approval)
+    original_review = dict(task.review_report)
+    assert workflow.status(task.id)["amendment_withdrawable"] is False
+
+    harness.value = 3
+    amended = workflow.amend(task.id, "Return three instead and adjust the test")
+    assert amended.spec_sha and amended.spec_sha != original_spec
+    assert amended.spec_sha != original_candidate
+    assert amended.approval is None
+    assert git(root, "rev-parse", amended.branch) == amended.spec_sha
+
+    status = workflow.status(amended.id)
+    assert status["state"] == "awaiting approval"
+    assert status["amendment_withdrawable"] is True
+
+    receipt = workflow.withdraw_amendment(amended.id)
+    assert receipt == {
+        "schema_version": 1,
+        "task_id": task.id,
+        "withdrawn": True,
+        "restored_state": "ready to integrate",
+        "spec_sha": original_spec,
+        "candidate_sha": original_candidate,
+    }
+    assert git(root, "rev-parse", task.branch) == original_candidate
+
+    restored = workflow.store.get(task.id)
+    assert restored.spec_sha == original_spec
+    assert restored.candidate_sha == original_candidate
+    assert restored.spec_base_sha == task.spec_base_sha
+    assert restored.approval == original_approval
+    assert restored.review_report == original_review
+    assert restored.risk_report == task.risk_report
+    assert restored.rework == task.rework
+    assert restored.feedback == task.feedback
+    assert restored.integration is None
+    assert restored.amendment_restore is None
+
+    after = workflow.status(task.id)
+    assert after["state"] == "ready to integrate"
+    assert after["amendment_withdrawable"] is False
+    ledger = read_task_json_artifact(root, task.id, "run.json")
+    assert ledger is not None and ledger["spec_sha"] == original_spec
+
+    ready_candidate(restored, workflow.workspace, workflow.lifecycle)
+    integrated = workflow.integrate(task.id)
+    assert integrated.integration["status"] == "integrated"
+    assert harness.calls == ["spec", "execute", "review", "spec"]
+
+
+def test_approve_and_abandon_clear_amendment_restore(local):
+    _root, workflow, harness = local
+    first = workflow.start("First task")
+    first = workflow.approve(first.id, expected_sha=first.spec_sha)
+    harness.value = 3
+    first = workflow.amend(first.id, "Return three")
+    assert workflow.status(first.id)["amendment_withdrawable"] is True
+    first = workflow.approve(first.id, expected_sha=first.spec_sha)
+    assert first.amendment_restore is None
+    assert workflow.status(first.id)["amendment_withdrawable"] is False
+    with pytest.raises(LocalWorkflowError, match="no unapproved amendment"):
+        workflow.withdraw_amendment(first.id)
+
+    second = workflow.start("Second task")
+    second = workflow.approve(second.id, expected_sha=second.spec_sha)
+    second = workflow.amend(second.id, "Return four")
+    assert workflow.store.get(second.id).amendment_restore is not None
+    workflow.abandon(second.id, reason="no longer needed")
+    abandoned = workflow.store.get(second.id)
+    assert abandoned.amendment_restore is None
+    assert workflow.status(second.id)["amendment_withdrawable"] is False
+    with pytest.raises(LocalWorkflowError, match="abandoned"):
+        workflow.withdraw_amendment(second.id)
+
+
+def test_withdraw_failed_or_cancelled_amendment_restores_spec_projection_without_polluting_history(
+    local, monkeypatch
+):
+    from machinist.cancellation import TaskCancelledError
+
+    root, workflow, harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    original_spec_rec = workflow.lifecycle.record(task.number, Phase.SPEC)
+    original_review_rec = workflow.lifecycle.record(task.number, Phase.REVIEW)
+    assert original_spec_rec is not None and original_review_rec is not None
+
+    def fail_amend_spec(*args, **kwargs):
+        with pytest.raises(TaskCancelledError, match="cancelled mid-amend"):
+            workflow.lifecycle.run(
+                task.number,
+                Phase.SPEC,
+                lambda _claim: (_ for _ in ()).throw(
+                    TaskCancelledError("cancelled mid-amend")
+                ),
+                repeat_succeeded=True,
+            )
+        raise TaskCancelledError("cancelled mid-amend")
+
+    monkeypatch.setattr(workflow.dispatcher, "run_local_spec", fail_amend_spec)
+    with pytest.raises(TaskCancelledError, match="cancelled mid-amend"):
+        workflow.amend(task.id, "Return three")
+
+    # Simulate pending cancellation left behind alongside cancelled SPEC run.
+    workflow.cancellation.request(task.number, "stop amendment")
+    current = workflow.store.get(task.id)
+    assert current.spec_sha is None
+    assert git(root, "rev-parse", task.branch) == task.candidate_sha
+    assert (
+        workflow.lifecycle.record(task.number, Phase.SPEC).status is RunStatus.CANCELLED
+    )
+    assert workflow.status(task.id)["amendment_withdrawable"] is True
+
+    receipt = workflow.withdraw_amendment(task.id)
+    assert receipt["withdrawn"] is True
+    assert receipt["restored_state"] == "ready to integrate"
+    assert receipt["spec_sha"] == task.spec_sha
+    assert receipt["candidate_sha"] == task.candidate_sha
+
+    assert workflow.cancellation.requested(task.number) is False
+    restored_spec_rec = workflow.lifecycle.record(task.number, Phase.SPEC)
+    assert restored_spec_rec == original_spec_rec
+    assert restored_spec_rec.attempt == original_spec_rec.attempt
+    assert restored_spec_rec.updated_at == original_spec_rec.updated_at
+    assert workflow.lifecycle.latest(task.number) == original_review_rec
+    assert [
+        (r.attempt, r.status)
+        for r in workflow.lifecycle.history(task.number, Phase.SPEC)
+    ] == [(1, RunStatus.SUCCEEDED), (2, RunStatus.CANCELLED)]
+    assert workflow.status(task.id)["state"] == "ready to integrate"
+
+
+def test_withdraw_refuses_mid_delivery_branch_drift_and_missing_snapshot(
+    local, monkeypatch
+):
+    root, workflow, _harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+
+    # Legacy Task without amendment_restore refuses cleanly.
+    assert workflow.status(task.id)["amendment_withdrawable"] is False
+    with pytest.raises(LocalWorkflowError, match="no unapproved amendment"):
+        workflow.withdraw_amendment(task.id)
+
+    # Simulate an amendment that crashed after moving the branch away from
+    # candidate_sha before task.spec_sha was recorded.
+    drifted_sha = git(
+        root,
+        "commit-tree",
+        f"{task.candidate_sha}^{{tree}}",
+        "-p",
+        task.candidate_sha,
+        "-m",
+        "unrecorded amendment spec commit",
+    )
+
+    def move_branch_then_crash(*args, **kwargs):
+        git(root, "update-ref", f"refs/heads/{task.branch}", drifted_sha)
+        raise RuntimeError("crashed before recording spec_sha")
+
+    monkeypatch.setattr(workflow.dispatcher, "run_local_spec", move_branch_then_crash)
+    with pytest.raises(RuntimeError, match="crashed before recording spec_sha"):
+        workflow.amend(task.id, "Return three")
+
+    current = workflow.store.get(task.id)
+    records = {p: workflow.lifecycle.record(task.number, p) for p in Phase}
+    assert current.spec_sha is None
+    assert (
+        workflow.is_amendment_withdrawable(
+            current,
+            records=records,
+            claim_held=False,
+            branch_sha=drifted_sha,
+        )
+        is False
+    )
+    assert workflow.status(task.id)["amendment_withdrawable"] is False
+    with pytest.raises(LocalWorkflowError, match="retry"):
+        workflow.withdraw_amendment(task.id)
+    # Branch must NOT have been force-reset.
+    assert git(root, "rev-parse", task.branch) == drifted_sha

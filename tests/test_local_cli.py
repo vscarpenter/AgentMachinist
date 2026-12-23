@@ -2112,3 +2112,59 @@ def test_cli_abandon_and_status_include_abandoned(tmp_path, monkeypatch):
         "local_tasks"
     ]
     assert {item["id"] for item in portfolio_tasks} == {"T1", "T2"}
+
+
+def test_cli_amend_withdraw_flag_validation_and_json(local_cli, monkeypatch):
+    def withdraw_amendment(task_id):
+        local_cli.events.append(("withdraw_amendment", task_id))
+        return {
+            "schema_version": 1,
+            "task_id": task_id,
+            "withdrawn": True,
+            "restored_state": "ready to integrate",
+            "spec_sha": SHA,
+            "candidate_sha": "c" * 40,
+        }
+
+    local_cli.workflow.withdraw_amendment = withdraw_amendment
+    runner = CliRunner()
+
+    # Usage validation errors.
+    assert (
+        runner.invoke(main, ["amend", "T1", "--withdraw", "--feedback", "x"]).exit_code
+        == 2
+    )
+    assert (
+        runner.invoke(
+            main, ["amend", "T1", "--withdraw", "--feedback-file", "-"]
+        ).exit_code
+        == 2
+    )
+    assert runner.invoke(main, ["amend", "42", "--withdraw"]).exit_code == 2
+    assert (
+        runner.invoke(main, ["amend", "T1", "--feedback", "x", "--json"]).exit_code == 2
+    )
+    assert local_cli.events == []
+
+    # JSON output.
+    res = runner.invoke(main, ["amend", "T1", "--withdraw", "--json"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout) == {
+        "schema_version": 1,
+        "task_id": "T1",
+        "withdrawn": True,
+        "restored_state": "ready to integrate",
+        "spec_sha": SHA,
+        "candidate_sha": "c" * 40,
+    }
+    assert local_cli.events == [("withdraw_amendment", "T1")]
+
+    # Human output with --task form.
+    human = runner.invoke(main, ["amend", "--task", "T1", "--withdraw"])
+    assert human.exit_code == 0, human.output
+    assert "T1: amendment withdrawn; restored to ready to integrate." in human.output
+    assert "Next: machinist inspect T1" in human.output
+    assert local_cli.events == [
+        ("withdraw_amendment", "T1"),
+        ("withdraw_amendment", "T1"),
+    ]

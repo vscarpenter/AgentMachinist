@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from machinist.config import CleanupPolicy, WorkspaceConfig, WorkspaceStrategy
+from machinist.diagnostics import sanitize_diagnostic
 from machinist.gitlab import gitlab_command_environment
 from machinist.managed_paths import (
     ManagedPathError,
@@ -414,6 +415,34 @@ class LocalWorkspace:
                 "local candidate ref did not retain the intended commit"
             )
         return candidate
+
+    def reset_branch_cas(self, branch: str, *, new_sha: str, expected_sha: str) -> None:
+        """Compare-and-swap reset a non-checked-out branch back to ``new_sha``."""
+        self._controller_custody()
+        self._workspace._validate_branch(branch)
+        self._workspace._validate_sha(new_sha, label="target commit")
+        self._workspace._validate_sha(expected_sha, label="expected commit")
+        worktrees = self._workspace._git(
+            self.repo_root, "worktree", "list", "--porcelain"
+        )
+        if f"branch refs/heads/{branch}" in worktrees.splitlines():
+            raise WorkspaceError(
+                f"branch {branch} is checked out; refusing to move its ref"
+            )
+        result = self._workspace._run(
+            self.repo_root,
+            "update-ref",
+            f"refs/heads/{branch}",
+            new_sha,
+            expected_sha,
+        )
+        if result.returncode != 0:
+            detail = sanitize_diagnostic(result.stderr.strip() or result.stdout.strip())
+            raise WorkspaceError(
+                f"cannot reset branch {branch}: {detail or 'expected commit changed'}"
+            )
+        if self.branch_sha(branch) != new_sha:
+            raise WorkspaceError(f"branch {branch} did not reset to target commit")
 
     def retain_rework_round(self, path: Path, round_branch: str) -> str:
         """Preserve a failed round's committed HEAD onto an auditable branch ref."""

@@ -548,6 +548,24 @@ def amend_local(task_id: str, feedback: str) -> None:
         _finish(workflow, task.id, show_spec=True)
 
 
+def withdraw_amend_local(task_id: str, *, as_json: bool = False) -> None:
+    validate_task_id(task_id)
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        workflow = _workflow(load_local_config(root), root, progress=not as_json)
+        receipt = workflow.withdraw_amendment(task_id)
+        if as_json:
+            click.echo(json.dumps(receipt, indent=2, sort_keys=True))
+            return
+        click.echo(
+            f"{receipt['task_id']}: amendment withdrawn; restored to "
+            f"{receipt['restored_state']}."
+        )
+        if receipt["candidate_sha"]:
+            click.echo(f"Candidate: {receipt['candidate_sha']}")
+        click.echo(f"Next: machinist inspect {receipt['task_id']}")
+
+
 @click.command("revise")
 @click.argument("task_id")
 @click.option("--feedback", help="Changes to make to the initial written plan.")

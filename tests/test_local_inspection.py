@@ -1688,3 +1688,15 @@ def test_inspect_abandoned_keeps_state_and_next_action_even_with_issues(
     assert payload["next_action"] == "Task abandoned. History remains on disk."
     assert payload["next_actions"] == []
     assert "Simulated spec read failure." in payload["issues"]
+
+
+def test_inspect_exposes_amendment_withdrawable(local):
+    root, workflow, harness, task = delivered(local)
+    assert build_local_inspection(root, task.id)["amendment_withdrawable"] is False
+
+    harness.value = 3
+    workflow.amend(task.id, "Return three instead")
+    assert build_local_inspection(root, task.id)["amendment_withdrawable"] is True
+
+    workflow.withdraw_amendment(task.id)
+    assert build_local_inspection(root, task.id)["amendment_withdrawable"] is False

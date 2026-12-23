@@ -455,3 +455,62 @@ def test_local_task_loads_without_abandoned_and_validates_abandoned_field(store)
     for bad in invalid_values:
         with pytest.raises(LocalTaskError):
             store.update(valid_null_reason, abandoned=bad)
+
+
+def test_local_task_loads_without_amendment_restore_and_validates_field(store):
+    task = create(store)
+    path = store.tasks_dir / "T1.json"
+    legacy = json.loads(path.read_text())
+    legacy.pop("amendment_restore", None)
+    path.write_text(json.dumps(legacy))
+    assert store.get(task.id).amendment_restore is None
+
+    valid = store.update(
+        task,
+        amendment_restore={
+            "spec_sha": SPEC_SHA,
+            "candidate_sha": "c" * 40,
+            "spec_base_sha": None,
+            "approval": {
+                "repository": task.repository,
+                "task_id": task.id,
+                "spec_sha": SPEC_SHA,
+            },
+            "review_report": {"completed": True, "reviewed_sha": "c" * 40},
+            "risk_report": None,
+            "rework": None,
+            "feedback": "Earlier feedback",
+        },
+    )
+    assert valid.amendment_restore["spec_sha"] == SPEC_SHA
+    assert valid.amendment_restore["candidate_sha"] == "c" * 40
+
+    minimal = store.update(
+        valid,
+        amendment_restore={
+            "spec_sha": SPEC_SHA,
+            "candidate_sha": "c" * 40,
+        },
+    )
+    assert minimal.amendment_restore == {
+        "spec_sha": SPEC_SHA,
+        "candidate_sha": "c" * 40,
+    }
+
+    invalid_values = [
+        "not-a-dict",
+        {"spec_sha": SPEC_SHA},
+        {"candidate_sha": "c" * 40},
+        {"spec_sha": "short", "candidate_sha": "c" * 40},
+        {"spec_sha": SPEC_SHA, "candidate_sha": "short"},
+        {"spec_sha": SPEC_SHA, "candidate_sha": "c" * 40, "spec_base_sha": "short"},
+        {"spec_sha": SPEC_SHA, "candidate_sha": "c" * 40, "approval": "bad"},
+        {"spec_sha": SPEC_SHA, "candidate_sha": "c" * 40, "review_report": []},
+        {"spec_sha": SPEC_SHA, "candidate_sha": "c" * 40, "risk_report": 123},
+        {"spec_sha": SPEC_SHA, "candidate_sha": "c" * 40, "rework": True},
+        {"spec_sha": SPEC_SHA, "candidate_sha": "c" * 40, "feedback": 99},
+        {"spec_sha": SPEC_SHA, "candidate_sha": "c" * 40, "unexpected": "x"},
+    ]
+    for bad in invalid_values:
+        with pytest.raises(LocalTaskError):
+            store.update(minimal, amendment_restore=bad)

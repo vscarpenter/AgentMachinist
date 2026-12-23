@@ -99,6 +99,7 @@ from machinist.local_cli import (
     resolve_cli_target,
     retry_local,
     validate_task_id,
+    withdraw_amend_local,
 )
 from machinist.local_config_cli import (
     LOCAL_CONFIG_CHANGE_NOTICE,
@@ -2629,11 +2630,24 @@ def _read_feedback_stdin() -> str:
     type=str,
     help="Read operator feedback from a UTF-8 file, or '-' for stdin.",
 )
+@click.option(
+    "--withdraw",
+    is_flag=True,
+    help="Withdraw an unapproved local amendment and restore the prior reviewed candidate.",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print machine-readable JSON (with --withdraw).",
+)
 def amend(
     target: str | None,
     feedback: str | None,
     feedback_file: str | None,
     task_target: str | None = None,
+    withdraw: bool = False,
+    as_json: bool = False,
 ) -> None:
     """Rework a reviewed local candidate or a GitHub PR from explicit feedback."""
     issue_number, resolved_task = resolve_cli_target(
@@ -2641,6 +2655,20 @@ def amend(
     )
     if (resolved_task is None) == (issue_number is None):
         raise click.UsageError("provide a Task ID like T1 or an issue number")
+    if withdraw:
+        if issue_number is not None:
+            raise click.UsageError(
+                "--withdraw applies only to local Tasks (such as T1)"
+            )
+        if feedback is not None or feedback_file is not None:
+            raise click.UsageError(
+                "--withdraw cannot be combined with --feedback or --feedback-file"
+            )
+        assert resolved_task is not None
+        withdraw_amend_local(resolved_task, as_json=as_json)
+        return
+    if as_json:
+        raise click.UsageError("--json is supported only with --withdraw")
     if (feedback is None) == (feedback_file is None):
         raise click.UsageError("provide exactly one of --feedback or --feedback-file")
     if feedback_file is not None:

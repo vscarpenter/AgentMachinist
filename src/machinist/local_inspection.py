@@ -45,6 +45,7 @@ from machinist.local_tasks import (
     LocalTaskStore,
     effective_base_sha,
 )
+from machinist.local_workflow import LocalWorkflow
 from machinist.local_workspace import LocalWorkspace
 from machinist.observability import build_run_report
 from machinist.phases.review import ReviewPhaseError, parse_review_report
@@ -300,6 +301,17 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             runs.history,
             key=lambda record: (record.started_at, record.phase.value, record.attempt),
         )
+        amend_branch_sha = (
+            workspace.branch_sha(task.branch)
+            if not is_terminal and isinstance(task.amendment_restore, dict)
+            else None
+        )
+        amendment_withdrawable = LocalWorkflow.is_amendment_withdrawable(
+            task,
+            records=records,
+            claim_held=claim_held,
+            branch_sha=amend_branch_sha,
+        )
         return {
             "schema_version": 1,
             "task_id": task.id,
@@ -324,6 +336,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             "integration": _sanitize_integration(task.integration),
             "publication": _sanitize_publication(task.publication),
             "abandoned": _sanitize_abandoned(task.abandoned),
+            "amendment_withdrawable": amendment_withdrawable,
             "unplanned_paths": _unplanned_paths(spec, diff),
             "verification": verification,
             "review": review,
