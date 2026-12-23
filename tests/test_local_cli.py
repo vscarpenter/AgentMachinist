@@ -24,6 +24,14 @@ from machinist.verification import VerificationError
 SHA = "a" * 40
 
 
+def _separate_stderr_runner() -> CliRunner:
+    runner = CliRunner()
+    # Click before 8.2 mixes stderr into stdout unless explicitly disabled.
+    if hasattr(runner, "mix_stderr"):
+        runner.mix_stderr = False
+    return runner
+
+
 @pytest.fixture
 def local_cli(monkeypatch, tmp_path):
     events = []
@@ -97,7 +105,7 @@ def local_cli(monkeypatch, tmp_path):
                 "spec": "## Plan\nMake the recovery command actionable.\n",
                 "candidate_sha": None,
                 "report": None,
-                "next_action": f"machinist approve --task T1 --spec-sha {SHA}",
+                "next_action": f"machinist approve T1 --spec-sha {SHA}",
             }
 
     workflow = Workflow()
@@ -130,7 +138,7 @@ def test_start_shows_spec_and_exact_approval_command_without_executing(local_cli
         ("start", "Make configuration errors explain the recovery command", "", {})
     ]
     assert "Make the recovery command actionable" in result.output
-    assert f"approve --task T1 --spec-sha {SHA}" in result.output
+    assert f"approve T1 --spec-sha {SHA}" in result.output
 
 
 @pytest.mark.parametrize(
@@ -156,7 +164,7 @@ def test_spec_recovery_receipt_shows_saved_revision_difference(
     assert result.exit_code == 0, result.output
     assert "-old plan\n+recovered plan" in result.output
     assert result.output.index("Plan changes") < result.output.index("## Plan")
-    assert f"approve --task T1 --spec-sha {SHA}" in result.output
+    assert f"approve T1 --spec-sha {SHA}" in result.output
 
 
 def test_start_can_read_bounded_task_body_from_stdin(local_cli):
@@ -282,7 +290,7 @@ def test_cancel_on_an_idle_task_says_it_stays_pending(local_cli):
     assert result.exit_code == 0, result.output
     assert "No Phase is running" in result.output
     assert "stops the next Phase" in result.output
-    assert "machinist cancel --task T1 --clear" in result.output
+    assert "machinist cancel T1 --clear" in result.output
 
 
 def test_cancel_on_a_running_task_says_it_was_requested(local_cli):
@@ -390,7 +398,7 @@ def test_plan_receipt_names_characters_a_terminal_does_not_show(local_cli, monke
         "21 tag (from line 40), 4 zero-width (from line 3). "
         "The Harness reads hidden text, so check where it starts before approving."
     ) in result.output
-    assert f"approve --task T1 --spec-sha {SHA}" in result.output
+    assert f"approve T1 --spec-sha {SHA}" in result.output
 
 
 def test_plan_receipt_counts_one_hidden_character_in_the_singular(
@@ -567,7 +575,7 @@ def test_status_reopens_the_spec_to_review_before_approval(local_cli):
 
     assert result.exit_code == 0, result.output
     assert "Make the recovery command actionable" in result.output
-    assert f"approve --task T1 --spec-sha {SHA}" in result.output
+    assert f"approve T1 --spec-sha {SHA}" in result.output
 
 
 def test_local_and_legacy_approval_targets_cannot_be_mixed(local_cli):
@@ -962,7 +970,7 @@ def test_real_foreground_workflow_preserves_checkout_until_explicit_integration(
     status = runner.invoke(main, ["status", "T1", "--json"])
     snapshot = json.loads(status.output)
     spec_sha = snapshot["spec_sha"]
-    assert f"approve --task T1 --spec-sha {spec_sha}" in start.output
+    assert f"approve T1 --spec-sha {spec_sha}" in start.output
     assert git("rev-parse", "HEAD") == baseline
     rejected = runner.invoke(main, ["approve", "--task", "T1", "--spec-sha", "f" * 40])
     assert rejected.exit_code == 1 and calls == ["spec"]
@@ -988,7 +996,7 @@ def test_status_renders_baseline_failure_error_logs_and_both_recoveries(local_cl
         "spec": None,
         "candidate_sha": None,
         "report": None,
-        "next_action": "machinist retry --task T1 --phase spec",
+        "next_action": "machinist retry T1 --phase spec",
         "error": "verification gates blocked: tests (failed)\ntests: E ImportError",
         "log_dir": "/repo/.machinist/runs/local/logs/issue-1/spec/attempt-1",
     }
@@ -1003,7 +1011,7 @@ def test_status_renders_baseline_failure_error_logs_and_both_recoveries(local_cl
     )
     assert "before any Harness work" in result.output
     assert "start a new Task" in result.output
-    assert "Next: machinist retry --task T1 --phase spec" in result.output
+    assert "Next: machinist retry T1 --phase spec" in result.output
 
 
 def test_start_checks_the_checkout_before_saving_local_configuration(
@@ -1380,7 +1388,8 @@ def test_integrate_queue_json_success_and_failure_exit_codes(local_cli, monkeypa
         lambda *, ack_elevated=False, keep_going=False: success_result,
         raising=False,
     )
-    ok = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    runner = _separate_stderr_runner()
+    ok = runner.invoke(main, ["integrate", "--queue", "--json"])
     assert ok.exit_code == 0, ok.stderr
     assert ok.stderr == ""
     assert json.loads(ok.stdout) == {
@@ -1403,7 +1412,7 @@ def test_integrate_queue_json_success_and_failure_exit_codes(local_cli, monkeypa
         lambda *, ack_elevated=False, keep_going=False: empty_result,
         raising=False,
     )
-    empty = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    empty = runner.invoke(main, ["integrate", "--queue", "--json"])
     assert empty.exit_code == 0, empty.stderr
     assert json.loads(empty.stdout) == {
         "schema_version": 1,
@@ -1424,7 +1433,7 @@ def test_integrate_queue_json_success_and_failure_exit_codes(local_cli, monkeypa
         lambda *, ack_elevated=False, keep_going=False: failed_result,
         raising=False,
     )
-    failed = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    failed = runner.invoke(main, ["integrate", "--queue", "--json"])
     assert failed.exit_code == 1
     assert failed.stderr == ""
     assert json.loads(failed.stdout) == {
@@ -1462,7 +1471,8 @@ def test_integrate_single_json_prints_status_and_never_prompts_tty(
     }
     monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: expected_status)
 
-    ok = CliRunner().invoke(main, ["integrate", "T1", "--json"])
+    runner = _separate_stderr_runner()
+    ok = runner.invoke(main, ["integrate", "T1", "--json"])
     assert ok.exit_code == 0, ok.stderr
     assert ok.stderr == ""
     assert json.loads(ok.stdout) == expected_status
@@ -1499,7 +1509,7 @@ def test_integrate_single_json_prints_status_and_never_prompts_tty(
         )
 
     monkeypatch.setattr(local_cli.workflow, "integrate", fail_elevated)
-    refused = CliRunner().invoke(main, ["integrate", "T1", "--rebase", "--json"])
+    refused = runner.invoke(main, ["integrate", "T1", "--rebase", "--json"])
     assert refused.exit_code == 1
     assert refused.stdout == ""
     assert "--ack-elevated" in refused.stderr
@@ -1621,7 +1631,7 @@ def test_clean_json_unconfigured_git_repo_vs_non_git_vs_removal(tmp_path, monkey
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     monkeypatch.chdir(repo)
-    runner = CliRunner()
+    runner = _separate_stderr_runner()
 
     listed = runner.invoke(main, ["clean", "--json"])
     assert listed.exit_code == 0, listed.stderr
@@ -1632,6 +1642,7 @@ def test_clean_json_unconfigured_git_repo_vs_non_git_vs_removal(tmp_path, monkey
         "configured": False,
         "workspaces": [],
         "removed": [],
+        "prunable_round_branches": [],
     }
 
     plain = runner.invoke(main, ["clean"])
@@ -1662,7 +1673,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
     repo = tmp_path / "repo"
     first, second = _configure_local_workshops(repo, tmp_path / "workshops")
     monkeypatch.chdir(repo)
-    runner = CliRunner()
+    runner = _separate_stderr_runner()
 
     expected_first = {
         "kind": "task",
@@ -1686,6 +1697,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [expected_first, expected_second],
         "removed": [],
+        "prunable_round_branches": [],
     }
 
     claimed_task: set[int] = {1}
@@ -1702,6 +1714,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [{**expected_first, "claimed": True}, expected_second],
         "removed": [],
+        "prunable_round_branches": [],
     }
 
     refused_one = runner.invoke(main, ["clean", "T1", "--json", "--force"])
@@ -1727,6 +1740,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [expected_first],
         "removed": [expected_first],
+        "pruned_branches": [],
     }
     assert not first.exists()
     assert second.exists()
@@ -1739,6 +1753,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [],
         "removed": [],
+        "pruned_branches": [],
     }
 
     removed_all = runner.invoke(main, ["clean", "--all", "--json", "--force"])
@@ -1750,6 +1765,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [expected_second],
         "removed": [expected_second],
+        "pruned_branches": [],
     }
     assert not second.exists()
 
@@ -1761,6 +1777,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [],
         "removed": [],
+        "prunable_round_branches": [],
     }
 
     empty_remove = runner.invoke(main, ["clean", "--all", "--json"])
@@ -1771,6 +1788,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [],
         "removed": [],
+        "pruned_branches": [],
     }
 
 
@@ -1796,7 +1814,7 @@ def test_clean_json_lists_and_removes_legacy_issue_workshops(tmp_path, monkeypat
         capture_output=True,
     )
     monkeypatch.chdir(repo)
-    runner = CliRunner()
+    runner = _separate_stderr_runner()
     init_res = runner.invoke(main, ["init", "--no-workflows"])
     assert init_res.exit_code == 0, init_res.stderr
     config_path = repo / "machinist.yaml"
@@ -1821,6 +1839,7 @@ def test_clean_json_lists_and_removes_legacy_issue_workshops(tmp_path, monkeypat
         "configured": True,
         "workspaces": [expected],
         "removed": [],
+        "prunable_round_branches": [],
     }
 
     removed = runner.invoke(main, ["clean", "--issue", "7", "--json", "--force"])
@@ -1831,12 +1850,13 @@ def test_clean_json_lists_and_removes_legacy_issue_workshops(tmp_path, monkeypat
         "configured": True,
         "workspaces": [expected],
         "removed": [expected],
+        "pruned_branches": [],
     }
     assert not ws.exists()
 
 
 def test_amend_feedback_file_stdin(local_cli, tmp_path):
-    runner = CliRunner()
+    runner = _separate_stderr_runner()
 
     ok = runner.invoke(
         main,
@@ -1879,6 +1899,7 @@ def test_amend_feedback_file_stdin(local_cli, tmp_path):
     assert symlink_res.exit_code != 0
     assert "could not safely read" in symlink_res.stderr
     assert "secret feedback" not in symlink_res.output
+    assert "secret feedback" not in symlink_res.stderr
     assert local_cli.events == []
 
     missing_res = runner.invoke(
@@ -1893,3 +1914,397 @@ def test_amend_feedback_file_stdin(local_cli, tmp_path):
     file_ok = runner.invoke(main, ["amend", "T1", "--feedback-file", str(real_file)])
     assert file_ok.exit_code == 0, file_ok.stderr
     assert local_cli.events == [("amend", "T1", "Tighten error wording")]
+
+
+def test_cli_setup_requires_local_flag(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(main, ["setup"])
+
+    assert result.exit_code == 2
+    assert "machinist setup --local" in result.output
+    assert "machinist init" in result.output
+    assert not (repo / ".machinist").exists()
+
+
+def test_cli_setup_local_json_and_human(tmp_path, monkeypatch):
+    from machinist.harness import HarnessRegistry
+    from machinist.harness.codex import Codex
+    from machinist.local_config_cli import LOCAL_CONFIG_CHANGE_NOTICE
+    from machinist.local_tasks import LocalTaskStore
+
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.setattr(
+        "machinist.local_setup.discover_harnesses",
+        lambda: HarnessRegistry({"codex": Codex}),
+    )
+    monkeypatch.setattr(
+        "machinist.local_setup.shutil.which",
+        lambda command: "/bin/codex" if command == "codex" else None,
+    )
+    monkeypatch.chdir(repo)
+    runner = _separate_stderr_runner()
+
+    created = runner.invoke(
+        main,
+        ["setup", "--local", "--harness", "codex", "--test-cmd", "pytest -q", "--json"],
+    )
+    assert created.exit_code == 0, created.stderr
+    assert created.stderr == ""
+    payload = json.loads(created.stdout)
+    expected_path = str(repo / ".machinist/runs/local/config.yaml")
+    assert payload["schema_version"] == 1
+    assert payload["workflow"] == "local"
+    assert payload["created"] is True
+    assert payload["updated"] is False
+    assert payload["path"] == expected_path
+    assert payload["configuration"] == {
+        "workflow": "local",
+        "source": "saved",
+        "path": expected_path,
+        "changes_apply": LOCAL_CONFIG_CHANGE_NOTICE,
+    }
+    assert payload["harness"]["execute"]["name"] == "codex"
+    assert any(
+        gate["required"] and gate["command"] == "pytest -q"
+        for gate in payload["verification"]["gates"]
+    )
+
+    shown = runner.invoke(main, ["config", "show", "--local", "--json"])
+    assert shown.exit_code == 0, shown.stderr
+    shown_payload = json.loads(shown.stdout)
+    assert shown_payload["configuration"]["path"] == expected_path
+    assert shown_payload["verification"]["gates"] == payload["verification"]["gates"]
+
+    preserved = runner.invoke(main, ["setup", "--local"])
+    assert preserved.exit_code == 0, preserved.output
+    assert "Verified" in preserved.output
+    assert expected_path in preserved.output
+    assert "Harness: codex" in preserved.output
+    assert "pytest -q" in preserved.output
+    assert "machinist config show --local" in preserved.output
+    assert "machinist start" in preserved.output
+
+    updated = runner.invoke(main, ["setup", "--local", "--test-cmd", "pytest -x"])
+    assert updated.exit_code == 0, updated.output
+    assert "Updated" in updated.output
+    assert "pytest -x" in updated.output
+
+    LocalTaskStore(repo).create("Intent", "Detailed intent", "main", "a" * 40, "agent/")
+    conflict = runner.invoke(
+        main, ["setup", "--local", "--test-cmd", "pytest -k smoke", "--json"]
+    )
+    assert conflict.exit_code == 1
+    assert conflict.stdout == ""
+    assert "machinist config set --local" in conflict.stderr
+
+    fresh_repo = tmp_path / "fresh"
+    _init_git_repo(fresh_repo)
+    monkeypatch.chdir(fresh_repo)
+    human_created = runner.invoke(
+        main, ["setup", "--local", "--harness", "codex", "--test-cmd", "pytest -q"]
+    )
+    assert human_created.exit_code == 0, human_created.output
+    assert "Created" in human_created.output
+    assert str(fresh_repo / ".machinist/runs/local/config.yaml") in human_created.output
+    assert "Harness: codex" in human_created.output
+    assert "pytest -q" in human_created.output
+    assert "machinist config show --local" in human_created.output
+    assert "machinist start" in human_created.output
+
+
+def test_cli_abandon_and_status_include_abandoned(tmp_path, monkeypatch):
+    from machinist.local_tasks import LocalTaskStore
+    from machinist.local_workflow import LocalWorkflow
+    from machinist.portfolio import PortfolioRegistry
+
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    workshops = tmp_path / "workshops"
+    config = MachinistConfig.model_validate(
+        {
+            "workspace": {"root": str(workshops)},
+            "github": {"spec_source": "local", "manage_workflows": False},
+            "tests": {"command": f"{sys.executable} -c 'pass'"},
+            "review": {"enabled": True},
+        }
+    )
+    settings = repo / ".machinist/runs/local/config.yaml"
+    settings.parent.mkdir(parents=True)
+    import yaml
+
+    settings.write_text(yaml.safe_dump(config.model_dump(mode="json")))
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    store = LocalTaskStore(repo)
+    t1 = store.create("First task", "First body", "main", head, "agent/")
+    t2 = store.create("Second task", "Second body", "main", head, "agent/")
+    ws = LocalWorkflow(config, repo_root=repo).workspace
+    clean_ws = ws.provision(f"task-{t1.number}-spec", t1.branch, head, attempt=1)
+
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    # Usage errors.
+    assert runner.invoke(main, ["abandon"]).exit_code == 2
+    assert runner.invoke(main, ["abandon", "T1", "--force"]).exit_code == 2
+    assert runner.invoke(main, ["abandon", "1"]).exit_code == 2
+    assert runner.invoke(main, ["abandon", "T1", "--task", "T2"]).exit_code == 2
+
+    abandoned = runner.invoke(
+        main,
+        ["abandon", "T1", "--reason", "Superseded by T2", "--clean", "--json"],
+    )
+    assert abandoned.exit_code == 0, abandoned.output
+    receipt = json.loads(abandoned.stdout)
+    assert receipt["schema_version"] == 1
+    assert receipt["task_id"] == "T1"
+    assert receipt["state"] == "abandoned"
+    assert receipt["previous_state"] == "awaiting spec"
+    assert receipt["reason"] == "Superseded by T2"
+    assert receipt["cleaned_workshops"] == [str(clean_ws)]
+    assert receipt["branch_preserved"] == t1.branch
+    assert receipt["abandoned_at"]
+    assert not clean_ws.exists()
+
+    # Human list hides T1 and prints footer.
+    hidden_res = runner.invoke(main, ["status"])
+    assert hidden_res.exit_code == 0, hidden_res.output
+    assert "T1:" not in hidden_res.output
+    assert "T2:" in hidden_res.output
+    assert "1 abandoned Task(s) hidden" in hidden_res.output
+    assert "--include-abandoned" in hidden_res.output
+
+    # --include-abandoned shows T1 and omits hidden footer.
+    shown_res = runner.invoke(main, ["status", "--include-abandoned"])
+    assert shown_res.exit_code == 0, shown_res.output
+    assert "T1:" in shown_res.output
+    assert "T2:" in shown_res.output
+    assert "hidden" not in shown_res.output
+
+    # Single-task status always shows T1.
+    single_res = runner.invoke(main, ["status", "T1"])
+    assert single_res.exit_code == 0, single_res.output
+    assert "T1: First task" in single_res.output
+    assert "State: abandoned" in single_res.output
+
+    # JSON status ALWAYS includes T1 regardless of --include-abandoned.
+    json_res = runner.invoke(main, ["status", "--json"])
+    assert json_res.exit_code == 0, json_res.output
+    json_payload = json.loads(json_res.stdout)
+    by_id = {item["id"]: item for item in json_payload["tasks"]}
+    assert set(by_id) == {t1.id, t2.id}
+    assert by_id["T1"]["state"] == "abandoned"
+    assert by_id["T1"]["abandoned"]["reason"] == "Superseded by T2"
+
+    # Portfolio mode (--all) hides abandoned Tasks in human output unless --include-abandoned.
+    registry_path = tmp_path / "portfolio.json"
+    PortfolioRegistry(registry_path).add(repo)
+    portfolio_hidden = runner.invoke(
+        main, ["status", "--all", "--registry", str(registry_path)]
+    )
+    assert portfolio_hidden.exit_code == 0, portfolio_hidden.output
+    assert "T1 abandoned" not in portfolio_hidden.output
+    assert "T2 " in portfolio_hidden.output
+    assert "1 abandoned Task(s) hidden" in portfolio_hidden.output
+    assert "--include-abandoned" in portfolio_hidden.output
+
+    portfolio_shown = runner.invoke(
+        main,
+        ["status", "--all", "--include-abandoned", "--registry", str(registry_path)],
+    )
+    assert portfolio_shown.exit_code == 0, portfolio_shown.output
+    assert "T1 abandoned" in portfolio_shown.output
+    assert "T2 " in portfolio_shown.output
+    assert "hidden" not in portfolio_shown.output
+
+    portfolio_json = runner.invoke(
+        main, ["status", "--all", "--json", "--registry", str(registry_path)]
+    )
+    assert portfolio_json.exit_code == 0, portfolio_json.output
+    portfolio_tasks = json.loads(portfolio_json.stdout)["repositories"][0][
+        "local_tasks"
+    ]
+    assert {item["id"] for item in portfolio_tasks} == {"T1", "T2"}
+
+
+def test_cli_amend_withdraw_flag_validation_and_json(local_cli, monkeypatch):
+    def withdraw_amendment(task_id):
+        local_cli.events.append(("withdraw_amendment", task_id))
+        return {
+            "schema_version": 1,
+            "task_id": task_id,
+            "withdrawn": True,
+            "restored_state": "ready to integrate",
+            "spec_sha": SHA,
+            "candidate_sha": "c" * 40,
+        }
+
+    local_cli.workflow.withdraw_amendment = withdraw_amendment
+    runner = CliRunner()
+
+    # Usage validation errors.
+    assert (
+        runner.invoke(main, ["amend", "T1", "--withdraw", "--feedback", "x"]).exit_code
+        == 2
+    )
+    assert (
+        runner.invoke(
+            main, ["amend", "T1", "--withdraw", "--feedback-file", "-"]
+        ).exit_code
+        == 2
+    )
+    assert runner.invoke(main, ["amend", "42", "--withdraw"]).exit_code == 2
+    assert (
+        runner.invoke(main, ["amend", "T1", "--feedback", "x", "--json"]).exit_code == 2
+    )
+    assert local_cli.events == []
+
+    # JSON output.
+    res = runner.invoke(main, ["amend", "T1", "--withdraw", "--json"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout) == {
+        "schema_version": 1,
+        "task_id": "T1",
+        "withdrawn": True,
+        "restored_state": "ready to integrate",
+        "spec_sha": SHA,
+        "candidate_sha": "c" * 40,
+    }
+    assert local_cli.events == [("withdraw_amendment", "T1")]
+
+    # Human output with --task form.
+    human = runner.invoke(main, ["amend", "--task", "T1", "--withdraw"])
+    assert human.exit_code == 0, human.output
+    assert "T1: amendment withdrawn; restored to ready to integrate." in human.output
+    assert "Next: machinist inspect T1" in human.output
+    assert local_cli.events == [
+        ("withdraw_amendment", "T1"),
+        ("withdraw_amendment", "T1"),
+    ]
+
+
+def test_start_body_and_model_override_non_persistent(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    workshops = tmp_path / "workshops"
+    local_dir = repo / ".machinist/runs/local"
+    local_dir.mkdir(parents=True)
+    config_file = local_dir / "config.yaml"
+    config_file.write_text(
+        "version: 1\n"
+        f"workspace:\n  root: {workshops}\n"
+        "harness:\n  name: codex\n  model: saved-model\n"
+        "  spec:\n    name: codex\n    model: saved-spec-model\n"
+        "  execute:\n    name: codex\n    model: saved-execute-model\n"
+        "tests:\n  command: pytest\n"
+        "limits:\n  max_issue_body_chars: 20\n"
+        "review:\n  enabled: true\n"
+        "github:\n  spec_source: local\n  manage_workflows: false\n",
+        encoding="utf-8",
+    )
+    saved_bytes = config_file.read_bytes()
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(
+        "machinist.local_setup.shutil.which", lambda name: f"/usr/bin/{name}"
+    )
+
+    captured: list[tuple[object, ...]] = []
+    task = SimpleNamespace(
+        id="T1", number=1, title="Add cache", spec_sha=SHA, publication=None
+    )
+
+    class FakeWorkflow:
+        def __init__(self, config, repo_root):
+            self.config = config
+            self.repo_root = repo_root
+
+        def require_clean_base(self):
+            return "main"
+
+        def open_candidates(self):
+            return []
+
+        def start(self, title, body="", **kwargs):
+            captured.append(
+                (
+                    title,
+                    body,
+                    self.config.harness.model,
+                    self.config.harness_for("spec").model,
+                    self.config.harness_for("execute").model,
+                )
+            )
+            return task
+
+        def status(self, task_id):
+            return {
+                "id": task_id,
+                "title": task.title,
+                "state": "awaiting approval",
+                "spec_sha": SHA,
+                "spec": "## Plan\nUse LRU.\n",
+                "candidate_sha": None,
+                "report": None,
+                "next_action": f"machinist approve {task_id} --spec-sha {SHA}",
+            }
+
+    monkeypatch.setattr(
+        "machinist.local_cli._workflow",
+        lambda config, root, progress=True: FakeWorkflow(config, root),
+    )
+    runner = CliRunner()
+
+    # Help documents both flags and non-persistent --model behavior.
+    help_res = runner.invoke(main, ["start", "--help"])
+    assert help_res.exit_code == 0, help_res.output
+    assert "--body TEXT" in help_res.output
+    assert "--model" in help_res.output
+    assert "not saved" in " ".join(help_res.output.lower().split())
+
+    # Mutual exclusivity, NUL, limit, and empty --model all exit 2 before running start.
+    for bad_args in (
+        ["start", "Add cache", "--body", "Use LRU", "--body-file", "-"],
+        ["start", "Add cache", "--body", "", "--body-file", "-"],
+        [
+            "start",
+            "--from-issue",
+            "https://github.com/org/repo/issues/1",
+            "--body",
+            "extra",
+        ],
+        [
+            "start",
+            "--from-issue",
+            "https://github.com/org/repo/issues/1",
+            "--body",
+            "",
+        ],
+        ["start", "Add cache", "--body", "x" * 21],
+        ["start", "Add cache", "--body", "bad\x00body"],
+        ["start", "Add cache", "--model", "bad\x00model"],
+        ["start", "Add cache", "--model", ""],
+        ["start", "Add cache", "--model", "   "],
+    ):
+        bad = runner.invoke(main, bad_args, input="ignored\n")
+        assert bad.exit_code == 2, (bad_args, bad.output)
+        if "\x00model" in bad_args[-1]:
+            assert "--model must not contain NUL bytes" in bad.output
+    assert captured == []
+
+    # Valid --body and --model pass body and non-persistent Spec model override.
+    ok = runner.invoke(
+        main, ["start", "Add cache", "--body", "Use LRU", "--model", "  gpt-5-mini  "]
+    )
+    assert ok.exit_code == 0, ok.output
+    assert captured == [
+        ("Add cache", "Use LRU", "gpt-5-mini", "gpt-5-mini", "saved-execute-model")
+    ]
+    assert config_file.read_bytes() == saved_bytes

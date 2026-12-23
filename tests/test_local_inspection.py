@@ -144,7 +144,7 @@ def test_awaiting_approval_shows_saved_plan_without_candidate_or_side_effects(lo
     assert payload["diff"] is None
     assert payload["review"] is None
     assert payload["next_action"] == (
-        f"machinist approve --task {task.id} --spec-sha {task.spec_sha}"
+        f"machinist approve {task.id} --spec-sha {task.spec_sha}"
     )
     assert "Saved plan" in text and task.spec_sha in text
     assert snapshot(root) == before
@@ -209,7 +209,7 @@ def test_decision_summary_precedes_details_and_repeats_exact_candidate_actions(l
     assert payload["review"]["severity_counts"] == {"high": 0, "medium": 0, "low": 1}
     assert payload["next_actions"] == [
         "machinist integrate T1",
-        "machinist amend --task T1 --feedback 'Describe the changes you want.'",
+        "machinist amend T1 --feedback 'Describe the changes you want.'",
     ]
     for action in payload["next_actions"]:
         assert action in header
@@ -370,7 +370,7 @@ def test_changed_candidate_or_evidence_never_gets_an_actionable_delivery_summary
     assert payload["state"] != "ready to integrate"
     assert payload["next_action"] != "machinist integrate T1"
     assert "Next: machinist integrate" not in text
-    assert "machinist amend --task" not in text
+    assert "machinist amend " not in text
     if tamper != "review_evidence":
         assert payload["diff"] is None
     if tamper in {"execute_evidence", "task_sha"}:
@@ -431,7 +431,7 @@ def test_baseline_failure_explains_failed_checks_before_any_harness_work(local):
     assert payload["verification"]["phase"] == "baseline"
     assert payload["verification"]["success"] is False
     assert payload["verification"]["gates"][0]["status"] == "failed"
-    assert payload["next_action"] == "machinist retry --task T1 --phase spec"
+    assert payload["next_action"] == "machinist retry T1 --phase spec"
     assert "verification gates blocked" in text
     assert harness.calls == []
     assert snapshot(root) == before
@@ -458,7 +458,7 @@ def test_failed_execute_shows_its_actual_failed_checks_without_a_candidate(local
     assert "AssertionError" in text
     assert payload["candidate"]["verified"] is False
     assert payload["diff"] is None
-    assert payload["next_action"] == "machinist retry --task T1 --phase execute --fresh"
+    assert payload["next_action"] == "machinist retry T1 --phase execute --fresh"
     assert harness.calls == ["spec", "execute"]
     assert snapshot(root) == before
 
@@ -483,7 +483,7 @@ def test_truncated_saved_plan_gives_an_exact_read_command_before_approval(
     assert "Read the complete plan before approving" in text
     assert f"Full plan: git show {selector}" in text
     assert payload["next_action"] == (
-        f"machinist approve --task T1 --spec-sha {task.spec_sha}"
+        f"machinist approve T1 --spec-sha {task.spec_sha}"
     )
     assert snapshot(root) == before
     assert harness.calls == ["spec"]
@@ -516,7 +516,7 @@ def test_spec_delivery_crash_preserves_saved_plan_and_the_supported_retry_action
     assert payload["spec"]["sha"] == task.spec_sha
     assert "Return two" in payload["spec"]["text"]
     assert payload["spec"]["verified"] is False
-    assert payload["next_action"] == "machinist retry --task T1 --phase spec"
+    assert payload["next_action"] == "machinist retry T1 --phase spec"
     assert "Next: machinist approve" not in text
     assert payload["history"][0]["spec_sha"] == task.spec_sha
     assert snapshot(root) == before
@@ -566,7 +566,7 @@ def test_failed_execute_keeps_error_history_and_does_not_relaunch_any_work(local
     text = render_local_inspection(root, task.id)
 
     assert payload["state"] == "execute failed"
-    assert payload["next_action"] == "machinist retry --task T1 --phase execute"
+    assert payload["next_action"] == "machinist retry T1 --phase execute"
     failed = next(item for item in payload["history"] if item["phase"] == "execute")
     assert "interrupted" in failed["error"]
     assert "sample-error-value" not in text
@@ -744,7 +744,7 @@ def test_hidden_characters_in_the_saved_plan_are_counted_from_the_exact_commit(l
     assert line in text
     assert text.index(line) < text.index("Objective")
     assert payload["next_action"] == (
-        f"machinist approve --task {task.id} --spec-sha {task.spec_sha}"
+        f"machinist approve {task.id} --spec-sha {task.spec_sha}"
     )
 
 
@@ -995,7 +995,7 @@ def test_inspect_and_status_agree_on_a_pending_cancellation(local):
 
     payload = build_local_inspection(root, task.id)
 
-    assert payload["next_action"] == "machinist cancel --task T1 --clear"
+    assert payload["next_action"] == "machinist cancel T1 --clear"
     assert payload["next_action"] == workflow.status(task.id)["next_action"]
 
 
@@ -1009,6 +1009,43 @@ def test_a_pending_cancellation_does_not_hide_unreadable_evidence(local):
 
     assert payload["state"] == "evidence unavailable"
     assert payload["next_action"] == f"git log --oneline {task.branch}"
+
+
+@pytest.mark.parametrize(
+    ("action", "is_recovery"),
+    [
+        ("machinist retry T1 --phase spec", True),
+        ("machinist retry --task T1 --phase spec", True),
+        ("machinist cancel T1", True),
+        ("machinist cancel --task T1", True),
+        ("machinist continue T1", True),
+        ("machinist cancel T1 --clear", False),
+        ("machinist cancel --task T1 --clear", False),
+    ],
+)
+def test_recovery_action_matches_positional_and_flag_forms_except_clear(
+    local, monkeypatch, action, is_recovery
+):
+    from machinist import local_inspection
+    from machinist.transitions import LocalTransitionDecision
+
+    root, workflow, _harness = local
+    task = workflow.start("Return a better answer", "Return two.")
+    (root / ".machinist/runs/local/issue-1-spec.json").write_text("{broken JSON")
+    monkeypatch.setattr(
+        local_inspection,
+        "with_pending_cancellation",
+        lambda *_args, **_kwargs: LocalTransitionDecision("spec failed", action),
+    )
+
+    payload = build_local_inspection(root, task.id)
+
+    if is_recovery:
+        assert payload["state"] == "spec failed"
+        assert payload["next_action"] == action
+    else:
+        assert payload["state"] == "evidence unavailable"
+        assert payload["next_action"] == f"git log --oneline {task.branch}"
 
 
 def _rework_workflow(
@@ -1190,7 +1227,7 @@ def test_inspect_needs_human_after_completed_review_does_not_crash(local, tmp_pa
     assert payload["candidate"]["reviewed"] is False
     assert payload["review"] is not None
     assert payload["review"]["verdict"] in {"FAIL", "NEEDS_HUMAN"}
-    assert payload["next_action"] == "machinist retry --task T1 --phase execute --fresh"
+    assert payload["next_action"] == "machinist retry T1 --phase execute --fresh"
 
 
 def test_inspect_needs_human_after_round2_execute_gate_failure_preserves_verification(
@@ -1637,3 +1674,72 @@ def test_inspect_text_labels_replayed_base_when_onto_base_sha_is_set(local):
 
     rendered = render_local_inspection(root, task.id)
     assert "Task changes (replayed base to candidate):" in rendered
+
+
+def test_inspect_abandoned_task_is_terminal_and_skips_branch_drift(local):
+    root, workflow, _harness, task = delivered(local)
+    receipt = workflow.abandon(task.id, reason="Superseded by T2")
+    git(root, "branch", "-D", task.branch)
+
+    payload = build_local_inspection(root, task.id)
+    assert payload["state"] == "abandoned"
+    assert payload["issues"] == []
+    assert payload["next_actions"] == []
+    assert payload["abandoned"] == {
+        "abandoned_at": receipt["abandoned_at"],
+        "previous_state": "ready to integrate",
+        "reason": "Superseded by T2",
+    }
+
+    rendered = render_local_inspection(root, task.id)
+    assert "State: abandoned" in rendered
+    assert "Abandoned: from ready to integrate (Superseded by T2)" in rendered
+    assert "\nNext: " not in rendered
+
+
+def test_inspect_abandoned_keeps_state_and_next_action_even_with_issues(
+    local, monkeypatch
+):
+    from machinist.local_inspection import build_local_inspection
+
+    root, workflow, _harness, task = delivered(local)
+    workflow.abandon(task.id, reason="Corrupt artifact test")
+    monkeypatch.setattr(
+        "machinist.local_inspection._saved_spec",
+        lambda _task, _rec, _ws, issues: (
+            issues.append("Simulated spec read failure."),
+            {
+                "sha": task.spec_sha,
+                "verified": False,
+                "text": None,
+                "truncated": False,
+                "command": None,
+                "hidden_characters": None,
+                "criteria": None,
+            },
+        )[1],
+    )
+
+    payload = build_local_inspection(root, task.id)
+    assert payload["state"] == "abandoned"
+    assert payload["next_action"] == "Task abandoned. History remains on disk."
+    assert payload["next_actions"] == []
+    assert "Simulated spec read failure." in payload["issues"]
+
+
+def test_inspect_exposes_amendment_withdrawable(local):
+    root, workflow, harness, task = delivered(local)
+    assert build_local_inspection(root, task.id)["amendment_withdrawable"] is False
+
+    harness.value = 3
+    workflow.amend(task.id, "Return three instead")
+    assert build_local_inspection(root, task.id)["amendment_withdrawable"] is True
+
+    workflow.withdraw_amendment(task.id)
+    inspected = build_local_inspection(root, task.id)
+    assert inspected["amendment_withdrawable"] is False
+    assert inspected["state"] == "ready to integrate"
+    assert inspected["issues"] == []
+    assert inspected["spec"]["verified"] is True
+    assert inspected["candidate"]["verified"] is True
+    assert inspected["candidate"]["reviewed"] is True

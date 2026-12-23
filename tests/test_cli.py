@@ -3764,7 +3764,7 @@ def test_clean_manages_local_task_workshops_without_root_config(tmp_path):
         listed = runner.invoke(main, ["clean"])
         assert listed.exit_code == 0, listed.output
         assert "Found 2 workspace(s)" in listed.output
-        assert "clean --task T1" in listed.output
+        assert "clean T1" in listed.output
 
         one = runner.invoke(main, ["clean", "T1", "--force"])
         assert one.exit_code == 0, one.output
@@ -3893,3 +3893,279 @@ def test_harnesses_command_json_and_text_and_help_group(monkeypatch, tmp_path):
         "\n\n", 1
     )[0]
     assert "harnesses" in readiness_section
+
+
+def test_clean_prune_rounds_safety_and_json_contract(tmp_path, monkeypatch):
+    from machinist.lifecycle import Phase, TaskLifecycle
+    from machinist.local_tasks import LocalTaskStore
+    from machinist.local_workspace import LocalWorkspace
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "Test User"], check=True
+    )
+    (repo / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-qm", "initial"],
+        check=True,
+        capture_output=True,
+    )
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    local_dir = repo / ".machinist/runs/local"
+    local_dir.mkdir(parents=True)
+    (local_dir / "config.yaml").write_text(
+        "version: 1\n"
+        f"workspace:\n  root: {tmp_path / 'workshops'}\n"
+        "tests:\n  command: pytest\n"
+        "review:\n  enabled: true\n"
+        "github:\n  spec_source: local\n  manage_workflows: false\n",
+        encoding="utf-8",
+    )
+
+    store = LocalTaskStore(repo)
+    lifecycle = TaskLifecycle(local_dir, repo_root=repo)
+    repo_key = str(repo.resolve())
+    spec_sha = "a" * 40
+    cand_sha = "b" * 40
+
+    def _seed_task(title: str, *, state: str):
+        task = store.create(
+            title,
+            "Task details.",
+            base_branch="main",
+            base_sha=head,
+            branch_prefix="agent/",
+        )
+        num = task.number
+        if state == "abandoned":
+            store.update(
+                task,
+                abandoned={
+                    "abandoned_at": "2026-12-22T00:00:00+00:00",
+                    "previous_state": "needs_human",
+                    "reason": "superseded",
+                },
+            )
+            return task
+        approval = {
+            "repository": repo_key,
+            "task_id": task.id,
+            "spec_sha": spec_sha,
+            "actor": "tester",
+            "approved_at": "2026-12-22T00:00:00+00:00",
+        }
+        lifecycle.run(
+            num, Phase.SPEC, lambda claim: claim.checkpoint(spec_sha=spec_sha)
+        )
+        if state == "needs_human":
+            store.update(
+                task,
+                spec_sha=spec_sha,
+                approval=approval,
+                rework={"status": "needs_human", "rounds_used": 1, "max_rounds": 1},
+            )
+            return task
+        lifecycle.run(
+            num,
+            Phase.EXECUTE,
+            lambda claim: claim.checkpoint(
+                approved_sha=spec_sha, implementation_sha=cand_sha
+            ),
+        )
+        lifecycle.run(
+            num, Phase.REVIEW, lambda claim: claim.checkpoint(reviewed_sha=cand_sha)
+        )
+        integration = (
+            {"status": "integrated", "integrated_sha": cand_sha}
+            if state == "integrated"
+            else None
+        )
+        store.update(
+            task,
+            spec_sha=spec_sha,
+            approval=approval,
+            candidate_sha=cand_sha,
+            review_report={"completed": True, "reviewed_sha": cand_sha},
+            integration=integration,
+        )
+        return task
+
+    t1 = _seed_task("Integrated task", state="integrated")
+    t2 = _seed_task("Abandoned task", state="abandoned")
+    t3 = _seed_task("Escalated task", state="needs_human")
+    t4 = _seed_task("Ready task", state="ready to integrate")
+    t5 = _seed_task("Claimed integrated task", state="integrated")
+
+    for branch in (
+        f"agent/task-{t1.number}",
+        "agent/T1-r1",
+        "agent/T1-r2",
+        f"agent/task-{t2.number}",
+        "agent/T2-r1",
+        f"agent/task-{t3.number}",
+        "agent/T3-r1",
+        f"agent/task-{t4.number}",
+        "agent/T4-r1",
+        f"agent/task-{t5.number}",
+        "agent/T5-r1",
+    ):
+        subprocess.run(
+            ["git", "-C", str(repo), "branch", branch, head],
+            check=True,
+        )
+
+    # Give active T3 a retained Workshop to verify refusal happens before removal.
+    local_cfg = load_config(local_dir / "config.yaml")
+    ws = LocalWorkspace(repo, local_cfg.workspace)
+    t3_ws = ws.provision("task-3-execute", "agent/task-3", head, attempt=1)
+
+    monkeypatch.setattr(
+        "machinist.cli.TaskLifecycle.claim_held",
+        lambda self, issue: issue == t5.number,
+    )
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    # Review Focus #5: bare --prune-rounds and --issue --prune-rounds exit 2.
+    for bad_args in (
+        ["clean", "--prune-rounds"],
+        ["clean", "--prune-rounds", "--json"],
+        ["clean", "--issue", "1", "--prune-rounds"],
+        ["clean", "--issue", "1", "--prune-rounds", "--json"],
+        ["clean", "--issue", "1", "--all", "--prune-rounds"],
+        ["clean", "--issue", "1", "--all", "--prune-rounds", "--json"],
+    ):
+        bad = runner.invoke(main, bad_args)
+        assert bad.exit_code == 2, (bad_args, bad.output)
+        assert "--prune-rounds requires a local Task target or --all." in bad.output
+
+    # List mode reports ONLY terminal unclaimed Tasks (even with zero retained Workshops).
+    listed_json = runner.invoke(main, ["clean", "--json"])
+    assert listed_json.exit_code == 0, listed_json.output
+    listed_payload = json.loads(listed_json.stdout)
+    assert listed_payload["prunable_round_branches"] == [
+        {
+            "task_id": "T1",
+            "state": "integrated",
+            "branches": ["agent/T1-r1", "agent/T1-r2"],
+        },
+        {"task_id": "T2", "state": "abandoned", "branches": ["agent/T2-r1"]},
+    ]
+    listed_human = runner.invoke(main, ["clean"])
+    assert listed_human.exit_code == 0, listed_human.output
+    assert "agent/T1-r1" in listed_human.output
+    assert "clean T1 --prune-rounds" in listed_human.output
+
+    # Active and claimed targeted --prune-rounds refuse without deleting refs or Workshops.
+    for active_id, kept_ref in (("T3", "agent/T3-r1"), ("T4", "agent/T4-r1")):
+        refused = runner.invoke(main, ["clean", active_id, "--prune-rounds"])
+        assert refused.exit_code == 1, refused.output
+        assert "kept while" in refused.output
+        assert ws.branch_sha(kept_ref) == head
+    assert t3_ws.exists()
+
+    refused_claimed = runner.invoke(main, ["clean", "T5", "--prune-rounds"])
+    assert refused_claimed.exit_code == 1, refused_claimed.output
+    assert "claimed" in refused_claimed.output
+    assert ws.branch_sha("agent/T5-r1") == head
+
+    # Targeted --prune-rounds on integrated T1 with ZERO retained Workshops prunes round refs only.
+    pruned_t1 = runner.invoke(main, ["clean", "T1", "--prune-rounds", "--json"])
+    assert pruned_t1.exit_code == 0, pruned_t1.output
+    assert json.loads(pruned_t1.stdout) == {
+        "schema_version": 1,
+        "action": "remove",
+        "configured": True,
+        "workspaces": [],
+        "removed": [],
+        "pruned_branches": ["agent/T1-r1", "agent/T1-r2"],
+    }
+    assert ws.branch_sha("agent/T1-r1") is None
+    assert ws.branch_sha("agent/T1-r2") is None
+    assert ws.branch_sha("agent/task-1") == head
+
+    # Omitting --prune-rounds emits pruned_branches: [].
+    plain_t2 = runner.invoke(main, ["clean", "T2", "--json"])
+    assert plain_t2.exit_code == 0, plain_t2.output
+    assert json.loads(plain_t2.stdout)["pruned_branches"] == []
+    assert ws.branch_sha("agent/T2-r1") == head
+
+    # Batch --all --prune-rounds removes Workshop and prunes terminal unclaimed T2, skipping T3/T4/T5.
+    batch = runner.invoke(
+        main, ["clean", "--all", "--prune-rounds", "--force", "--json"]
+    )
+    assert batch.exit_code == 0, batch.output
+    batch_payload = json.loads(batch.stdout)
+    assert batch_payload["pruned_branches"] == ["agent/T2-r1"]
+    assert not t3_ws.exists()
+    assert ws.branch_sha("agent/T2-r1") is None
+    assert ws.branch_sha("agent/task-2") == head
+    assert ws.branch_sha("agent/T3-r1") == head
+    assert ws.branch_sha("agent/T4-r1") == head
+    assert ws.branch_sha("agent/T5-r1") == head
+
+
+def test_clean_all_without_prune_rounds_ignores_corrupt_task_record(
+    tmp_path, monkeypatch
+):
+    from machinist.local_workspace import LocalWorkspace
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "Test User"], check=True
+    )
+    (repo / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-qm", "initial"],
+        check=True,
+        capture_output=True,
+    )
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    local_dir = repo / ".machinist/runs/local"
+    tasks_dir = local_dir / "tasks"
+    tasks_dir.mkdir(parents=True)
+    (local_dir / "config.yaml").write_text(
+        "version: 1\n"
+        f"workspace:\n  root: {tmp_path / 'workshops'}\n"
+        "tests:\n  command: pytest\n"
+        "review:\n  enabled: true\n"
+        "github:\n  spec_source: local\n  manage_workflows: false\n",
+        encoding="utf-8",
+    )
+    (tasks_dir / "T1.json").write_text("{corrupt json", encoding="utf-8")
+
+    local_cfg = load_config(local_dir / "config.yaml")
+    ws = LocalWorkspace(repo, local_cfg.workspace)
+    t1_ws = ws.provision("task-1-execute", "agent/task-1", head, attempt=1)
+    assert t1_ws.exists()
+
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+    result = runner.invoke(main, ["clean", "--all", "--force", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["action"] == "remove"
+    assert payload["pruned_branches"] == []
+    assert not t1_ws.exists()

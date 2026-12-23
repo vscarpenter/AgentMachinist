@@ -77,7 +77,7 @@ def validate_local_config(repo_root: Path) -> ConfigValidationResult:
         return _local_validation_failure(
             display_path,
             ConfigValidationErrorKind.NOT_FOUND,
-            f"{display_path} not found. Run 'machinist start <task>' to configure local work.",
+            f"{display_path} not found. Run 'machinist setup --local' or 'machinist start <task>' to configure local work.",
         )
     try:
         source = read_text_file(path, max_bytes=MAX_CONFIG_BYTES)

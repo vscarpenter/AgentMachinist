@@ -281,9 +281,7 @@ def test_integrate_rebase_merge_conflict_aborts_cleanly_leaving_base_untouched(
 
     status = wf.status("T2")
     assert status["state"] == "needs_rebase"
-    assert (
-        status["next_action"] == "machinist retry --task T2 --phase execute --onto-head"
-    )
+    assert status["next_action"] == "machinist retry T2 --phase execute --onto-head"
     ledger = json.loads((repo / ".machinist/runs/local/T2/run.json").read_text())
     assert ledger["outcome"] == "needs_rebase"
 
@@ -351,9 +349,7 @@ def test_integrate_rebase_logical_collision_aborts_and_onto_head_retry_recovers(
 
     status = wf.status("T2")
     assert status["state"] == "integration_gate_failed"
-    assert (
-        status["next_action"] == "machinist retry --task T2 --phase execute --onto-head"
-    )
+    assert status["next_action"] == "machinist retry T2 --phase execute --onto-head"
     ledger = json.loads((repo / ".machinist/runs/local/T2/run.json").read_text())
     assert ledger["outcome"] == "integration_gate_failed"
     assert ledger["integration_failed_gates"]

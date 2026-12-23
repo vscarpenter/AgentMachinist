@@ -523,12 +523,12 @@ def test_phase4_hard_cap_escalates_to_needs_human_and_explicit_retry_recovers(
     assert stopped.rework["reason"] == "rework_round_cap_reached"
     assert any("needs_human" in line for line in progress)
     assert any(
-        "machinist retry --task T1 --phase execute --fresh" in line for line in progress
+        "machinist retry T1 --phase execute --fresh" in line for line in progress
     )
 
     status = workflow.status("T1")
     assert status["state"] == "needs_human"
-    assert status["next_action"] == "machinist retry --task T1 --phase execute --fresh"
+    assert status["next_action"] == "machinist retry T1 --phase execute --fresh"
 
     # Integration is blocked while in needs_human
     with pytest.raises(PublicationError, match="needs_human"):
@@ -827,7 +827,7 @@ def test_phase4_needs_human_blocks_continue_and_repeated_approve_until_explicit_
     # Ordinary continuation must fail closed without starting another rework batch.
     with pytest.raises(
         LocalWorkflowError,
-        match=r"needs_human.*machinist retry --task T1 --phase execute --fresh",
+        match=r"needs_human.*machinist retry T1 --phase execute --fresh",
     ):
         workflow.continue_task("T1")
     assert exec_count["n"] == 2
@@ -835,7 +835,7 @@ def test_phase4_needs_human_blocks_continue_and_repeated_approve_until_explicit_
     # Repeated Approval must also fail closed without mutating the Task or spending quota.
     with pytest.raises(
         LocalWorkflowError,
-        match=r"needs_human.*machinist retry --task T1 --phase execute --fresh",
+        match=r"needs_human.*machinist retry T1 --phase execute --fresh",
     ):
         workflow.approve("T1", expected_sha=task.spec_sha, actor="tester")
     assert exec_count["n"] == 2

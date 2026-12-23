@@ -45,6 +45,7 @@ from machinist.local_tasks import (
     LocalTaskStore,
     effective_base_sha,
 )
+from machinist.local_workflow import LocalWorkflow
 from machinist.local_workspace import LocalWorkspace
 from machinist.observability import build_run_report
 from machinist.phases.review import ReviewPhaseError, parse_review_report
@@ -96,6 +97,8 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             claim_held=claim_held,
         )
         is_integrated = decision.state == "integrated"
+        is_abandoned = decision.state == "abandoned"
+        is_terminal = is_integrated or is_abandoned
         is_needs_human = decision.state == "needs_human"
         workspace = LocalWorkspace(root, config.workspace)
         issues: list[str] = []
@@ -152,6 +155,15 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                         issues.append(
                             f"Cannot inspect the integrated candidate commit: {exc}"
                         )
+                elif is_abandoned:
+                    try:
+                        if (
+                            workspace.resolve_commit(task.candidate_sha)
+                            == task.candidate_sha
+                        ):
+                            candidate_ref_ok = True
+                    except WorkspaceError:
+                        pass
                 elif workspace.branch_sha(task.branch) != task.candidate_sha:
                     issues.append("Local candidate branch changed since Execute.")
                 else:
@@ -178,7 +190,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                         and not issues
                         and not is_needs_human
                     ):
-                        if not is_integrated:
+                        if not is_terminal:
                             ready_candidate(task, workspace, lifecycle)
                         candidate["reviewed"] = True
             elif failed_rework_execute:
@@ -189,7 +201,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                 )
                 # An unbound Execute report is not this candidate's check.
                 verification = None
-        elif task.spec_sha and spec["verified"]:
+        elif task.spec_sha and spec["verified"] and not is_abandoned:
             if workspace.branch_sha(task.branch) != task.spec_sha:
                 issues.append("Local Spec branch changed since the saved plan.")
 
@@ -213,7 +225,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             else task.spec_sha
         )
         if (
-            not is_integrated
+            not is_terminal
             and expected_branch
             and workspace.branch_sha(task.branch) != expected_branch
         ):
@@ -222,7 +234,7 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             task_changes = None
             candidate["verified"] = False
         if (
-            not is_integrated
+            not is_terminal
             and not is_needs_human
             and task.candidate_sha
             and candidate["reviewed"]
@@ -249,20 +261,22 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
         # not hide the problem the way a retry or a running Phase's cancel does.
         recovery_action = decision.next_action.startswith(
             (
-                "machinist retry --task ",
+                "machinist retry ",
                 "machinist continue ",
-                "machinist cancel --task ",
+                "machinist cancel ",
             )
         ) and not decision.next_action.endswith(" --clear")
         state = (
-            "evidence unavailable" if issues and not recovery_action else decision.state
+            "evidence unavailable"
+            if issues and not recovery_action and not is_abandoned
+            else decision.state
         )
         action = (
             shlex.join(["git", "log", "--oneline", task.branch])
-            if issues and not recovery_action
+            if issues and not recovery_action and not is_abandoned
             else decision.next_action
         )
-        next_actions = [_text(action)]
+        next_actions = [] if is_abandoned else [_text(action)]
         if (
             state == "ready to integrate"
             and candidate["reviewed"]
@@ -274,7 +288,6 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                     [
                         "machinist",
                         "amend",
-                        "--task",
                         task.id,
                         "--feedback",
                         "Describe the changes you want.",
@@ -286,6 +299,17 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
         history = sorted(
             runs.history,
             key=lambda record: (record.started_at, record.phase.value, record.attempt),
+        )
+        amend_branch_sha = (
+            workspace.branch_sha(task.branch)
+            if not is_terminal and isinstance(task.amendment_restore, dict)
+            else None
+        )
+        amendment_withdrawable = LocalWorkflow.is_amendment_withdrawable(
+            task,
+            records=records,
+            claim_held=claim_held,
+            branch_sha=amend_branch_sha,
         )
         return {
             "schema_version": 1,
@@ -310,6 +334,8 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             ),
             "integration": _sanitize_integration(task.integration),
             "publication": _sanitize_publication(task.publication),
+            "abandoned": _sanitize_abandoned(task.abandoned),
+            "amendment_withdrawable": amendment_withdrawable,
             "unplanned_paths": _unplanned_paths(spec, diff),
             "verification": verification,
             "review": review,
@@ -477,6 +503,8 @@ def render_local_inspection(
 
 def _next_actions(payload: dict[str, Any]) -> list[str]:
     actions = payload["next_actions"]
+    if not actions:
+        return []
     return [f"Next: {actions[0]}"] + [f"Or amend: {action}" for action in actions[1:]]
 
 
@@ -491,6 +519,17 @@ def _decision_summary(payload: dict[str, Any]) -> list[str]:
     candidate = payload["candidate"]
     if candidate["sha"]:
         lines.append(f"Candidate commit: {candidate['sha']}")
+    abandoned = payload.get("abandoned")
+    if isinstance(abandoned, dict):
+        prev = _summary_text(abandoned.get("previous_state") or "unknown", limit=100)
+        reason = abandoned.get("reason")
+        at = _summary_text(abandoned.get("abandoned_at") or "", limit=100)
+        detail = f"from {prev}"
+        if isinstance(reason, str) and reason.strip():
+            detail += f" ({_summary_text(reason, limit=300)})"
+        if at:
+            detail += f" at {at}"
+        lines.append(f"Abandoned: {detail}")
     risk = payload.get("risk")
     if isinstance(risk, dict):
         lines.append(format_risk_banner(risk))
@@ -1106,6 +1145,19 @@ def _sanitize_publication(publication: dict[str, Any] | None) -> dict[str, Any] 
         },
         nullable_str_limits={"expected_remote_sha": 64},
         int_keys=("version", "change_number"),
+    )
+
+
+def _sanitize_abandoned(abandoned: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(abandoned, dict):
+        return None
+    return _sanitize_fields(
+        abandoned,
+        str_limits={
+            "abandoned_at": 100,
+            "previous_state": 100,
+        },
+        nullable_str_limits={"reason": 500},
     )
 
 

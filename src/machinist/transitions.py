@@ -33,7 +33,7 @@ def local_retry_command(
     Resuming Execute skips a completed Harness and reruns Verification on the
     same bytes, so it only helps when Verification never produced a failure.
     """
-    command = f"machinist retry --task {task_id} --phase {phase.value}"
+    command = f"machinist retry {task_id} --phase {phase.value}"
     if (
         phase is Phase.EXECUTE
         and evidence is not None
@@ -45,7 +45,7 @@ def local_retry_command(
 
 def local_fresh_execute_command(task_id: str) -> str:
     """The Execute retry that provisions a new Workshop and reruns the Harness."""
-    return f"machinist retry --task {task_id} --phase execute --fresh"
+    return f"machinist retry {task_id} --phase execute --fresh"
 
 
 def _resume_cannot_help(evidence: Mapping[str, object]) -> bool:
@@ -68,6 +68,10 @@ def classify_local_task(
     claim_held: bool,
 ) -> LocalTransitionDecision:
     """Project the local delivery cycle without relying on forge state."""
+    if isinstance(getattr(task, "abandoned", None), dict):
+        return LocalTransitionDecision(
+            "abandoned", "Task abandoned. History remains on disk."
+        )
 
     def phase_state(phase: Phase) -> LocalTransitionDecision | None:
         record = records.get(phase)
@@ -85,7 +89,7 @@ def classify_local_task(
         ):
             state = "baseline failed"
         action = (
-            f"machinist cancel --task {task.id}"
+            f"machinist cancel {task.id}"
             if claim_held
             else local_retry_command(task.id, phase, record.evidence)
         )
@@ -106,7 +110,7 @@ def classify_local_task(
     ):
         return LocalTransitionDecision(
             "awaiting approval",
-            f"machinist approve --task {task.id} --spec-sha {task.spec_sha}",
+            f"machinist approve {task.id} --spec-sha {task.spec_sha}",
         )
     rework_state = getattr(task, "rework", None)
     if (
@@ -148,12 +152,12 @@ def classify_local_task(
         if integration_status == "needs_rebase":
             return LocalTransitionDecision(
                 "needs_rebase",
-                f"machinist retry --task {task.id} --phase execute --onto-head",
+                f"machinist retry {task.id} --phase execute --onto-head",
             )
         if integration_status == "integration_gate_failed":
             return LocalTransitionDecision(
                 "integration_gate_failed",
-                f"machinist retry --task {task.id} --phase execute --onto-head",
+                f"machinist retry {task.id} --phase execute --onto-head",
             )
         if (
             integration_status == "integrated"
@@ -194,7 +198,7 @@ def with_pending_cancellation(
         and decision.next_action.startswith(_CANCELLABLE_ACTIONS)
     ):
         return LocalTransitionDecision(
-            decision.state, f"machinist cancel --task {task_id} --clear"
+            decision.state, f"machinist cancel {task_id} --clear"
         )
     return decision
 

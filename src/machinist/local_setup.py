@@ -9,6 +9,7 @@ import re
 import shutil
 import tomllib
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,16 @@ from machinist.workspace import Workspace, WorkspaceError
 AGENTS_FILE = "AGENTS.md"
 
 
+@dataclass(frozen=True)
+class SetupLocalResult:
+    """Outcome of creating, updating, or preserving saved local settings."""
+
+    config: MachinistConfig
+    path: Path
+    created: bool
+    updated: bool
+
+
 def find_repository_root(cwd: Path) -> Path:
     """Resolve a Git working tree from any subdirectory, without an origin."""
     try:
@@ -66,7 +77,7 @@ def load_local_config(repo_root: Path) -> MachinistConfig:
         path = runtime.path / "config.yaml"
         if not regular_file_exists(path):
             raise ConfigError(
-                f"{path} not found. Run 'machinist start <task>' to configure local work."
+                f"{path} not found. Run 'machinist setup --local' or 'machinist start <task>' to configure local work."
             )
         config = load_config(path)
         _validate_local_config(config, runtime.repository_root, path)
@@ -75,13 +86,13 @@ def load_local_config(repo_root: Path) -> MachinistConfig:
         raise ConfigError(f"cannot safely read local configuration: {exc}") from exc
 
 
-def ensure_local_config(
+def setup_local_config(
     repo_root: Path,
     *,
     harness_name: str | None = None,
     test_command: str | None = None,
-) -> MachinistConfig:
-    """Create local defaults once; preserve existing choices on subsequent starts."""
+) -> SetupLocalResult:
+    """Create local defaults once; preserve or update pre-task choices."""
     try:
         runtime = _runtime(repo_root)
         path = runtime.path / "config.yaml"
@@ -97,20 +108,50 @@ def ensure_local_config(
         descriptor = open_regular_file(runtime.path / "setup.lock", truncate=False)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX)
-            if regular_file_exists(path) and not _flags_replace_saved_settings(
+            existed_before = regular_file_exists(path)
+            replace = existed_before and _flags_replace_saved_settings(
                 runtime, harness_name, test_command
-            ):
-                return resolve_local_config(
-                    runtime.repository_root,
-                    harness_name=harness_name,
-                    test_command=test_command,
+            )
+            fresh = resolve_local_config(
+                runtime.repository_root,
+                harness_name=harness_name,
+                test_command=test_command,
+            )
+            if existed_before and not replace:
+                return SetupLocalResult(
+                    config=fresh,
+                    path=path,
+                    created=False,
+                    updated=False,
                 )
-            _write_local_config(path, config)
+            LocalWorkspace(
+                runtime.repository_root, fresh.workspace
+            ).ensure_runtime_ignored()
+            _write_local_config(path, fresh)
+            return SetupLocalResult(
+                config=fresh,
+                path=path,
+                created=not existed_before,
+                updated=existed_before,
+            )
         finally:
             os.close(descriptor)
-        return config
     except (RuntimePathError, WorkspaceError, ValidationError) as exc:
         raise ConfigError(f"cannot configure local work: {exc}") from exc
+
+
+def ensure_local_config(
+    repo_root: Path,
+    *,
+    harness_name: str | None = None,
+    test_command: str | None = None,
+) -> MachinistConfig:
+    """Create local defaults once; preserve existing choices on subsequent starts."""
+    return setup_local_config(
+        repo_root,
+        harness_name=harness_name,
+        test_command=test_command,
+    ).config
 
 
 def save_local_config(repo_root: Path, config: MachinistConfig) -> None:
@@ -208,6 +249,24 @@ def retry_local_config(
     return selected
 
 
+def apply_model_override(config: MachinistConfig, *, model: str) -> MachinistConfig:
+    """Return a non-persisted copy overriding the Spec model for one run."""
+    normalized = model.strip()
+    if not normalized:
+        raise ConfigError("--model must be a non-empty string")
+    values = config.model_dump(mode="json", exclude_unset=True)
+    harness = values.setdefault("harness", {})
+    harness["model"] = normalized
+    spec_profile = harness.get("spec")
+    # A profile naming another provider would not inherit the base model.
+    if isinstance(spec_profile, dict):
+        spec_profile["model"] = normalized
+    try:
+        return MachinistConfig.model_validate(values)
+    except ValidationError as exc:
+        raise ConfigError(f"cannot apply model override: {exc}") from exc
+
+
 def _runtime(repo_root: Path) -> RuntimeDirectory:
     return RuntimeDirectory.bind(
         repo_root / ".machinist/runs/local", repo_root=repo_root
@@ -244,14 +303,16 @@ def _flag_conflicts(
     ):
         conflicts.append(
             f"--harness conflicts with {path}; edit that local configuration "
-            "to change Harnesses, or omit --harness to reuse it"
+            "with 'machinist config set --local' to change Harnesses, "
+            "or omit --harness to reuse it"
         )
     if test_command is not None:
         gates = config.resolved_verification_gates()
         if not any(gate.required and gate.command == test_command for gate in gates):
             conflicts.append(
                 f"--test-cmd conflicts with {path}; edit that local configuration "
-                "to change verification, or omit --test-cmd to reuse it"
+                "with 'machinist config set --local' to change verification, "
+                "or omit --test-cmd to reuse it"
             )
     return conflicts
 

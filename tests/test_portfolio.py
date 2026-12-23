@@ -333,3 +333,49 @@ def test_default_status_preserves_local_tasks_when_legacy_loader_fails(tmp_path)
     assert payload["local_configured"] is True
     assert payload["local_error"] is None
     assert payload["local_tasks"][0]["id"] == "T1"
+
+
+def test_portfolio_status_includes_abandoned_local_task_in_snapshot(tmp_path):
+    from machinist.local_tasks import LocalTaskStore
+
+    repository, head = _git_repo_with_commit(tmp_path / "project")
+    workshops = tmp_path / "workshops"
+    config_path = repository / ".machinist" / "runs" / "local" / "config.yaml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        "version: 1\n"
+        "harness:\n"
+        "  name: codex\n"
+        "tests:\n"
+        "  command: pytest\n"
+        "workspace:\n"
+        f"  root: {workshops}\n"
+        "review:\n"
+        "  enabled: true\n"
+        "github:\n"
+        "  spec_source: local\n"
+        "  manage_workflows: false\n"
+    )
+    store = LocalTaskStore(repository)
+    task = store.create(
+        "Abandoned work",
+        "Superseded task.",
+        base_branch="main",
+        base_sha=head,
+        branch_prefix="machinist/",
+    )
+    store.update(
+        task,
+        abandoned={
+            "abandoned_at": "2026-12-22T20:00:00+00:00",
+            "previous_state": "awaiting approval",
+            "reason": "Superseded",
+        },
+    )
+    registry = PortfolioRegistry(tmp_path / "portfolio.json")
+    registry.add(repository)
+
+    (status,) = collect_local_status(registry)
+    payload = status.to_dict()
+    assert payload["local_tasks"][0]["id"] == "T1"
+    assert payload["local_tasks"][0]["state"] == "abandoned"

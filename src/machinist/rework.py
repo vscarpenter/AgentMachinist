@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +43,12 @@ def rework_branch_name(branch_prefix: str, task_id: str, round_number: int) -> s
     """Return the auditable branch name preserving one failed round commit."""
     prefix = branch_prefix if branch_prefix.endswith("/") else f"{branch_prefix}/"
     return f"{prefix}{task_id}-r{round_number}"
+
+
+def rework_branch_pattern(branch_prefix: str, task_id: str) -> re.Pattern[str]:
+    """Return a strict matcher for one Task's rework round branches only."""
+    prefix = branch_prefix if branch_prefix.endswith("/") else f"{branch_prefix}/"
+    return re.compile(rf"^{re.escape(prefix)}{re.escape(task_id)}-r[1-9][0-9]*\Z")
 
 
 def is_rework_eligible_gate_failure(report: Mapping[str, Any] | None) -> bool:

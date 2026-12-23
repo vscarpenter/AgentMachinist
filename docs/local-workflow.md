@@ -54,6 +54,14 @@ changes to the root file do not automatically propagate. Runtime files are
 excluded through Git's local exclude file. Setup preserves the root config and
 does not generate GitHub workflows, labels, or issue forms.
 
+To configure local settings before starting the first Task (without creating a
+Task or spending model quota), run:
+
+```sh
+machinist setup --local
+machinist setup --local --harness codex --test-cmd "uv run pytest" --json
+```
+
 To inspect or change saved local settings, use the explicit `--local` selector:
 
 ```sh
@@ -106,7 +114,7 @@ in `.machinist/runs/local/config.yaml` (`tests.command` or the corresponding
 saved Task:
 
 ```sh
-machinist retry --task T1 --phase spec
+machinist retry T1 --phase spec
 ```
 
 Installing dependencies only in your original checkout does not repair the
@@ -137,7 +145,7 @@ earlier Approval cannot authorize it. When satisfied, copy the full command
 printed by the CLI:
 
 ```sh
-machinist approve --task T1 --spec-sha <full-spec-commit-sha>
+machinist approve T1 --spec-sha <full-spec-commit-sha>
 ```
 
 Approval records the repository, Task, exact Spec SHA, actor, and time. It
@@ -170,8 +178,10 @@ provenance (or `null`), and a `progress` object while a Phase runs. Plain
 text also prints a one-line `Visual evidence:` summary when captured artifacts
 are present. `progress` names the Phase, the current stage, the latest Harness
 heartbeat, and its time; it is `null` when nothing runs. Without an ID,
-`machinist status` lists local Tasks once this checkout has local
-configuration; `machinist status T1 --watch --interval 2` shows changed
+`machinist status` lists active local Tasks once this checkout has local
+configuration (`--include-abandoned` also shows terminal abandoned Tasks in
+text output, while `machinist status --json` always includes every Task and
+`status --all` stays reserved for multi-repo portfolio status); `machinist status T1 --watch --interval 2` shows changed
 snapshots, which includes a line about every 30 seconds while a Harness works.
 `machinist status --json` (and `machinist status --local --json` in a checkout
 with neither `machinist.yaml`, saved local settings, nor legacy
@@ -257,7 +267,7 @@ current `HEAD`/diff summary, and structured failure details, and rerun full
 Verification plus a fresh Review. Identical consecutive failure fingerprints
 halt immediately (`repeated_failure_signature`), `NEEDS_HUMAN` verdicts never
 auto-rework, and exhausting `max_rounds` transitions cleanly to `needs_human`
-until you run `machinist retry --task T1 --phase execute --fresh`.
+until you run `machinist retry T1 --phase execute --fresh`.
 
 To compare commits directly:
 
@@ -297,7 +307,7 @@ confirmation (non-interactive and `--json` runs still require
 `--ack-elevated`). Merge conflicts abort cleanly
 (`needs_rebase`, base untouched, never calling a model) and post-rebase gate
 failures mark `integration_gate_failed` (recoverable with
-`machinist retry --task T1 --phase execute --onto-head`). `machinist integrate
+`machinist retry T1 --phase execute --onto-head`). `machinist integrate
 --queue` drains `ready to integrate` Tasks FIFO by approval timestamp, skipping
 elevated-risk Tasks unless `--ack-elevated` is passed, and stopping on the
 first failure unless `--keep-going` is set. `machinist integrate T1 --json`
@@ -321,13 +331,14 @@ latency, and matching open items from `.machinist/kaizen.md`. To append a dated
 process-improvement entry without staging or committing it:
 
 ```sh
-machinist kaizen add --task T1 --station review --symptom "Missed edge case" --fix "Add pattern to CLAUDE.md"
-machinist kaizen add --task T1 --station review --symptom "Missed edge case" --fix "Add pattern to CLAUDE.md" --json
+machinist kaizen add T1 --station review --symptom "Missed edge case" --fix "Add pattern to CLAUDE.md"
+machinist kaizen add T1 --station review --symptom "Missed edge case" --fix "Add pattern to CLAUDE.md" --json
 machinist kaizen list
 machinist kaizen close --index 1
 machinist kaizen close --task T1 --station review --json
 ```
 
+`kaizen add` accepts the Task ID either positionally (`T1`) or with `--task T1`.
 `kaizen list` prefixes each line with its stable 1-based `#<index>` (and
 includes `"index"` in JSON across all entries regardless of `--status`).
 `kaizen close` takes either `--index N` or `--task T1` (with optional
@@ -409,15 +420,20 @@ A committed `AGENTS.md` becomes instructions for every Phase when the first
 `start` saves local settings; the receipt says "Using AGENTS.md". See
 [instruction overlays](getting-started.md#phase-harnesses-and-instruction-overlays) to change it.
 
-A Markdown file or stdin can provide a richer Task body:
+A Markdown file, inline text, or stdin can provide a richer Task body, and
+`--model` overrides the model for the initial Spec run only (never saved to
+`.machinist/runs/local/config.yaml`):
 
 ```sh
+machinist start "Handle an invalid timezone without crashing" --body "Reject unknown names with ValueError."
 machinist start "Handle an invalid timezone without crashing" --body-file ../task.md
+machinist start "Handle an invalid timezone without crashing" --model claude-opus-5-5
 # Or read stdin instead:
 # cat ../task.md | machinist start "Handle an invalid timezone without crashing" --body-file -
 ```
 
-These examples keep `task.md` outside the repository. The clean-checkout
+`--body` and `--body-file` are mutually exclusive, and neither can be combined
+with `--from-issue`. These examples keep `task.md` outside the repository. The clean-checkout
 requirement still applies when reading stdin. If the file is inside the
 repository, commit it first or keep it in an ignored location; a new untracked
 Task file otherwise makes `start` refuse the checkout.
@@ -477,14 +493,23 @@ with explicit retry first.
 Amendment is for feedback on a completed, verified and reviewed candidate:
 
 ```sh
-machinist amend --task T1 --feedback "Also show which timezone value was rejected."
+machinist amend T1 --feedback "Also show which timezone value was rejected."
 # Or read bounded UTF-8 feedback from a file or stdin:
-# machinist amend --task T1 --feedback-file ../notes.md
-# cat ../notes.md | machinist amend --task T1 --feedback-file -
+# machinist amend T1 --feedback-file ../notes.md
+# cat ../notes.md | machinist amend T1 --feedback-file -
 # Inspect the new Spec and approve its newly printed SHA.
+# Or withdraw an unapproved amendment back to the previously reviewed candidate:
+# machinist amend T1 --withdraw
+# machinist amend T1 --withdraw --json
 ```
 
-The earlier Approval cannot authorize the new Spec. Prior candidate and Task
+The earlier Approval cannot authorize the new Spec. While the amended Spec is
+still unapproved and `inspect T1 --json` reports `amendment_withdrawable: true`,
+`machinist amend T1 --withdraw` restores the previously reviewed candidate and
+Spec projection without re-running Execute and clears any pending cancellation.
+It refuses if the branch moved unexpectedly, a Claim is held, the Task is
+abandoned, the amendment is already approved, a publication is in flight, or
+prior reviewed Evidence or Spec history no longer matches. Prior candidate and Task
 Run history remain available. A later successful Execute receives a fresh
 Review; continuing the same successful candidate does not repeat that Review.
 Once local integration has begun, start a new Task from the current base
@@ -510,13 +535,13 @@ Execute retry resumes retained edits by default: it skips a completed Harness
 and reruns the Gates on the same bytes. `--fresh` selects a new Workshop and
 reruns the Harness. After a Gate failure, or when resume is refused (edited
 bytes, changed configuration, or a missing Workshop), the printed next action
-is `machinist retry --task T1 --phase execute --fresh`. Every retry clears a
+is `machinist retry T1 --phase execute --fresh`. Every retry clears a
 pending cancellation, and resume validates retained Workshop custody before
 reuse. Recovery after the implementation commit uses the saved result instead
 of repeating successful implementation or verification. `machinist continue T1` advances eligible work or reports the next
 human action; it does not grant Approval or replace explicit retry. If a repair
 was interrupted or ended in failure, timeout, or cancellation, use
-`machinist retry --task T1 --phase execute --fresh`: resume cannot replay paid
+`machinist retry T1 --phase execute --fresh`: resume cannot replay paid
 repair work.
 A completed repair with valid retained state can resume Verification only within
 its saved deadline. Fresh Execute attempts receive a new repair budget; ordinary
@@ -526,8 +551,8 @@ If a Harness keeps failing for reasons outside the Task, such as a rate limit or
 an outage, choose another installed Harness or model for one retry:
 
 ```sh
-machinist retry --task T1 --phase execute --fresh --harness codex
-machinist retry --task T1 --phase review --harness claude-code --model claude-opus-5-5
+machinist retry T1 --phase execute --fresh --harness codex
+machinist retry T1 --phase review --harness claude-code --model claude-opus-5-5
 ```
 
 The choice applies to every Phase that retry runs, including the Review that
@@ -544,11 +569,11 @@ A new repair invocation on resume must reconstruct those instructions and
 match their saved digest; missing or changed files require `--fresh`.
 
 ```sh
-machinist cancel --task T1 --reason "Requirements changed"
+machinist cancel T1 --reason "Requirements changed"
 ```
 
 Cancellation is cooperative and leaves durable Evidence. Resolve the cause
-before clearing it with `machinist cancel --task T1 --clear`, then use the
+before clearing it with `machinist cancel T1 --clear`, then use the
 recovery action shown by status before continuing. A cancellation requested
 while no Phase runs stays pending and stops the next Phase at its first
 checkpoint. Status shows it as `Cancellation pending` (and as `cancellation` in
@@ -557,6 +582,50 @@ instead of `approve` or `continue`. `retry` clears the request itself, so a
 failed Phase keeps its retry action. `revise` and `amend` refuse while a
 cancellation is pending, because each would replace the saved plan and then
 stop at once.
+
+To retire an unwanted or superseded local Task without deleting its Git branch
+or history:
+
+```sh
+machinist abandon T1 --reason "Superseded by T2"
+machinist abandon T1 --clean --json
+```
+
+`abandon` marks the Task itself terminal (`abandoned`), hiding it from default
+text `status` output while keeping it visible under
+`machinist status --include-abandoned` and always present in
+`machinist status --json`. It refuses for an already-abandoned or
+already-integrated Task, while a Claim is held, while a publication is in
+flight, or while an integration is in flight or already recorded (including
+when the candidate is already on `base_branch`). With `--clean`, retained Workshops for that Task are removed after
+the standard safety checks (or with `--force` for dirty/unretained Workshops);
+if any safety check fails, `abandon` exits before marking the Task abandoned.
+
+### Local Task states
+
+Whole-Task terminal `abandoned` is distinct from per-phase `<phase> abandoned`,
+which describes a single stopped Phase attempt recorded in the lifecycle journal:
+
+| State | Meaning | Typical next action |
+| --- | --- | --- |
+| `awaiting spec` | Task saved without a completed Spec commit | `machinist continue T1` |
+| `baseline failed` | Baseline Verification failed before Spec Harness work | Fix Gate and `machinist retry T1 --phase spec`, or start a new Task |
+| `awaiting approval` | Saved Spec waits for exact-SHA human Approval | `machinist approve T1 --spec-sha <sha>` or `machinist revise T1 --feedback ...` |
+| `approved` | Spec approved; Execute has not produced a matching candidate | `machinist continue T1` |
+| `awaiting review` | Verified candidate waits for independent Review | `machinist continue T1` |
+| `needs_human` | Rework stopped at round cap, repeated failure, or Review escalation | `machinist retry T1 --phase execute --fresh` |
+| `needs_rebase` | `integrate --rebase` hit a merge conflict; base untouched | `machinist retry T1 --phase execute --onto-head` |
+| `integration_gate_failed` | Rebased candidate failed post-rebase Verification; base untouched | `machinist retry T1 --phase execute --onto-head` |
+| `ready to integrate` | Verified and reviewed candidate matches the exact Spec and branch | `machinist integrate T1` or `machinist amend T1 --feedback ...` |
+| `integrated` | Terminal: local base branch integrated this candidate | Optional `machinist publish T1` |
+| `abandoned` | Terminal whole-Task retirement via `abandon`; branch and history retained | None (`machinist status --include-abandoned` shows it) |
+| `<phase> retryable` | Phase (`spec`, `execute`, `review`) marked ready for continuation | `machinist continue T1` |
+| `<phase> running` | Phase holds an active Claim | `machinist cancel T1` |
+| `<phase> interrupted` | Persisted `running` Phase without a held Claim | `machinist retry T1 --phase <phase>` |
+| `<phase> failed` | Phase attempt failed | `machinist retry T1 --phase <phase>` (or `--fresh` after Execute Gate failure) |
+| `<phase> cancelled` | Phase attempt ended by cooperative cancellation | `machinist retry T1 --phase <phase>` |
+| `<phase> abandoned` | Single Phase attempt marked abandoned in the journal (not the whole Task) | `machinist retry T1 --phase <phase>` |
+| `evidence unavailable` | `inspect` detected corrupt or mismatched Evidence without a recovery action | Inspect `git log --oneline <branch>` |
 
 ## Publish when useful
 
@@ -614,11 +683,12 @@ Local Tasks and legacy issue numbers have separate records and recovery paths:
 | Resume | `retry [--task] T1` infers the stopped Phase and reuses retained Execute edits; add `--fresh` to start over. `continue T1` only advances work that has not started | `retry 42 --phase execute --run --resume` explicitly reuses edits |
 | Inspect | `inspect T1`, `inspect T1 --json` for plan/diff/checks/Review; `status T1` for state | `explain 42` for live state/next action; `inspect 42`, `runs --issue 42` for Evidence |
 | Aggregate | `report --source local` | `report --source legacy`; the default `report` combines both namespaces |
-| Configure | `config validate --local`, `config show --local`, and `config set <key> <value> --local`; explicit `--path` remains available | `config validate` and `config show` read `machinist.yaml` when present |
+| Configure | `setup --local`, `config validate --local`, `config show --local`, and `config set <key> <value> --local`; explicit `--path` remains available | `config validate` and `config show` read `machinist.yaml` when present |
 | Discover Harnesses | `harnesses [--json]` lists built-in and plugin adapters without executing them | Same command |
 | Schedule | Foreground commands | `watch`, `queue`, and macOS `service` |
 | Deliver | Explicit `integrate T1 [--rebase] [--json]`, `integrate --queue [--json]`, and/or `publish T1` (`--provider` optional for github.com/gitlab.com) | Ready GitHub PR; human remote merge |
 | Learn | `stats`, `kaizen add\|list\|close` | `report --source legacy` |
+| Retire | `abandon T1 [--clean]`, `clean T1 [--prune-rounds]` | `spec <issue> --abandon`, `clean --issue <n>` |
 
 Local records, Phase history, configuration, and reports live under
 `.machinist/runs/local/`; Task records and reports are in its `tasks/` directory.
@@ -654,11 +724,17 @@ for repair metrics, window semantics, and export behavior.
 
 Watcher queue windows, daily Task Run budgets, notifications, and the managed
 service do not govern foreground local Tasks. `clean` lists both kinds of Workshop
-and works without a root `machinist.yaml`; `clean --task T1` removes one local
-Task's retained Workshops. Pass `--json` to `clean` (list or remove) for
-structured output (`schema_version`, `action`, `configured`, `workspaces`, and
-`removed`); read-only `clean --json` returns `configured: false` with empty
-lists in an unconfigured repository. Local success cleanup follows
+and works without a root `machinist.yaml`; `clean T1` (or `clean --task T1`) removes one local
+Task's retained Workshops. Add opt-in `--prune-rounds` to delete preserved
+rework round branches (`<prefix>T<n>-r<m>`) for terminal (`integrated` or
+`abandoned`) unclaimed local Tasks while leaving `<prefix>task-<n>` untouched:
+`clean T1 --prune-rounds` targets one terminal Task (even with zero retained
+Workshops) and refuses active Tasks, while `clean --all --prune-rounds` skips
+active Tasks safely. Pass `--json` to `clean` (list or remove) for
+structured output (`schema_version`, `action`, `configured`, `workspaces`,
+`removed`, `prunable_round_branches` on list, and `pruned_branches` on remove);
+read-only `clean --json` returns `configured: false` with empty lists in an
+unconfigured repository. Local success cleanup follows
 `workspace.cleanup`; retained failures should remain available for retry.
 
 ## Use it alone or with a small team

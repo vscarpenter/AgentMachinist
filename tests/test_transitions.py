@@ -132,7 +132,7 @@ def test_local_failed_phase_uses_explicit_local_retry_selector(tmp_path, status)
         records={Phase.SPEC: record(Phase.SPEC, status)},
         claim_held=False,
     )
-    assert decision.next_action == "machinist retry --task T1 --phase spec"
+    assert decision.next_action == "machinist retry T1 --phase spec"
     assert decision.state != "awaiting approval"
 
 
@@ -157,7 +157,7 @@ def test_local_stale_approval_always_displays_new_exact_sha(tmp_path):
         claim_held=False,
     )
     assert decision.state == "awaiting approval"
-    assert decision.next_action == f"machinist approve --task T1 --spec-sha {'b' * 40}"
+    assert decision.next_action == f"machinist approve T1 --spec-sha {'b' * 40}"
 
 
 def test_integrated_local_task_reports_completion_without_incomplete_command(tmp_path):
@@ -264,7 +264,7 @@ def test_local_baseline_failure_is_named_and_keeps_the_retry_action(tmp_path, ev
         claim_held=False,
     )
     assert decision.state == "baseline failed"
-    assert decision.next_action == "machinist retry --task T1 --phase spec"
+    assert decision.next_action == "machinist retry T1 --phase spec"
 
 
 def test_local_spec_failure_after_a_passing_baseline_stays_spec_failed(tmp_path):
@@ -290,9 +290,9 @@ def test_local_spec_failure_after_a_passing_baseline_stays_spec_failed(tmp_path)
 @pytest.mark.parametrize(
     ("action", "pending", "claim_held", "expected"),
     [
-        ("machinist approve --task T1 --spec-sha abc", True, False, "clear"),
+        ("machinist approve T1 --spec-sha abc", True, False, "clear"),
         ("machinist continue T1", True, False, "clear"),
-        ("machinist retry --task T1 --phase execute", True, False, "keep"),
+        ("machinist retry T1 --phase execute", True, False, "keep"),
         ("machinist integrate T1", True, False, "keep"),
         ("machinist continue T1", True, True, "keep"),
         ("machinist continue T1", False, False, "keep"),
@@ -307,5 +307,5 @@ def test_a_pending_cancellation_names_the_clear_command_only_where_it_blocks(
         decision, "T1", pending=pending, claim_held=claim_held
     )
 
-    cleared = LocalTransitionDecision("approved", "machinist cancel --task T1 --clear")
+    cleared = LocalTransitionDecision("approved", "machinist cancel T1 --clear")
     assert result == (cleared if expected == "clear" else decision)

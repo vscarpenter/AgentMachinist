@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from machinist.config import CleanupPolicy, WorkspaceConfig, WorkspaceStrategy
+from machinist.diagnostics import sanitize_diagnostic
 from machinist.gitlab import gitlab_command_environment
 from machinist.managed_paths import (
     ManagedPathError,
@@ -26,6 +27,7 @@ from machinist.managed_paths import (
     write_managed_text,
 )
 from machinist.process import credential_reduced_environment, run_supervised
+from machinist.rework import rework_branch_pattern
 from machinist.workspace import (
     Workspace,
     WorkspaceError,
@@ -162,6 +164,27 @@ class LocalWorkspace:
         if not self._workspace._branch_exists(self.repo_root, ref):
             return None
         return self.resolve_commit(ref)
+
+    def is_ancestor(self, ancestor_sha: str, descendant_ref: str) -> bool:
+        """Return True when ``ancestor_sha`` is reachable from ``descendant_ref``."""
+        self._controller_custody()
+        self._workspace._validate_sha(ancestor_sha, label="ancestor commit")
+        if (
+            not descendant_ref
+            or descendant_ref.startswith("-")
+            or any(c in descendant_ref for c in "\0\n\r")
+        ):
+            raise WorkspaceError("invalid descendant Git reference")
+        return (
+            self._workspace._run(
+                self.repo_root,
+                "merge-base",
+                "--is-ancestor",
+                ancestor_sha,
+                descendant_ref,
+            ).returncode
+            == 0
+        )
 
     def provision(
         self,
@@ -394,6 +417,34 @@ class LocalWorkspace:
             )
         return candidate
 
+    def reset_branch_cas(self, branch: str, *, new_sha: str, expected_sha: str) -> None:
+        """Compare-and-swap reset a non-checked-out branch back to ``new_sha``."""
+        self._controller_custody()
+        self._workspace._validate_branch(branch)
+        self._workspace._validate_sha(new_sha, label="target commit")
+        self._workspace._validate_sha(expected_sha, label="expected commit")
+        worktrees = self._workspace._git(
+            self.repo_root, "worktree", "list", "--porcelain"
+        )
+        if f"branch refs/heads/{branch}" in worktrees.splitlines():
+            raise WorkspaceError(
+                f"branch {branch} is checked out; refusing to move its ref"
+            )
+        result = self._workspace._run(
+            self.repo_root,
+            "update-ref",
+            f"refs/heads/{branch}",
+            new_sha,
+            expected_sha,
+        )
+        if result.returncode != 0:
+            detail = sanitize_diagnostic(result.stderr.strip() or result.stdout.strip())
+            raise WorkspaceError(
+                f"cannot reset branch {branch}: {detail or 'expected commit changed'}"
+            )
+        if self.branch_sha(branch) != new_sha:
+            raise WorkspaceError(f"branch {branch} did not reset to target commit")
+
     def retain_rework_round(self, path: Path, round_branch: str) -> str:
         """Preserve a failed round's committed HEAD onto an auditable branch ref."""
         self._controller_custody()
@@ -436,6 +487,56 @@ class LocalWorkspace:
                 f"rework branch {round_branch} did not retain the intended commit"
             )
         return candidate
+
+    def list_task_rework_branches(self, task_id: str) -> list[str]:
+        """List local rework round refs strictly matching ``<prefix><task_id>-r<n>``."""
+        self._controller_custody()
+        if re.fullmatch(r"T[1-9][0-9]*", task_id) is None:
+            raise WorkspaceError("local Task identifier must look like T1")
+        pattern = rework_branch_pattern(self.config.branch_prefix, task_id)
+        prefix = (
+            self.config.branch_prefix
+            if self.config.branch_prefix.endswith("/")
+            else f"{self.config.branch_prefix}/"
+        )
+        output = self._workspace._git(
+            self.repo_root,
+            "for-each-ref",
+            "--format=%(refname)",
+            f"refs/heads/{prefix}",
+        )
+        matches = [
+            line.strip().removeprefix("refs/heads/")
+            for line in output.splitlines()
+            if line.strip().startswith("refs/heads/")
+            and pattern.fullmatch(line.strip().removeprefix("refs/heads/"))
+        ]
+        return sorted(matches, key=lambda branch: int(branch.rsplit("-r", 1)[1]))
+
+    def delete_rework_branch(self, branch: str, *, task_id: str) -> None:
+        """Delete one non-checked-out rework round branch strictly matching ``task_id``."""
+        self._controller_custody()
+        if re.fullmatch(r"T[1-9][0-9]*", task_id) is None:
+            raise WorkspaceError("local Task identifier must look like T1")
+        pattern = rework_branch_pattern(self.config.branch_prefix, task_id)
+        if pattern.fullmatch(branch) is None:
+            raise WorkspaceError(
+                f"refusing to delete non-rework branch {branch!r} for {task_id}"
+            )
+        self._workspace._validate_branch(branch)
+        worktrees = self._workspace._git(
+            self.repo_root, "worktree", "list", "--porcelain"
+        )
+        if f"branch refs/heads/{branch}" in worktrees.splitlines():
+            raise WorkspaceError(
+                f"rework branch {branch} is checked out; refusing to delete its ref"
+            )
+        current = self.branch_sha(branch)
+        if current is None:
+            return
+        self._workspace._git(
+            self.repo_root, "update-ref", "-d", f"refs/heads/{branch}", current
+        )
 
     def retain_commit_ref(self, commit_sha: str, branch: str) -> str:
         """Preserve one local commit onto an auditable branch without moving HEAD."""
@@ -1009,6 +1110,23 @@ class LocalWorkspace:
         prefix = f"{self.repo_root.name}-task-{number}-"
         return [path for path in self.list_workspaces() if path.name.startswith(prefix)]
 
+    def check_removable_workspace(self, path: Path, *, force: bool = False) -> None:
+        target = self._workspace.managed_path(path)
+        if not target.exists() and not target.is_symlink():
+            return
+        try:
+            owned = self._is_owned(target)
+        except WorkspaceError:
+            # A directory without readable Git metadata cannot prove ownership.
+            owned = False
+        if not owned:
+            raise WorkspaceError(
+                f"local Workshop {target} has no valid controller ownership marker"
+            )
+        self._workspace._check_removable_owned_workspace(
+            target, force=force, local_repository=True
+        )
+
     def remove_workspace(self, path: Path, *, force: bool = False) -> None:
         target = self._workspace.managed_path(path)
         if not target.exists() and not target.is_symlink():
@@ -1022,4 +1140,6 @@ class LocalWorkspace:
             raise WorkspaceError(
                 f"local Workshop {target} has no valid controller ownership marker"
             )
-        self._workspace._remove_owned_workspace(target, force=force)
+        self._workspace._remove_owned_workspace(
+            target, force=force, local_repository=True
+        )

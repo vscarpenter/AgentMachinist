@@ -721,3 +721,148 @@ def test_lists_and_removes_only_owned_local_workshops(local_repo, tmp_path):
     assert (stranger / "keep.txt").read_text() == "not ours\n"
     with pytest.raises(WorkspaceError, match="ownership"):
         ws.remove_workspace(stranger, force=True)
+
+
+@pytest.mark.parametrize("strategy", list(WorkspaceStrategy))
+def test_check_removable_workspace_enforces_ownership_dirty_and_unretained_commits(
+    local_repo, tmp_path, strategy
+):
+    ws = workshop(local_repo, tmp_path, strategy)
+    head = git(local_repo, "rev-parse", "HEAD")
+
+    stranger = tmp_path / "workshops" / f"{local_repo.name}-task-9-spec-attempt-1"
+    stranger.mkdir(parents=True)
+    with pytest.raises(WorkspaceError, match="ownership"):
+        ws.check_removable_workspace(stranger)
+
+    clean = ws.provision("task-1-spec", "agent/task-1", head, attempt=1)
+    ws.check_removable_workspace(clean, force=False)
+    assert clean.exists()
+
+    dirty_file = clean / "scratch.txt"
+    dirty_file.write_text("keep me\n")
+    with pytest.raises(WorkspaceError, match="uncommitted changes"):
+        ws.check_removable_workspace(clean, force=False)
+    assert dirty_file.read_text() == "keep me\n"
+    ws.check_removable_workspace(clean, force=True)
+    dirty_file.unlink()
+
+    (clean / "saved.txt").write_text("unretained commit\n")
+    ws.commit_all(clean, "feat: local only commit")
+    with pytest.raises(WorkspaceError, match="unretained commits"):
+        ws.check_removable_workspace(clean, force=False)
+    assert clean.exists()
+    ws.check_removable_workspace(clean, force=True)
+
+    ws.retain_candidate(clean, "agent/task-1", expected_sha=None)
+    ws.check_removable_workspace(clean, force=False)
+    ws.remove_workspace(clean, force=False)
+    assert not clean.exists()
+
+
+@pytest.mark.parametrize("strategy", list(WorkspaceStrategy))
+def test_check_removable_workspace_allows_retained_ancestor_spec_workshop(
+    local_repo, tmp_path, strategy
+):
+    ws = workshop(local_repo, tmp_path, strategy)
+    base = git(local_repo, "rev-parse", "HEAD")
+
+    spec_ws = ws.provision("task-1-spec", "agent/task-1", base, attempt=1)
+    (spec_ws / "spec.md").write_text("# Spec\n")
+    ws.commit_all(spec_ws, "docs(spec): save spec")
+    spec_sha = ws.retain_candidate(spec_ws, "agent/task-1", expected_sha=None)
+
+    exec_ws = ws.provision("task-1-execute", "agent/task-1", spec_sha, attempt=2)
+    (exec_ws / "impl.py").write_text("VALUE = 1\n")
+    ws.commit_all(exec_ws, "feat: implement spec")
+    ws.retain_candidate(exec_ws, "agent/task-1", expected_sha=spec_sha)
+
+    # spec_ws HEAD is now an ancestor of agent/task-1 (not exact tip); still safe.
+    ws.check_removable_workspace(spec_ws, force=False)
+    ws.remove_workspace(spec_ws, force=False)
+    assert not spec_ws.exists()
+
+
+def test_check_removable_workspace_rejects_locked_worktree_without_force(
+    local_repo, tmp_path
+):
+    ws = workshop(local_repo, tmp_path, WorkspaceStrategy.WORKTREE)
+    head = git(local_repo, "rev-parse", "HEAD")
+    path = ws.provision("task-1-spec", "agent/task-1", head, attempt=1)
+    git(local_repo, "worktree", "lock", "--reason", "keep", str(path))
+
+    with pytest.raises(WorkspaceError, match="locked"):
+        ws.check_removable_workspace(path, force=False)
+    assert path.exists()
+
+    ws.check_removable_workspace(path, force=True)
+    git(local_repo, "worktree", "unlock", str(path))
+    ws.remove_workspace(path, force=False)
+    assert not path.exists()
+
+
+def test_reset_branch_cas_updates_only_matching_expected_sha(local_repo, tmp_path):
+    ws, base, candidate = candidate_fixture(local_repo, tmp_path)
+    assert ws.branch_sha("agent/task-1") == candidate
+
+    with pytest.raises(WorkspaceError, match="changed|reset"):
+        ws.reset_branch_cas("agent/task-1", new_sha=base, expected_sha="f" * 40)
+    assert ws.branch_sha("agent/task-1") == candidate
+
+    ws.reset_branch_cas("agent/task-1", new_sha=base, expected_sha=candidate)
+    assert ws.branch_sha("agent/task-1") == base
+
+    # Refuse resetting the currently checked-out branch.
+    with pytest.raises(WorkspaceError, match="checked out"):
+        ws.reset_branch_cas("main", new_sha=candidate, expected_sha=base)
+
+
+@pytest.mark.parametrize("prefix", ["agent/", "feat.v1/"])
+def test_list_and_delete_task_rework_branches_strictly_scoped(
+    local_repo, tmp_path, prefix
+):
+    cfg = WorkspaceConfig(root=tmp_path / "workshops", branch_prefix=prefix)
+    ws = LocalWorkspace(local_repo, cfg)
+    base = git(local_repo, "rev-parse", "HEAD")
+    normalized = prefix if prefix.endswith("/") else f"{prefix}/"
+
+    for suffix in (
+        "task-1",
+        "T1-r1",
+        "T1-r2",
+        "T1-r10",
+        "T1-r0",
+        "T1-r01",
+        "T10-r1",
+        "T1-r1-extra",
+        "T2-r1",
+    ):
+        git(local_repo, "branch", f"{normalized}{suffix}", base)
+
+    assert ws.list_task_rework_branches("T1") == [
+        f"{normalized}T1-r1",
+        f"{normalized}T1-r2",
+        f"{normalized}T1-r10",
+    ]
+
+    with pytest.raises(WorkspaceError, match="non-rework"):
+        ws.delete_rework_branch(f"{normalized}task-1", task_id="T1")
+    with pytest.raises(WorkspaceError, match="non-rework"):
+        ws.delete_rework_branch(f"{normalized}T2-r1", task_id="T1")
+    with pytest.raises(WorkspaceError, match="non-rework"):
+        ws.delete_rework_branch(f"{normalized}T1-r0", task_id="T1")
+
+    git(local_repo, "checkout", f"{normalized}T1-r2")
+    with pytest.raises(WorkspaceError, match="checked out"):
+        ws.delete_rework_branch(f"{normalized}T1-r2", task_id="T1")
+    git(local_repo, "checkout", "main")
+
+    ws.delete_rework_branch(f"{normalized}T1-r1", task_id="T1")
+    assert ws.branch_sha(f"{normalized}T1-r1") is None
+    assert ws.branch_sha(f"{normalized}task-1") == base
+    assert ws.branch_sha(f"{normalized}T1-r2") == base
+    assert ws.branch_sha(f"{normalized}T1-r10") == base
+    assert ws.branch_sha(f"{normalized}T2-r1") == base
+    assert ws.branch_sha(f"{normalized}T10-r1") == base
+    # Already-deleted valid ref is a no-op.
+    ws.delete_rework_branch(f"{normalized}T1-r1", task_id="T1")

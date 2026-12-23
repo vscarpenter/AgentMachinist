@@ -90,6 +90,38 @@
   reads bounded UTF-8 feedback from stdin with the same size, UTF-8, NUL, and
   non-empty checks as regular files.
 
+### CLI paired usability
+
+- **`setup --local`:** added `machinist setup --local [--harness NAME]
+  [--test-cmd CMD] [--json]` to configure and save repository-local settings
+  under `.machinist/runs/local/config.yaml` before starting the first Task,
+  re-resolving under `setup.lock` without creating a Task.
+- **`abandon` and `status --include-abandoned`:** added
+  `machinist abandon T1 [--reason TEXT] [--clean] [--force] [--json]` and
+  the terminal `"abandoned"` local Task state (preserving Git branch and Task
+  history, hiding abandoned Tasks from default human `status` output unless
+  `--include-abandoned` is passed while keeping them in `status --json`).
+  Added additive `"abandoned"` fields on Task records/status and
+  `"abandoned_tasks"` counts in `stats --json`.
+- **`amend --withdraw`:** added `machinist amend T1 --withdraw` (with
+  additive `"amendment_withdrawable"` status in `status` / `inspect --json`)
+  to withdraw an unapproved amendment and restore the previously reviewed
+  candidate and Spec projection without re-running Execute.
+- **`start --body` / `--model`:** added inline `--body` (mutually exclusive
+  with `--body-file` and `--from-issue`, rejecting NUL bytes and size limits)
+  and non-persistent `--model` override (rejecting blank values and NUL bytes)
+  on `machinist start`.
+- **Positional `kaizen add`:** `machinist kaizen add` now accepts a positional
+  local Task ID (`T1`) alongside `--task T1`.
+- **`clean --prune-rounds`:** added opt-in `--prune-rounds` (for a targeted
+  local Task or `--all`) to delete rework round branches for terminal
+  (`integrated` or `abandoned`) unclaimed Tasks without deleting task branches.
+  `clean --json` adds `"prunable_round_branches"` on list and
+  `"pruned_branches"` on remove; `clean --all` without `--prune-rounds`
+  skips scanning local Task records.
+- **Positional `T1` hints:** normalized CLI usage hints and next-action
+  messages across local commands to prefer positional `T1` over `--task T1`.
+
 ## 0.24.0 — 2026-12-12
 
 - Evidence-first PR/MR packaging and visual diff hooks (Deterministic Factory

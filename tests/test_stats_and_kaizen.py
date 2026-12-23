@@ -896,3 +896,137 @@ def test_kaizen_close_task_reports_unsupported_status_separately(
     assert "already closed" not in res.output
     assert "unsupported status" in res.output
     assert "deferred" in res.output
+
+
+def test_stats_counts_abandoned_tasks_without_skewing_evaluated_yield(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    ledgers = _sample_ledgers()[:2]
+    abandoned_ledger = {
+        "schema_version": 1,
+        "task_id": "T9",
+        "created_at": "2026-12-11T10:00:00+00:00",
+        "completed_at": "2026-12-11T11:00:00+00:00",
+        "outcome": "abandoned",
+        "risk_tier": None,
+        "tripwires": [],
+        "rounds": [],
+        "phase_durations_seconds": {"spec": 15.0},
+    }
+    for ledger in (*ledgers, abandoned_ledger):
+        _write_ledger(repo, ledger["task_id"], ledger)
+
+    now = datetime(2026, 12, 11, 16, 0, tzinfo=UTC)
+    report = build_stats_report([*ledgers, abandoned_ledger], since="30d", now=now)
+    assert report.total_tasks == 3
+    assert report.evaluated_tasks == 2
+    assert report.abandoned_tasks == 1
+    assert report.to_dict()["abandoned_tasks"] == 1
+
+    monkeypatch.chdir(repo)
+    res = CliRunner().invoke(main, ["stats", "--json"])
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.output)
+    assert payload["abandoned_tasks"] == 1
+    assert payload["evaluated_tasks"] == 2
+
+
+def test_kaizen_add_accepts_positional_task_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    positional = runner.invoke(
+        main,
+        [
+            "kaizen",
+            "add",
+            "T1",
+            "--station",
+            "verify",
+            "--symptom",
+            "Flaky fixture",
+            "--fix",
+            "Pin random seed",
+            "--json",
+        ],
+    )
+    assert positional.exit_code == 0, positional.output
+    entry1 = json.loads(positional.output)["entry"]
+
+    flagged = runner.invoke(
+        main,
+        [
+            "kaizen",
+            "add",
+            "--task",
+            "T1",
+            "--station",
+            "verify",
+            "--symptom",
+            "Flaky fixture",
+            "--fix",
+            "Pin random seed",
+            "--json",
+        ],
+    )
+    assert flagged.exit_code == 0, flagged.output
+    entry2 = json.loads(flagged.output)["entry"]
+    assert {k: v for k, v in entry1.items() if k != "index"} == {
+        k: v for k, v in entry2.items() if k != "index"
+    }
+
+    for bad_args in (
+        [
+            "kaizen",
+            "add",
+            "T1",
+            "--task",
+            "T1",
+            "--station",
+            "verify",
+            "--symptom",
+            "s",
+            "--fix",
+            "f",
+        ],
+        [
+            "kaizen",
+            "add",
+            "T1",
+            "--task",
+            "T2",
+            "--station",
+            "verify",
+            "--symptom",
+            "s",
+            "--fix",
+            "f",
+        ],
+        [
+            "kaizen",
+            "add",
+            "--station",
+            "verify",
+            "--symptom",
+            "s",
+            "--fix",
+            "f",
+        ],
+        [
+            "kaizen",
+            "add",
+            "42",
+            "--station",
+            "verify",
+            "--symptom",
+            "s",
+            "--fix",
+            "f",
+        ],
+    ):
+        bad = runner.invoke(main, bad_args)
+        assert bad.exit_code == 2, (bad_args, bad.output)

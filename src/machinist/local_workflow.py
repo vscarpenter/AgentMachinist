@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import getpass
 import re
 import shlex
@@ -207,6 +208,7 @@ class LocalWorkflow:
     ) -> LocalTask:
         """Approve the displayed immutable Spec, then execute and review locally."""
         with self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
             spec = self.lifecycle.record(task.number, Phase.SPEC)
             if (
                 task.spec_sha is None
@@ -234,6 +236,7 @@ class LocalWorkflow:
                     "actor": actor or getpass.getuser(),
                     "approved_at": datetime.now(UTC).isoformat(),
                 },
+                amendment_restore=None,
             )
             return self._continue(task, capture_evidence=capture_evidence)
 
@@ -252,6 +255,7 @@ class LocalWorkflow:
         force_execute: bool = False,
         expected_branch_override: str | None = None,
     ) -> LocalTask:
+        self._refuse_abandoned(task)
         spec = self.lifecycle.record(task.number, Phase.SPEC)
         if (
             task.spec_sha is None
@@ -266,7 +270,7 @@ class LocalWorkflow:
         if not self._approved(task):
             raise LocalWorkflowError(
                 f"Approval required: inspect the Spec, then run machinist approve "
-                f"--task {task.id} --spec-sha {task.spec_sha}"
+                f"{task.id} --spec-sha {task.spec_sha}"
             )
         self._refuse_needs_human(task)
 
@@ -629,6 +633,11 @@ class LocalWorkflow:
         return task
 
     @staticmethod
+    def _refuse_abandoned(task: LocalTask) -> None:
+        if isinstance(task.abandoned, dict):
+            raise LocalWorkflowError(f"Task {task.id} was abandoned.")
+
+    @staticmethod
     def _refuse_needs_human(task: LocalTask) -> None:
         if isinstance(task.rework, dict) and task.rework.get("status") == "needs_human":
             reason = str(task.rework.get("reason") or "needs_human")
@@ -652,6 +661,7 @@ class LocalWorkflow:
                 f"and at most {self.config.limits.max_issue_body_chars} characters"
             )
         with self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
             self._refuse_pending_cancellation(task)
             if task.candidate_sha or any(
                 self.lifecycle.record(task.number, phase)
@@ -706,6 +716,7 @@ class LocalWorkflow:
         if not feedback.strip():
             raise LocalWorkflowError("amendment feedback must not be empty")
         with self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
             self._refuse_pending_cancellation(task)
             ready_candidate(task, self.workspace, self.lifecycle)
             if task.integration is not None:
@@ -719,6 +730,16 @@ class LocalWorkflow:
                 raise LocalWorkflowError(
                     "finish or reconcile pending publication before amendment"
                 )
+            amendment_restore = {
+                "spec_sha": task.spec_sha,
+                "candidate_sha": task.candidate_sha,
+                "spec_base_sha": task.spec_base_sha,
+                "approval": copy.deepcopy(task.approval),
+                "review_report": copy.deepcopy(task.review_report),
+                "risk_report": copy.deepcopy(task.risk_report),
+                "rework": copy.deepcopy(task.rework),
+                "feedback": task.feedback,
+            }
             task = self.store.update(
                 task,
                 feedback=feedback.strip(),
@@ -728,12 +749,166 @@ class LocalWorkflow:
                 review_report=None,
                 risk_report=None,
                 rework=None,
+                amendment_restore=amendment_restore,
             )
             delivered = self.dispatcher.run_local_spec(
                 task, store=self.store, revise=True
             )
             self._sync_task_ledger(delivered)
             return delivered
+
+    @staticmethod
+    def is_amendment_withdrawable(
+        task: LocalTask,
+        *,
+        records: dict[Phase, RunRecord | None],
+        claim_held: bool,
+        branch_sha: str | None,
+    ) -> bool:
+        """Return True when an unapproved amendment can safely roll back."""
+        if task.abandoned is not None or claim_held or task.approval is not None:
+            return False
+        if isinstance(task.publication, dict) and (
+            task.publication.get("stage") == "publishing"
+        ):
+            return False
+        restore = task.amendment_restore
+        if (
+            not isinstance(restore, dict)
+            or not isinstance(task.candidate_sha, str)
+            or not isinstance(restore.get("spec_sha"), str)
+            or restore.get("candidate_sha") != task.candidate_sha
+            or task.spec_base_sha != task.candidate_sha
+        ):
+            return False
+        restore_spec_sha = restore["spec_sha"]
+        execute = records.get(Phase.EXECUTE)
+        review = records.get(Phase.REVIEW)
+        if (
+            execute is None
+            or execute.status is not RunStatus.SUCCEEDED
+            or execute.evidence.get("implementation_sha") != task.candidate_sha
+            or execute.evidence.get("approved_sha") != restore_spec_sha
+        ):
+            return False
+        if (
+            review is None
+            or review.status is not RunStatus.SUCCEEDED
+            or review.evidence.get("reviewed_sha") != task.candidate_sha
+        ):
+            return False
+        if task.spec_sha is not None:
+            return branch_sha == task.spec_sha
+        return branch_sha == task.candidate_sha
+
+    def withdraw_amendment(self, task_id: str | int) -> dict[str, Any]:
+        """Withdraw an unapproved amendment and restore the prior reviewed candidate."""
+        with self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
+            if self.lifecycle.claim_held(task.number):
+                raise LocalWorkflowError(
+                    f"Task {task.id} has an active Claim; cancel or wait for it first."
+                )
+            restore = task.amendment_restore
+            if not isinstance(restore, dict):
+                raise LocalWorkflowError(
+                    f"{task.id} has no unapproved amendment to withdraw."
+                )
+            if task.approval is not None:
+                raise LocalWorkflowError(
+                    f"{task.id} amendment has already been approved and cannot be withdrawn."
+                )
+            if isinstance(task.publication, dict) and (
+                task.publication.get("stage") == "publishing"
+            ):
+                raise LocalWorkflowError(
+                    f"finish or reconcile pending publication before withdrawing {task.id} amendment"
+                )
+            records = {
+                phase: self.lifecycle.record(task.number, phase) for phase in Phase
+            }
+            branch_sha = self.workspace.branch_sha(task.branch)
+            if task.spec_sha is None and branch_sha != task.candidate_sha:
+                raise LocalWorkflowError(
+                    f"{task.id} branch moved before amendment Spec was recorded; "
+                    f"run 'machinist retry {task.id} --phase spec' or inspect "
+                    f"'{task.branch}' before withdrawing."
+                )
+            if task.spec_sha is not None and branch_sha != task.spec_sha:
+                raise LocalWorkflowError(
+                    f"candidate branch changed since amendment Spec for {task.id}; "
+                    f"run 'git log --oneline {task.branch}' or "
+                    f"'machinist retry {task.id} --phase spec' to inspect before withdrawing."
+                )
+            if not self.is_amendment_withdrawable(
+                task,
+                records=records,
+                claim_held=False,
+                branch_sha=branch_sha,
+            ):
+                raise LocalWorkflowError(
+                    f"{task.id} cannot withdraw this amendment because the prior "
+                    "reviewed candidate Evidence no longer matches."
+                )
+            restore_spec_sha = restore["spec_sha"]
+            candidate_sha = task.candidate_sha
+            assert isinstance(restore_spec_sha, str) and isinstance(candidate_sha, str)
+            spec_record = records[Phase.SPEC]
+            needs_spec_restore = (
+                spec_record is None
+                or spec_record.status is not RunStatus.SUCCEEDED
+                or spec_record.evidence.get("spec_sha") != restore_spec_sha
+            )
+            if needs_spec_restore and not any(
+                item.status is RunStatus.SUCCEEDED
+                and item.evidence.get("spec_sha") == restore_spec_sha
+                for item in self.lifecycle.history(task.number, Phase.SPEC)
+            ):
+                raise LocalWorkflowError(
+                    f"{task.id} cannot restore prior Spec attempt {restore_spec_sha[:12]}; "
+                    f"run 'machinist retry {task.id} --phase spec' instead."
+                )
+            if task.spec_sha is not None and task.spec_sha != candidate_sha:
+                try:
+                    self.workspace.reset_branch_cas(
+                        task.branch,
+                        new_sha=candidate_sha,
+                        expected_sha=task.spec_sha,
+                    )
+                except WorkspaceError as exc:
+                    raise LocalWorkflowError(
+                        f"candidate branch changed since amendment Spec: {exc}"
+                    ) from exc
+            if needs_spec_restore:
+                self.lifecycle.restore_succeeded_attempt(
+                    task.number,
+                    Phase.SPEC,
+                    spec_sha=restore_spec_sha,
+                    reason="amendment withdrawn",
+                )
+            restored = self.store.update(
+                task,
+                spec_sha=restore_spec_sha,
+                spec_base_sha=restore.get("spec_base_sha"),
+                approval=copy.deepcopy(restore.get("approval")),
+                review_report=copy.deepcopy(restore.get("review_report")),
+                risk_report=copy.deepcopy(restore.get("risk_report")),
+                rework=copy.deepcopy(restore.get("rework")),
+                feedback=restore.get("feedback"),
+                integration=None,
+                amendment_restore=None,
+            )
+            self.cancellation.clear(task.number)
+            self._sync_task_ledger(restored)
+            restored_status = self.status(restored.id)
+            return {
+                "schema_version": 1,
+                "task_id": restored.id,
+                "withdrawn": True,
+                "restored_state": restored_status["state"],
+                "spec_sha": restored.spec_sha,
+                "candidate_sha": restored.candidate_sha,
+            }
 
     def retry(
         self,
@@ -744,6 +919,7 @@ class LocalWorkflow:
         onto_head: bool = False,
     ) -> LocalTask:
         with self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
             if onto_head:
                 if phase is not Phase.EXECUTE:
                     raise LocalWorkflowError(
@@ -888,6 +1064,7 @@ class LocalWorkflow:
             else IntegrationLock(self.repo_root).acquire(task_id=str(task_id))
         )
         with lock_ctx, self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
             candidate = ready_candidate(task, self.workspace, self.lifecycle)
             effective_base = effective_base_sha(task)
             risk = evaluate_git_risk(
@@ -1035,7 +1212,7 @@ class LocalWorkflow:
             raise LocalWorkflowError(
                 f"{task.id} rebase conflicted on: {listed}. Base checkout left "
                 f"untouched. Re-implement onto current HEAD with: "
-                f"machinist retry --task {task.id} --phase execute --onto-head"
+                f"machinist retry {task.id} --phase execute --onto-head"
             ) from exc
         except IntegrationGateFailedError as exc:
             task = self.store.update(
@@ -1055,7 +1232,7 @@ class LocalWorkflow:
             raise LocalWorkflowError(
                 f"{task.id}: {exc}. Base checkout left untouched. Re-implement "
                 f"onto current HEAD with: "
-                f"machinist retry --task {task.id} --phase execute --onto-head"
+                f"machinist retry {task.id} --phase execute --onto-head"
             ) from exc
 
         rebased_risk = evaluate_git_risk(
@@ -1224,7 +1401,7 @@ class LocalWorkflow:
         if pending is not None:
             raise LocalWorkflowError(
                 f"{task.id} has a pending cancellation: {pending.reason}. Clear it "
-                f"first with machinist cancel --task {task.id} --clear"
+                f"first with machinist cancel {task.id} --clear"
             )
 
     def _base_unmoved(self, task: LocalTask) -> bool:
@@ -1244,6 +1421,100 @@ class LocalWorkflow:
             "the current base: machinist start OBJECTIVE"
         )
 
+    def abandon(
+        self,
+        task_id: str | int,
+        *,
+        reason: str | None = None,
+        clean: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Mark a local Task terminally abandoned without deleting Git branches."""
+        if force and not clean:
+            raise LocalWorkflowError("--force requires --clean")
+        normalized_reason: str | None = None
+        if reason is not None:
+            if "\x00" in reason:
+                raise LocalWorkflowError(
+                    "abandonment reason must not contain NUL bytes"
+                )
+            trimmed = reason.strip()
+            if len(trimmed) > 500:
+                raise LocalWorkflowError(
+                    "abandonment reason must be at most 500 characters"
+                )
+            normalized_reason = trimmed or None
+        with self.store.claim(task_id) as task:
+            if self.lifecycle.claim_held(task.number):
+                raise LocalWorkflowError(
+                    f"Task {task.id} has an active Claim; cancel or wait for it first."
+                )
+            if isinstance(task.abandoned, dict):
+                raise LocalWorkflowError(f"Task {task.id} is already abandoned.")
+            records = {
+                phase: self.lifecycle.record(task.number, phase) for phase in Phase
+            }
+            decision = classify_local_task(task, records=records, claim_held=False)
+            if decision.state == "integrated":
+                raise LocalWorkflowError(
+                    f"Task {task.id} is already integrated and cannot be abandoned."
+                )
+            if (
+                isinstance(task.publication, dict)
+                and task.publication.get("stage") == "publishing"
+            ):
+                raise LocalWorkflowError(
+                    f"Task {task.id} has a publication in flight; finish or reconcile "
+                    "it before abandoning."
+                )
+            if isinstance(task.integration, dict) and task.integration.get(
+                "status"
+            ) not in {"needs_rebase", "integration_gate_failed"}:
+                raise LocalWorkflowError(
+                    f"Task {task.id} has an integration in progress or already recorded; "
+                    "reconcile it before abandoning."
+                )
+            if task.candidate_sha and (
+                self.workspace.branch_sha(task.base_branch) == task.candidate_sha
+                or self.workspace.is_ancestor(
+                    task.candidate_sha, f"refs/heads/{task.base_branch}"
+                )
+            ):
+                raise LocalWorkflowError(
+                    f"Task {task.id} candidate is already on {task.base_branch} "
+                    "and cannot be abandoned."
+                )
+            workshops: list[Path] = []
+            if clean:
+                workshops = self.workspace.list_task_workspaces(task.number)
+                for ws in workshops:
+                    self.workspace.check_removable_workspace(ws, force=force)
+            abandoned_at = datetime.now(UTC).isoformat()
+            abandoned_record = {
+                "abandoned_at": abandoned_at,
+                "previous_state": decision.state,
+                "reason": normalized_reason,
+            }
+            task = self.store.update(
+                task, abandoned=abandoned_record, amendment_restore=None
+            )
+            self.cancellation.clear(task.number)
+            self._sync_task_ledger(task, completed_at=abandoned_at)
+            cleaned: list[str] = []
+            for ws in workshops:
+                self.workspace.remove_workspace(ws, force=force)
+                cleaned.append(str(ws))
+            return {
+                "schema_version": 1,
+                "task_id": task.id,
+                "state": "abandoned",
+                "previous_state": decision.state,
+                "reason": normalized_reason,
+                "abandoned_at": abandoned_at,
+                "cleaned_workshops": cleaned,
+                "branch_preserved": task.branch,
+            }
+
     def cancel(
         self,
         task_id: str | int,
@@ -1253,6 +1524,7 @@ class LocalWorkflow:
     ) -> object:
         # Cancellation must remain available while the foreground operation Claim is held.
         task = self.store.get(task_id)
+        self._refuse_abandoned(task)
         return (
             self.cancellation.clear(task.number)
             if clear
@@ -1286,16 +1558,31 @@ class LocalWorkflow:
             claim_held=claim_held,
         )
         expected_ref = task.candidate_sha if self._executed(task) else task.spec_sha
-        if (
+        check_branch = decision.state in {
+            "awaiting approval",
+            "approved",
+            "ready to integrate",
+        } and bool(expected_ref)
+        check_withdraw = task.abandoned is None and isinstance(
+            task.amendment_restore, dict
+        )
+        branch_sha = (
+            self.workspace.branch_sha(task.branch)
+            if check_branch or check_withdraw
+            else None
+        )
+        if check_branch and branch_sha != expected_ref:
             # An integrated Task's change lives on its base branch, so a later
             # edit or deletion of the Task branch does not undo the outcome.
-            decision.state in {"awaiting approval", "approved", "ready to integrate"}
-            and expected_ref
-            and self.workspace.branch_sha(task.branch) != expected_ref
-        ):
             decision = LocalTransitionDecision(
                 "candidate changed", f"git log --oneline {task.branch}"
             )
+        amendment_withdrawable = self.is_amendment_withdrawable(
+            task,
+            records=records,
+            claim_held=claim_held,
+            branch_sha=branch_sha,
+        )
         spec = (
             self.workspace.read_at_commit(
                 task.spec_sha,
@@ -1338,6 +1625,10 @@ class LocalWorkflow:
             "report": str(self.store.report_path(task)) if task.review_report else None,
             "publication": task.publication,
             "integration": task.integration,
+            "abandoned": dict(task.abandoned)
+            if isinstance(task.abandoned, dict)
+            else None,
+            "amendment_withdrawable": amendment_withdrawable,
             "error": failure.error if failure else None,
             "log_dir": str(
                 self.lifecycle.attempt_log_directory(

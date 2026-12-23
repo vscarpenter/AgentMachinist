@@ -15,7 +15,12 @@ from urllib.parse import urlsplit
 import click
 
 from machinist.cancellation import CancellationError
-from machinist.config import ConfigError, MachinistConfig, NotificationEvent
+from machinist.config import (
+    ConfigError,
+    MachinistConfig,
+    NotificationEvent,
+    harness_identifier,
+)
 from machinist.criteria import format_criteria_checklist
 from machinist.diagnostics import describe_hidden_characters, hidden_characters
 from machinist.forge import (
@@ -36,13 +41,16 @@ from machinist.kaizen import (
     load_kaizen_entries,
 )
 from machinist.lifecycle import LifecycleError, Phase, TaskLifecycle
+from machinist.local_config_cli import LOCAL_CONFIG_CHANGE_NOTICE
 from machinist.local_setup import (
     AGENTS_FILE,
+    apply_model_override,
     ensure_local_config,
     find_repository_root,
     load_local_config,
     resolve_local_config,
     retry_local_config,
+    setup_local_config,
 )
 from machinist.local_tasks import LocalTaskError, LocalTaskStore
 from machinist.local_workflow import LocalWorkflow, LocalWorkflowError
@@ -51,6 +59,7 @@ from machinist.notify import notify_event
 from machinist.phases.execute import ExecutePhaseError
 from machinist.phases.local import LocalPhaseError
 from machinist.phases.review import ReviewPhaseError
+from machinist.portfolio import partition_abandoned_tasks
 from machinist.process import ProcessSupervisionError
 from machinist.publication import PublicationError, origin_target, publish_task
 from machinist.risk import format_risk_banner
@@ -195,6 +204,7 @@ def _render_status(
         "awaiting review": "Checks complete. A separate Review is still required.",
         "ready to integrate": "Change ready for your review and acceptance.",
         "integrated": "Change accepted into your local project.",
+        "abandoned": "Task abandoned. History remains on disk.",
         "baseline failed": "Project checks failed before any model work.",
         "needs_human": "Automated rework stopped and requires human intervention.",
         "needs_rebase": "Rebase onto current base hit merge conflicts; base left untouched.",
@@ -267,6 +277,14 @@ def _render_status(
     cancellation = payload.get("cancellation")
     if cancellation:
         click.echo(f"Cancellation pending: {cancellation['reason']}")
+    abandoned = payload.get("abandoned")
+    if isinstance(abandoned, dict):
+        prev = abandoned.get("previous_state") or "unknown"
+        reason = abandoned.get("reason")
+        detail = f"from {prev}"
+        if isinstance(reason, str) and reason.strip():
+            detail += f" ({reason})"
+        click.echo(f"Abandoned: {detail}")
     if payload.get("error"):
         click.echo(f"Error: {payload['error']}")
     if payload.get("log_dir"):
@@ -297,7 +315,7 @@ def _render_status(
         click.echo(f"Next: machinist inspect {payload['id']}")
         click.echo(f"Accept after review: machinist integrate {payload['id']}")
         click.echo(
-            f"Request changes: machinist amend --task {payload['id']} --feedback 'Describe the change'"
+            f"Request changes: machinist amend {payload['id']} --feedback 'Describe the change'"
         )
     elif payload.get("next_action"):
         click.echo(f"Next: {payload['next_action']}")
@@ -531,6 +549,24 @@ def amend_local(task_id: str, feedback: str) -> None:
         _finish(workflow, task.id, show_spec=True)
 
 
+def withdraw_amend_local(task_id: str, *, as_json: bool = False) -> None:
+    validate_task_id(task_id)
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        workflow = _workflow(load_local_config(root), root, progress=not as_json)
+        receipt = workflow.withdraw_amendment(task_id)
+        if as_json:
+            click.echo(json.dumps(receipt, indent=2, sort_keys=True))
+            return
+        click.echo(
+            f"{receipt['task_id']}: amendment withdrawn; restored to "
+            f"{receipt['restored_state']}."
+        )
+        if receipt["candidate_sha"]:
+            click.echo(f"Candidate: {receipt['candidate_sha']}")
+        click.echo(f"Next: machinist inspect {receipt['task_id']}")
+
+
 @click.command("revise")
 @click.argument("task_id")
 @click.option("--feedback", help="Changes to make to the initial written plan.")
@@ -572,7 +608,7 @@ def cancel_local(task_id: str, reason: str, *, clear: bool) -> None:
             click.echo(
                 f"{task_id}: No Phase is running. The cancellation stays pending and "
                 "stops the next Phase at its first checkpoint. Clear it with: "
-                f"machinist cancel --task {task_id} --clear"
+                f"machinist cancel {task_id} --clear"
             )
 
 
@@ -586,7 +622,12 @@ def has_local_configuration() -> bool:
 
 
 def local_status(
-    task_id: str | None, *, as_json: bool, watch: bool = False, interval: float = 2.0
+    task_id: str | None,
+    *,
+    as_json: bool,
+    watch: bool = False,
+    interval: float = 2.0,
+    include_abandoned: bool = False,
 ) -> None:
     if task_id is not None:
         validate_task_id(task_id)
@@ -617,8 +658,16 @@ def local_status(
                     elif as_json:
                         click.echo(json.dumps(payload, indent=2, sort_keys=True))
                     elif snapshots:
-                        for snapshot in snapshots:
+                        visible, hidden = partition_abandoned_tasks(
+                            snapshots, include_abandoned=include_abandoned
+                        )
+                        for snapshot in visible:
                             _render_status(snapshot)
+                        if hidden:
+                            click.echo(
+                                f"{hidden} abandoned Task(s) hidden. "
+                                "Run 'machinist status --include-abandoned' to include them."
+                            )
                     else:
                         click.echo(
                             "No local Tasks. Start one with machinist start OBJECTIVE."
@@ -673,10 +722,102 @@ def parse_issue_url(
     return resolved_provider, repository, bound_host, int(match.group(2))
 
 
+@click.command("setup")
+@click.option(
+    "--local",
+    "local_mode",
+    is_flag=True,
+    help="Create or validate saved settings for local Tasks.",
+)
+@click.option(
+    "--harness",
+    "harness_name",
+    type=HarnessChoice(),
+    help=(
+        f"Use an installed full-pipeline Harness: {BUILT_IN_HARNESSES}, "
+        "or an installed plugin."
+    ),
+)
+@click.option(
+    "--test-cmd",
+    help="Required verification command for this local repository.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def setup_command(
+    local_mode: bool,
+    harness_name: str | None,
+    test_cmd: str | None,
+    as_json: bool,
+) -> None:
+    """Configure repository-local settings before starting the first Task."""
+    if not local_mode:
+        raise click.UsageError(
+            "pass --local to configure local Tasks ('machinist setup --local'), "
+            "or run 'machinist init' for GitHub Actions"
+        )
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        result = setup_local_config(
+            root, harness_name=harness_name, test_command=test_cmd
+        )
+        if as_json:
+            payload = {
+                "schema_version": 1,
+                "workflow": "local",
+                "created": result.created,
+                "updated": result.updated,
+                "path": str(result.path),
+                "configuration": {
+                    "workflow": "local",
+                    "source": "saved",
+                    "path": str(result.path),
+                    "changes_apply": LOCAL_CONFIG_CHANGE_NOTICE,
+                },
+                **result.config.effective_projection(),
+            }
+            click.echo(json.dumps(payload, indent=2, sort_keys=True))
+            return
+        status_label = (
+            "Created" if result.created else "Updated" if result.updated else "Verified"
+        )
+        phase_harnesses = {
+            phase: harness_identifier(result.config.harness_for(phase).name)
+            for phase in ("spec", "execute", "review")
+        }
+        gates = [
+            gate
+            for gate in result.config.resolved_verification_gates()
+            if gate.required
+        ]
+        gate_summary = ", ".join(f"{gate.name} ({gate.command})" for gate in gates)
+        click.echo(f"{status_label} local configuration: {result.path}")
+        if len(set(phase_harnesses.values())) == 1:
+            click.echo(f"Harness: {phase_harnesses['execute']}")
+        else:
+            click.echo(
+                "Harnesses: "
+                + ", ".join(
+                    f"{phase}={name}" for phase, name in phase_harnesses.items()
+                )
+            )
+        click.echo(f"Required gates: {gate_summary}")
+        click.echo("Next: machinist config show --local")
+        click.echo('Start a Task: machinist start "Describe your change"')
+
+
 @click.command("start")
 @click.argument("objective", required=False)
 @click.option(
+    "--body",
+    "body_text",
+    help="Inline UTF-8 task detail (mutually exclusive with --body-file and --from-issue).",
+)
+@click.option(
     "--body-file", help="Read task detail from a UTF-8 file, or '-' for stdin."
+)
+@click.option(
+    "--model",
+    help="Use this model for the initial Spec run only; not saved to config.yaml.",
 )
 @click.option(
     "--harness",
@@ -699,7 +840,9 @@ def parse_issue_url(
 @click.option("--host", help="Expected host for issue import; must match its URL.")
 def start_command(
     objective: str | None,
+    body_text: str | None,
     body_file: str | None,
+    model: str | None,
     harness_name: str | None,
     test_cmd: str | None,
     from_issue: str | None,
@@ -707,10 +850,20 @@ def start_command(
     host: str | None,
 ) -> None:
     """Create a local Task, generate its Spec, and stop for exact-SHA Approval."""
-    if from_issue and (objective or body_file):
+    if body_text is not None and body_file is not None:
+        raise click.UsageError("--body and --body-file are mutually exclusive")
+    if from_issue and (objective or body_file or body_text is not None):
         raise click.UsageError(
-            "--from-issue cannot be combined with OBJECTIVE or --body-file"
+            "--from-issue cannot be combined with OBJECTIVE, --body, or --body-file"
         )
+    if body_text is not None and "\x00" in body_text:
+        raise click.UsageError("--body must not contain NUL bytes")
+    if model is not None:
+        if "\x00" in model:
+            raise click.UsageError("--model must not contain NUL bytes")
+        model = model.strip()
+        if not model:
+            raise click.UsageError("--model must be a non-empty string")
     if not from_issue and (provider or host):
         raise click.UsageError("--provider and --host require --from-issue")
     if not from_issue and (objective is None or not objective.strip()):
@@ -751,10 +904,21 @@ def start_command(
                 )
             else:
                 raise
+        if (
+            body_text is not None
+            and len(body_text) > config.limits.max_issue_body_chars
+        ):
+            raise click.UsageError(
+                f"--body exceeds {config.limits.max_issue_body_chars} characters"
+            )
+        if model is not None:
+            apply_model_override(config, model=model)
         _workflow(config, root).require_clean_base()
         config = ensure_local_config(
             root, harness_name=harness_name, test_command=test_cmd
         )
+        if model is not None:
+            config = apply_model_override(config, model=model)
         if first_setup:
             click.echo(
                 "Verification runs in an isolated Workshop. Include dependency setup "
@@ -765,11 +929,14 @@ def start_command(
                     f"Using {AGENTS_FILE} as instructions for every Phase. "
                     "Change it with machinist config set --local."
                 )
-        body = (
-            read_body_file(body_file, max_bytes=config.limits.max_issue_body_chars)
-            if body_file
-            else ""
-        )
+        if body_file is not None:
+            body = read_body_file(
+                body_file, max_bytes=config.limits.max_issue_body_chars
+            )
+        elif body_text is not None:
+            body = body_text
+        else:
+            body = ""
         _warn_hidden_text("objective", objective or "")
         _warn_hidden_text("Task body", body)
         workflow = _workflow(config, root)
@@ -1040,7 +1207,8 @@ def kaizen_group() -> None:
 
 
 @kaizen_group.command("add")
-@click.option("--task", "task_id", required=True, help="Local Task ID such as T1.")
+@click.argument("target", required=False)
+@click.option("--task", "task_id", help="Local Task ID such as T1.")
 @click.option(
     "--station",
     required=True,
@@ -1053,15 +1221,23 @@ def kaizen_group() -> None:
 )
 @click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
 def kaizen_add_command(
-    task_id: str, station: str, symptom: str, fix: str, as_json: bool
+    target: str | None,
+    task_id: str | None,
+    station: str,
+    symptom: str,
+    fix: str,
+    as_json: bool,
 ) -> None:
     """Append a dated entry to .machinist/kaizen.md without mutating the Git index."""
-    validate_task_id(task_id)
+    _, resolved = resolve_cli_target(target, task_id, allow_issue_number=False)
+    if resolved is None:
+        raise click.UsageError("provide a local Task ID (such as T1) or --task T1")
+    validate_task_id(resolved)
     with local_errors():
         root = find_repository_root(Path.cwd())
         path, entry = append_kaizen_entry(
             root,
-            task_id=task_id,
+            task_id=resolved,
             station=station,
             symptom=symptom,
             fix=fix,
@@ -1179,13 +1355,67 @@ def kaizen_list_command(status_filter: str, as_json: bool) -> None:
             )
 
 
+@click.command("abandon")
+@click.argument("target", required=False)
+@click.option("--task", "task_id", help="Local Task ID such as T1.")
+@click.option(
+    "--reason", help="Optional reason for abandoning this Task (max 500 chars)."
+)
+@click.option(
+    "--clean",
+    is_flag=True,
+    help="Remove retained Workshop directories for this Task after safety checks.",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="With --clean, allow removing dirty or unretained Workshops.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def abandon_command(
+    target: str | None,
+    task_id: str | None,
+    reason: str | None,
+    clean: bool,
+    force: bool,
+    as_json: bool,
+) -> None:
+    """Mark a local Task abandoned without deleting its Git branch or history."""
+    _, resolved = resolve_cli_target(target, task_id, allow_issue_number=False)
+    if resolved is None:
+        raise click.UsageError("provide a local Task ID (such as T1) or --task T1")
+    validate_task_id(resolved)
+    if force and not clean:
+        raise click.UsageError("--force requires --clean")
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        workflow = _workflow(load_local_config(root), root, progress=not as_json)
+        receipt = workflow.abandon(resolved, reason=reason, clean=clean, force=force)
+        if as_json:
+            click.echo(json.dumps(receipt, indent=2, sort_keys=True))
+            return
+        click.echo(
+            f"{receipt['task_id']}: abandoned (was {receipt['previous_state']})."
+        )
+        if receipt["reason"]:
+            click.echo(f"Reason: {receipt['reason']}")
+        if receipt["cleaned_workshops"]:
+            click.echo(
+                f"Removed {len(receipt['cleaned_workshops'])} retained Workshop(s)."
+            )
+        if receipt["branch_preserved"]:
+            click.echo(f"Preserved Git branch: {receipt['branch_preserved']}")
+
+
 def register_local_commands(group: click.Group) -> None:
     for command in (
+        setup_command,
         start_command,
         revise_command,
         continue_command,
         integrate_command,
         publish_command,
+        abandon_command,
         stats_command,
         kaizen_group,
     ):

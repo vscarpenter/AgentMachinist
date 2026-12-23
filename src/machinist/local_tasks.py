@@ -74,6 +74,8 @@ class LocalTask:
     feedback: str | None = None
     spec_base_sha: str | None = None
     onto_base_sha: str | None = None
+    abandoned: dict[str, Any] | None = None
+    amendment_restore: dict[str, Any] | None = None
 
     @property
     def id(self) -> str:
@@ -86,7 +88,9 @@ def effective_base_sha(task: LocalTask) -> str:
 
 
 _TASK_FIELDS = frozenset(field.name for field in fields(LocalTask))
-_OPTIONAL_COMPAT_FIELDS = frozenset({"risk_report", "rework", "onto_base_sha"})
+_OPTIONAL_COMPAT_FIELDS = frozenset(
+    {"risk_report", "rework", "onto_base_sha", "abandoned", "amendment_restore"}
+)
 _IMMUTABLE_FIELDS = frozenset(
     {
         "number",
@@ -507,7 +511,84 @@ def _validate_task(task: LocalTask) -> None:
         value = getattr(task, name)
         if value is not None and not isinstance(value, dict):
             raise LocalTaskError(f"local Task {name} must be a JSON object")
+    if task.abandoned is not None:
+        _validate_abandoned(task.abandoned)
+    if task.amendment_restore is not None:
+        _validate_amendment_restore(task.amendment_restore)
     _encode({name: getattr(task, name) for name in _TASK_FIELDS})
+
+
+def _validate_abandoned(value: Any) -> None:
+    if not isinstance(value, dict):
+        raise LocalTaskError("local Task abandoned must be a JSON object")
+    allowed_keys = {"abandoned_at", "previous_state", "reason"}
+    required_keys = {"abandoned_at", "previous_state"}
+    if not (required_keys <= set(value) <= allowed_keys):
+        raise LocalTaskError("invalid local Task abandoned fields")
+    abandoned_at = value.get("abandoned_at")
+    try:
+        if (
+            not isinstance(abandoned_at, str)
+            or datetime.fromisoformat(abandoned_at).utcoffset() is None
+        ):
+            raise ValueError("timezone missing")
+    except ValueError as exc:
+        raise LocalTaskError("invalid local Task abandoned_at timestamp") from exc
+    previous_state = value.get("previous_state")
+    if (
+        not isinstance(previous_state, str)
+        or not previous_state.strip()
+        or "\x00" in previous_state
+    ):
+        raise LocalTaskError(
+            "local Task abandoned previous_state must be nonempty text"
+        )
+    reason = value.get("reason")
+    if reason is not None and (
+        not isinstance(reason, str) or "\x00" in reason or len(reason) > 500
+    ):
+        raise LocalTaskError(
+            "local Task abandoned reason must be text of at most 500 characters"
+        )
+
+
+_AMENDMENT_RESTORE_KEYS = frozenset(
+    {
+        "spec_sha",
+        "candidate_sha",
+        "spec_base_sha",
+        "approval",
+        "review_report",
+        "risk_report",
+        "rework",
+        "feedback",
+    }
+)
+
+
+def _validate_amendment_restore(value: Any) -> None:
+    if not isinstance(value, dict):
+        raise LocalTaskError("local Task amendment_restore must be a JSON object")
+    required_keys = {"spec_sha", "candidate_sha"}
+    if not (required_keys <= set(value) <= _AMENDMENT_RESTORE_KEYS):
+        raise LocalTaskError("invalid local Task amendment_restore fields")
+    for sha_key in ("spec_sha", "candidate_sha", "spec_base_sha"):
+        sha_val = value.get(sha_key)
+        if sha_val is None and sha_key == "spec_base_sha":
+            continue
+        if not isinstance(sha_val, str) or _SHA.fullmatch(sha_val) is None:
+            raise LocalTaskError(
+                f"local Task amendment_restore {sha_key} must be a full 40-character SHA"
+            )
+    for dict_key in ("approval", "review_report", "risk_report", "rework"):
+        item = value.get(dict_key)
+        if item is not None and not isinstance(item, dict):
+            raise LocalTaskError(
+                f"local Task amendment_restore {dict_key} must be a JSON object"
+            )
+    feedback = value.get("feedback")
+    if feedback is not None and not isinstance(feedback, str):
+        raise LocalTaskError("local Task amendment_restore feedback must be text")
 
 
 def _copy_object(value: dict[str, Any] | None, name: str) -> dict[str, Any] | None:

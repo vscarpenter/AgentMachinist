@@ -12,6 +12,7 @@ from machinist.harness import HarnessRegistry
 from machinist.harness.codex import Codex
 from machinist.harness.goose import Goose
 from machinist.local_setup import (
+    apply_model_override,
     detect_test_command,
     ensure_local_config,
     find_repository_root,
@@ -675,6 +676,32 @@ def test_retry_config_model_replaces_phase_models(repo):
     assert config.harness_for("execute").timeout_minutes == 45
 
 
+def test_apply_model_override_updates_spec_without_mutating_input(repo):
+    (repo / "machinist.yaml").write_text(
+        "harness:\n  name: local-plugin\n  model: shared-model\n"
+        "  spec:\n    name: local-plugin\n    model: spec-model\n"
+        "    timeout_minutes: 20\n"
+        "  execute:\n    name: local-plugin\n    model: execute-model\n"
+        "  review:\n    name: local-plugin\n    model: review-model\n"
+    )
+    saved = ensure_local_config(repo, test_command="pytest")
+    before = local_path(repo).read_bytes()
+
+    overridden = apply_model_override(saved, model="  gpt-5-mini  ")
+
+    assert overridden.harness.model == "gpt-5-mini"
+    assert overridden.harness_for("spec").model == "gpt-5-mini"
+    assert overridden.harness_for("spec").spec_timeout_minutes == 20
+    assert overridden.harness_for("execute").model == "execute-model"
+    assert overridden.harness_for("review").model == "review-model"
+    assert saved.harness.model == "shared-model"
+    assert saved.harness_for("spec").model == "spec-model"
+    assert local_path(repo).read_bytes() == before
+
+    with pytest.raises(ConfigError, match="non-empty"):
+        apply_model_override(saved, model="   ")
+
+
 @pytest.mark.parametrize(
     "name, message",
     [
@@ -742,3 +769,102 @@ def test_saved_settings_never_gain_an_agents_file_later(repo):
     config = ensure_local_config(repo)
 
     assert config.instructions.execute.paths == []
+
+
+def test_setup_local_config_creates_then_preserves_idempotently(repo):
+    from machinist.local_setup import SetupLocalResult, setup_local_config
+    from machinist.local_tasks import LocalTaskStore
+
+    created = setup_local_config(repo, test_command="pytest")
+    assert isinstance(created, SetupLocalResult)
+    assert created.created is True
+    assert created.updated is False
+    assert created.path == local_path(repo)
+    assert created.config.tests.command == "pytest"
+    assert "/.machinist/runs/" in (repo / ".git/info/exclude").read_text()
+
+    before = local_path(repo).read_bytes()
+    before_stat = local_path(repo).stat()
+    preserved = setup_local_config(repo)
+    assert preserved.created is False
+    assert preserved.updated is False
+    assert preserved.path == local_path(repo)
+    assert preserved.config == created.config
+    assert local_path(repo).read_bytes() == before
+    assert (
+        local_path(repo).stat().st_ino,
+        local_path(repo).stat().st_mtime_ns,
+    ) == (before_stat.st_ino, before_stat.st_mtime_ns)
+
+    matching = setup_local_config(repo, test_command="pytest")
+    assert matching.created is False
+    assert matching.updated is False
+    assert local_path(repo).read_bytes() == before
+    assert (
+        local_path(repo).stat().st_ino,
+        local_path(repo).stat().st_mtime_ns,
+    ) == (before_stat.st_ino, before_stat.st_mtime_ns)
+
+    updated = setup_local_config(repo, test_command="pytest -q")
+    assert updated.created is False
+    assert updated.updated is True
+    assert updated.path == local_path(repo)
+    assert updated.config.tests.command == "pytest -q"
+    assert "pytest -q" in local_path(repo).read_text()
+
+    LocalTaskStore(repo).create("Intent", "Detailed intent", "main", "a" * 40, "agent/")
+    after_update = local_path(repo).read_bytes()
+    with pytest.raises(ConfigError) as error:
+        setup_local_config(repo, test_command="other")
+    assert str(local_path(repo)) in str(error.value)
+    assert "machinist config set --local" in str(error.value)
+    assert local_path(repo).read_bytes() == after_update
+
+
+def test_missing_local_config_errors_mention_setup_local_and_start(repo):
+    from machinist.local_config_cli import validate_local_config
+
+    with pytest.raises(ConfigError) as error:
+        load_local_config(repo)
+    assert "machinist setup --local" in str(error.value)
+    assert "machinist start <task>" in str(error.value)
+
+    validation = validate_local_config(repo)
+    assert not validation.ok
+    assert validation.error is not None
+    assert "machinist setup --local" in validation.error.message
+    assert "machinist start <task>" in validation.error.message
+
+
+def test_setup_local_config_reresolves_under_lock_after_concurrent_change(
+    repo, monkeypatch
+):
+    from machinist import local_setup
+
+    (repo / "machinist.yaml").write_text(
+        "harness:\n  name: local-plugin\n  model: initial-model\n"
+    )
+    local_setup.setup_local_config(repo, test_command="pytest")
+
+    original_open = local_setup.open_regular_file
+    raced = False
+
+    def simulate_concurrent_update(path, **kwargs):
+        nonlocal raced
+        if not raced and path.name == "setup.lock":
+            raced = True
+            (repo / "machinist.yaml").write_text(
+                "harness:\n  name: local-plugin\n  model: concurrent-model\n"
+            )
+        return original_open(path, **kwargs)
+
+    monkeypatch.setattr(local_setup, "open_regular_file", simulate_concurrent_update)
+
+    result = local_setup.setup_local_config(repo, test_command="pytest -q")
+
+    assert raced is True
+    assert result.created is False
+    assert result.updated is True
+    assert result.config.harness.model == "concurrent-model"
+    assert load_local_config(repo).harness.model == "concurrent-model"
+    assert load_local_config(repo).tests.command == "pytest -q"

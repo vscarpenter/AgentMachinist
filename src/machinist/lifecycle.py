@@ -492,6 +492,44 @@ class TaskLifecycle:
             self._persist(abandoned, event="abandoned")
             return abandoned
 
+    def restore_succeeded_attempt(
+        self, issue: int, phase: Phase, *, spec_sha: str, reason: str
+    ) -> RunRecord:
+        """Restore a prior succeeded projection without creating a synthetic attempt."""
+        reason = reason.strip()
+        if not reason:
+            raise LifecycleError("a restoration reason is required")
+
+        with self._hold_claim(issue):
+            prior = next(
+                (
+                    item
+                    for item in reversed(self.history(issue, phase))
+                    if item.status is RunStatus.SUCCEEDED
+                    and item.evidence.get("spec_sha") == spec_sha
+                ),
+                None,
+            )
+            if prior is None:
+                raise LifecycleError(
+                    f"no succeeded {phase.value} attempt exists for issue #{issue} "
+                    f"with spec {spec_sha}"
+                )
+            self._ensure_journal(prior)
+            self._append_event(
+                prior,
+                event="restored",
+                timestamp=_now(),
+                extra={
+                    "phase": phase.value,
+                    "attempt": prior.attempt,
+                    "reason": reason,
+                    "spec_sha": spec_sha,
+                },
+            )
+            self._write_projection(prior)
+            return prior
+
     def record(self, issue: int, phase: Phase | None = None) -> RunRecord | None:
         """Return the compatible current projection for a Task Phase."""
         self._ensure_runs(create=False)
@@ -859,7 +897,14 @@ class TaskLifecycle:
         except (LifecycleError, OSError, TypeError, ValueError) as exc:
             original.add_note(f"could not persist terminal Task Run state: {exc}")
 
-    def _append_event(self, record: RunRecord, *, event: str) -> None:
+    def _append_event(
+        self,
+        record: RunRecord,
+        *,
+        event: str,
+        timestamp: str | None = None,
+        extra: Mapping[str, Any] | None = None,
+    ) -> None:
         path = self._journal_path(record)
         try:
             self._runtime.subdirectory(
@@ -869,12 +914,20 @@ class TaskLifecycle:
             )
         except RuntimePathError as exc:
             raise LifecycleError(f"unsafe Task Run history path: {exc}") from exc
-        payload = {
+        payload: dict[str, Any] = {
             "schema_version": _SCHEMA_VERSION,
             "event": event,
-            "timestamp": record.updated_at,
+            "timestamp": record.updated_at if timestamp is None else timestamp,
             "record": _record_payload(record),
         }
+        if extra:
+            reserved = set(extra) & set(payload)
+            if reserved:
+                names = ", ".join(sorted(reserved))
+                raise LifecycleError(
+                    f"reserved journal envelope field(s) cannot be overridden: {names}"
+                )
+            payload.update(extra)
         serialized = (
             json.dumps(payload, allow_nan=False, separators=(",", ":"), sort_keys=True)
             + "\n"
