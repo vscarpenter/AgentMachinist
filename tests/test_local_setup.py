@@ -12,6 +12,7 @@ from machinist.harness import HarnessRegistry
 from machinist.harness.codex import Codex
 from machinist.harness.goose import Goose
 from machinist.local_setup import (
+    apply_model_override,
     detect_test_command,
     ensure_local_config,
     find_repository_root,
@@ -673,6 +674,32 @@ def test_retry_config_model_replaces_phase_models(repo):
         for phase in ("spec", "execute", "review")
     )
     assert config.harness_for("execute").timeout_minutes == 45
+
+
+def test_apply_model_override_updates_spec_without_mutating_input(repo):
+    (repo / "machinist.yaml").write_text(
+        "harness:\n  name: local-plugin\n  model: shared-model\n"
+        "  spec:\n    name: local-plugin\n    model: spec-model\n"
+        "    timeout_minutes: 20\n"
+        "  execute:\n    name: local-plugin\n    model: execute-model\n"
+        "  review:\n    name: local-plugin\n    model: review-model\n"
+    )
+    saved = ensure_local_config(repo, test_command="pytest")
+    before = local_path(repo).read_bytes()
+
+    overridden = apply_model_override(saved, model="  gpt-5-mini  ")
+
+    assert overridden.harness.model == "gpt-5-mini"
+    assert overridden.harness_for("spec").model == "gpt-5-mini"
+    assert overridden.harness_for("spec").spec_timeout_minutes == 20
+    assert overridden.harness_for("execute").model == "execute-model"
+    assert overridden.harness_for("review").model == "review-model"
+    assert saved.harness.model == "shared-model"
+    assert saved.harness_for("spec").model == "spec-model"
+    assert local_path(repo).read_bytes() == before
+
+    with pytest.raises(ConfigError, match="non-empty"):
+        apply_model_override(saved, model="   ")
 
 
 @pytest.mark.parametrize(

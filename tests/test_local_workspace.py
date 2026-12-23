@@ -815,3 +815,54 @@ def test_reset_branch_cas_updates_only_matching_expected_sha(local_repo, tmp_pat
     # Refuse resetting the currently checked-out branch.
     with pytest.raises(WorkspaceError, match="checked out"):
         ws.reset_branch_cas("main", new_sha=candidate, expected_sha=base)
+
+
+@pytest.mark.parametrize("prefix", ["agent/", "feat.v1/"])
+def test_list_and_delete_task_rework_branches_strictly_scoped(
+    local_repo, tmp_path, prefix
+):
+    cfg = WorkspaceConfig(root=tmp_path / "workshops", branch_prefix=prefix)
+    ws = LocalWorkspace(local_repo, cfg)
+    base = git(local_repo, "rev-parse", "HEAD")
+    normalized = prefix if prefix.endswith("/") else f"{prefix}/"
+
+    for suffix in (
+        "task-1",
+        "T1-r1",
+        "T1-r2",
+        "T1-r10",
+        "T1-r0",
+        "T1-r01",
+        "T10-r1",
+        "T1-r1-extra",
+        "T2-r1",
+    ):
+        git(local_repo, "branch", f"{normalized}{suffix}", base)
+
+    assert ws.list_task_rework_branches("T1") == [
+        f"{normalized}T1-r1",
+        f"{normalized}T1-r2",
+        f"{normalized}T1-r10",
+    ]
+
+    with pytest.raises(WorkspaceError, match="non-rework"):
+        ws.delete_rework_branch(f"{normalized}task-1", task_id="T1")
+    with pytest.raises(WorkspaceError, match="non-rework"):
+        ws.delete_rework_branch(f"{normalized}T2-r1", task_id="T1")
+    with pytest.raises(WorkspaceError, match="non-rework"):
+        ws.delete_rework_branch(f"{normalized}T1-r0", task_id="T1")
+
+    git(local_repo, "checkout", f"{normalized}T1-r2")
+    with pytest.raises(WorkspaceError, match="checked out"):
+        ws.delete_rework_branch(f"{normalized}T1-r2", task_id="T1")
+    git(local_repo, "checkout", "main")
+
+    ws.delete_rework_branch(f"{normalized}T1-r1", task_id="T1")
+    assert ws.branch_sha(f"{normalized}T1-r1") is None
+    assert ws.branch_sha(f"{normalized}task-1") == base
+    assert ws.branch_sha(f"{normalized}T1-r2") == base
+    assert ws.branch_sha(f"{normalized}T1-r10") == base
+    assert ws.branch_sha(f"{normalized}T2-r1") == base
+    assert ws.branch_sha(f"{normalized}T10-r1") == base
+    # Already-deleted valid ref is a no-op.
+    ws.delete_rework_branch(f"{normalized}T1-r1", task_id="T1")

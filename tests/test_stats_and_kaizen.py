@@ -930,3 +930,103 @@ def test_stats_counts_abandoned_tasks_without_skewing_evaluated_yield(
     payload = json.loads(res.output)
     assert payload["abandoned_tasks"] == 1
     assert payload["evaluated_tasks"] == 2
+
+
+def test_kaizen_add_accepts_positional_task_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    positional = runner.invoke(
+        main,
+        [
+            "kaizen",
+            "add",
+            "T1",
+            "--station",
+            "verify",
+            "--symptom",
+            "Flaky fixture",
+            "--fix",
+            "Pin random seed",
+            "--json",
+        ],
+    )
+    assert positional.exit_code == 0, positional.output
+    entry1 = json.loads(positional.output)["entry"]
+
+    flagged = runner.invoke(
+        main,
+        [
+            "kaizen",
+            "add",
+            "--task",
+            "T1",
+            "--station",
+            "verify",
+            "--symptom",
+            "Flaky fixture",
+            "--fix",
+            "Pin random seed",
+            "--json",
+        ],
+    )
+    assert flagged.exit_code == 0, flagged.output
+    entry2 = json.loads(flagged.output)["entry"]
+    assert {k: v for k, v in entry1.items() if k != "index"} == {
+        k: v for k, v in entry2.items() if k != "index"
+    }
+
+    for bad_args in (
+        [
+            "kaizen",
+            "add",
+            "T1",
+            "--task",
+            "T1",
+            "--station",
+            "verify",
+            "--symptom",
+            "s",
+            "--fix",
+            "f",
+        ],
+        [
+            "kaizen",
+            "add",
+            "T1",
+            "--task",
+            "T2",
+            "--station",
+            "verify",
+            "--symptom",
+            "s",
+            "--fix",
+            "f",
+        ],
+        [
+            "kaizen",
+            "add",
+            "--station",
+            "verify",
+            "--symptom",
+            "s",
+            "--fix",
+            "f",
+        ],
+        [
+            "kaizen",
+            "add",
+            "42",
+            "--station",
+            "verify",
+            "--symptom",
+            "s",
+            "--fix",
+            "f",
+        ],
+    ):
+        bad = runner.invoke(main, bad_args)
+        assert bad.exit_code == 2, (bad_args, bad.output)

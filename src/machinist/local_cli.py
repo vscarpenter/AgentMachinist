@@ -44,6 +44,7 @@ from machinist.lifecycle import LifecycleError, Phase, TaskLifecycle
 from machinist.local_config_cli import LOCAL_CONFIG_CHANGE_NOTICE
 from machinist.local_setup import (
     AGENTS_FILE,
+    apply_model_override,
     ensure_local_config,
     find_repository_root,
     load_local_config,
@@ -807,7 +808,16 @@ def setup_command(
 @click.command("start")
 @click.argument("objective", required=False)
 @click.option(
+    "--body",
+    "body_text",
+    help="Inline UTF-8 task detail (mutually exclusive with --body-file and --from-issue).",
+)
+@click.option(
     "--body-file", help="Read task detail from a UTF-8 file, or '-' for stdin."
+)
+@click.option(
+    "--model",
+    help="Use this model for the initial Spec run only; not saved to config.yaml.",
 )
 @click.option(
     "--harness",
@@ -830,7 +840,9 @@ def setup_command(
 @click.option("--host", help="Expected host for issue import; must match its URL.")
 def start_command(
     objective: str | None,
+    body_text: str | None,
     body_file: str | None,
+    model: str | None,
     harness_name: str | None,
     test_cmd: str | None,
     from_issue: str | None,
@@ -838,10 +850,18 @@ def start_command(
     host: str | None,
 ) -> None:
     """Create a local Task, generate its Spec, and stop for exact-SHA Approval."""
-    if from_issue and (objective or body_file):
+    if body_text is not None and body_file is not None:
+        raise click.UsageError("--body and --body-file are mutually exclusive")
+    if from_issue and (objective or body_file or body_text is not None):
         raise click.UsageError(
-            "--from-issue cannot be combined with OBJECTIVE or --body-file"
+            "--from-issue cannot be combined with OBJECTIVE, --body, or --body-file"
         )
+    if body_text is not None and "\x00" in body_text:
+        raise click.UsageError("--body must not contain NUL bytes")
+    if model is not None:
+        model = model.strip()
+        if not model:
+            raise click.UsageError("--model must be a non-empty string")
     if not from_issue and (provider or host):
         raise click.UsageError("--provider and --host require --from-issue")
     if not from_issue and (objective is None or not objective.strip()):
@@ -882,10 +902,21 @@ def start_command(
                 )
             else:
                 raise
+        if (
+            body_text is not None
+            and len(body_text) > config.limits.max_issue_body_chars
+        ):
+            raise click.UsageError(
+                f"--body exceeds {config.limits.max_issue_body_chars} characters"
+            )
+        if model is not None:
+            apply_model_override(config, model=model)
         _workflow(config, root).require_clean_base()
         config = ensure_local_config(
             root, harness_name=harness_name, test_command=test_cmd
         )
+        if model is not None:
+            config = apply_model_override(config, model=model)
         if first_setup:
             click.echo(
                 "Verification runs in an isolated Workshop. Include dependency setup "
@@ -896,11 +927,14 @@ def start_command(
                     f"Using {AGENTS_FILE} as instructions for every Phase. "
                     "Change it with machinist config set --local."
                 )
-        body = (
-            read_body_file(body_file, max_bytes=config.limits.max_issue_body_chars)
-            if body_file
-            else ""
-        )
+        if body_file is not None:
+            body = read_body_file(
+                body_file, max_bytes=config.limits.max_issue_body_chars
+            )
+        elif body_text is not None:
+            body = body_text
+        else:
+            body = ""
         _warn_hidden_text("objective", objective or "")
         _warn_hidden_text("Task body", body)
         workflow = _workflow(config, root)
@@ -1171,7 +1205,8 @@ def kaizen_group() -> None:
 
 
 @kaizen_group.command("add")
-@click.option("--task", "task_id", required=True, help="Local Task ID such as T1.")
+@click.argument("target", required=False)
+@click.option("--task", "task_id", help="Local Task ID such as T1.")
 @click.option(
     "--station",
     required=True,
@@ -1184,15 +1219,23 @@ def kaizen_group() -> None:
 )
 @click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
 def kaizen_add_command(
-    task_id: str, station: str, symptom: str, fix: str, as_json: bool
+    target: str | None,
+    task_id: str | None,
+    station: str,
+    symptom: str,
+    fix: str,
+    as_json: bool,
 ) -> None:
     """Append a dated entry to .machinist/kaizen.md without mutating the Git index."""
-    validate_task_id(task_id)
+    _, resolved = resolve_cli_target(target, task_id, allow_issue_number=False)
+    if resolved is None:
+        raise click.UsageError("provide a local Task ID (such as T1) or --task T1")
+    validate_task_id(resolved)
     with local_errors():
         root = find_repository_root(Path.cwd())
         path, entry = append_kaizen_entry(
             root,
-            task_id=task_id,
+            task_id=resolved,
             station=station,
             symptom=symptom,
             fix=fix,

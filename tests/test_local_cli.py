@@ -1632,6 +1632,7 @@ def test_clean_json_unconfigured_git_repo_vs_non_git_vs_removal(tmp_path, monkey
         "configured": False,
         "workspaces": [],
         "removed": [],
+        "prunable_round_branches": [],
     }
 
     plain = runner.invoke(main, ["clean"])
@@ -1686,6 +1687,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [expected_first, expected_second],
         "removed": [],
+        "prunable_round_branches": [],
     }
 
     claimed_task: set[int] = {1}
@@ -1702,6 +1704,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [{**expected_first, "claimed": True}, expected_second],
         "removed": [],
+        "prunable_round_branches": [],
     }
 
     refused_one = runner.invoke(main, ["clean", "T1", "--json", "--force"])
@@ -1727,6 +1730,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [expected_first],
         "removed": [expected_first],
+        "pruned_branches": [],
     }
     assert not first.exists()
     assert second.exists()
@@ -1739,6 +1743,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [],
         "removed": [],
+        "pruned_branches": [],
     }
 
     removed_all = runner.invoke(main, ["clean", "--all", "--json", "--force"])
@@ -1750,6 +1755,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [expected_second],
         "removed": [expected_second],
+        "pruned_branches": [],
     }
     assert not second.exists()
 
@@ -1761,6 +1767,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [],
         "removed": [],
+        "prunable_round_branches": [],
     }
 
     empty_remove = runner.invoke(main, ["clean", "--all", "--json"])
@@ -1771,6 +1778,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
         "configured": True,
         "workspaces": [],
         "removed": [],
+        "pruned_branches": [],
     }
 
 
@@ -1821,6 +1829,7 @@ def test_clean_json_lists_and_removes_legacy_issue_workshops(tmp_path, monkeypat
         "configured": True,
         "workspaces": [expected],
         "removed": [],
+        "prunable_round_branches": [],
     }
 
     removed = runner.invoke(main, ["clean", "--issue", "7", "--json", "--force"])
@@ -1831,6 +1840,7 @@ def test_clean_json_lists_and_removes_legacy_issue_workshops(tmp_path, monkeypat
         "configured": True,
         "workspaces": [expected],
         "removed": [expected],
+        "pruned_branches": [],
     }
     assert not ws.exists()
 
@@ -2168,3 +2178,119 @@ def test_cli_amend_withdraw_flag_validation_and_json(local_cli, monkeypatch):
         ("withdraw_amendment", "T1"),
         ("withdraw_amendment", "T1"),
     ]
+
+
+def test_start_body_and_model_override_non_persistent(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    workshops = tmp_path / "workshops"
+    local_dir = repo / ".machinist/runs/local"
+    local_dir.mkdir(parents=True)
+    config_file = local_dir / "config.yaml"
+    config_file.write_text(
+        "version: 1\n"
+        f"workspace:\n  root: {workshops}\n"
+        "harness:\n  name: codex\n  model: saved-model\n"
+        "  spec:\n    name: codex\n    model: saved-spec-model\n"
+        "  execute:\n    name: codex\n    model: saved-execute-model\n"
+        "tests:\n  command: pytest\n"
+        "limits:\n  max_issue_body_chars: 20\n"
+        "review:\n  enabled: true\n"
+        "github:\n  spec_source: local\n  manage_workflows: false\n",
+        encoding="utf-8",
+    )
+    saved_bytes = config_file.read_bytes()
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(
+        "machinist.local_setup.shutil.which", lambda name: f"/usr/bin/{name}"
+    )
+
+    captured: list[tuple[object, ...]] = []
+    task = SimpleNamespace(
+        id="T1", number=1, title="Add cache", spec_sha=SHA, publication=None
+    )
+
+    class FakeWorkflow:
+        def __init__(self, config, repo_root):
+            self.config = config
+            self.repo_root = repo_root
+
+        def require_clean_base(self):
+            return "main"
+
+        def open_candidates(self):
+            return []
+
+        def start(self, title, body="", **kwargs):
+            captured.append(
+                (
+                    title,
+                    body,
+                    self.config.harness.model,
+                    self.config.harness_for("spec").model,
+                    self.config.harness_for("execute").model,
+                )
+            )
+            return task
+
+        def status(self, task_id):
+            return {
+                "id": task_id,
+                "title": task.title,
+                "state": "awaiting approval",
+                "spec_sha": SHA,
+                "spec": "## Plan\nUse LRU.\n",
+                "candidate_sha": None,
+                "report": None,
+                "next_action": f"machinist approve {task_id} --spec-sha {SHA}",
+            }
+
+    monkeypatch.setattr(
+        "machinist.local_cli._workflow",
+        lambda config, root, progress=True: FakeWorkflow(config, root),
+    )
+    runner = CliRunner()
+
+    # Help documents both flags and non-persistent --model behavior.
+    help_res = runner.invoke(main, ["start", "--help"])
+    assert help_res.exit_code == 0, help_res.output
+    assert "--body TEXT" in help_res.output
+    assert "--model" in help_res.output
+    assert "not saved" in " ".join(help_res.output.lower().split())
+
+    # Mutual exclusivity, NUL, limit, and empty --model all exit 2 before running start.
+    for bad_args in (
+        ["start", "Add cache", "--body", "Use LRU", "--body-file", "-"],
+        ["start", "Add cache", "--body", "", "--body-file", "-"],
+        [
+            "start",
+            "--from-issue",
+            "https://github.com/org/repo/issues/1",
+            "--body",
+            "extra",
+        ],
+        [
+            "start",
+            "--from-issue",
+            "https://github.com/org/repo/issues/1",
+            "--body",
+            "",
+        ],
+        ["start", "Add cache", "--body", "x" * 21],
+        ["start", "Add cache", "--body", "bad\x00body"],
+        ["start", "Add cache", "--model", ""],
+        ["start", "Add cache", "--model", "   "],
+    ):
+        bad = runner.invoke(main, bad_args, input="ignored\n")
+        assert bad.exit_code == 2, (bad_args, bad.output)
+    assert captured == []
+
+    # Valid --body and --model pass body and non-persistent Spec model override.
+    ok = runner.invoke(
+        main, ["start", "Add cache", "--body", "Use LRU", "--model", "  gpt-5-mini  "]
+    )
+    assert ok.exit_code == 0, ok.output
+    assert captured == [
+        ("Add cache", "Use LRU", "gpt-5-mini", "gpt-5-mini", "saved-execute-model")
+    ]
+    assert config_file.read_bytes() == saved_bytes

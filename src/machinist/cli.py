@@ -188,6 +188,7 @@ from machinist.task_intake import (
     sync_task_template,
 )
 from machinist.telemetry import build_otlp_payload, export_otlp, validate_otlp_endpoint
+from machinist.transitions import classify_local_task
 from machinist.updates import (
     DEFAULT_TIMEOUT_SECONDS,
     UpdateStatus,
@@ -2976,26 +2977,79 @@ def _clean_workspace_entry(
     }
 
 
+_TERMINAL_LOCAL_TASK_STATES = frozenset({"integrated", "abandoned"})
+
+
+def _local_task_state_for_clean(
+    task: LocalTask, local_lifecycle: TaskLifecycle
+) -> tuple[str, bool]:
+    claimed = local_lifecycle.claim_held(task.number)
+    records = {phase: local_lifecycle.record(task.number, phase) for phase in Phase}
+    state = classify_local_task(task, records=records, claim_held=claimed).state
+    return state, claimed
+
+
+def _prunable_round_branches(
+    repo_root: Path,
+    local_ws: LocalWorkspace | None,
+    local_lifecycle: TaskLifecycle,
+) -> list[dict[str, Any]]:
+    if local_ws is None:
+        return []
+    groups: list[dict[str, Any]] = []
+    for task in LocalTaskStore(repo_root).list():
+        state, claimed = _local_task_state_for_clean(task, local_lifecycle)
+        if state not in _TERMINAL_LOCAL_TASK_STATES or claimed:
+            continue
+        branches = local_ws.list_task_rework_branches(task.id)
+        if branches:
+            groups.append(
+                {
+                    "task_id": task.id,
+                    "state": state,
+                    "branches": branches,
+                }
+            )
+    return groups
+
+
+def _render_prunable_round_branches(groups: list[dict[str, Any]]) -> None:
+    if not groups:
+        return
+    click.echo("\nPrunable rework round branches (terminal unclaimed Tasks):")
+    for group in groups:
+        click.echo(
+            f"  {group['task_id']} ({group['state']}): {', '.join(group['branches'])}"
+        )
+    click.echo(
+        "Use 'machinist clean T1 --prune-rounds' or "
+        "'machinist clean --all --prune-rounds' to prune them."
+    )
+
+
 def _emit_clean_json(
     *,
     action: str,
     configured: bool,
     workspaces: list[dict[str, Any]],
     removed: list[dict[str, Any]],
+    prunable_round_branches: list[dict[str, Any]] | None = None,
+    pruned_branches: list[str] | None = None,
 ) -> None:
-    click.echo(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "action": action,
-                "configured": configured,
-                "workspaces": workspaces,
-                "removed": removed,
-            },
-            indent=2,
-            sort_keys=True,
+    payload: dict[str, Any] = {
+        "schema_version": 1,
+        "action": action,
+        "configured": configured,
+        "workspaces": workspaces,
+        "removed": removed,
+    }
+    if action == "list":
+        payload["prunable_round_branches"] = (
+            [] if prunable_round_branches is None else prunable_round_branches
         )
-    )
+    else:
+        payload["pruned_branches"] = [] if pruned_branches is None else pruned_branches
+    click.echo(json.dumps(payload, indent=2, sort_keys=True))
 
 
 @main.command()
@@ -3018,6 +3072,15 @@ def _emit_clean_json(
 @click.option(
     "--force", is_flag=True, help="Force removal of uncommitted or dirty workspaces."
 )
+@click.option(
+    "--prune-rounds",
+    is_flag=True,
+    help=(
+        "Delete preserved rework round branches (<prefix><task>-r<n>) for "
+        "terminal (integrated or abandoned) unclaimed local Tasks. "
+        "Requires a local Task target or --all."
+    ),
+)
 @click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
 def clean(
     target: str | None,
@@ -3025,12 +3088,15 @@ def clean(
     task_id: str | None,
     all_workspaces: bool,
     force: bool,
+    prune_rounds: bool = False,
     as_json: bool = False,
 ) -> None:
     """Remove retained or stale workspaces under workspace.root."""
     _, task_id = resolve_cli_target(target, task_id, allow_issue_number=False)
     if issue_number is not None and task_id is not None:
         raise click.UsageError("--issue and --task cannot be combined")
+    if prune_rounds and task_id is None and not all_workspaces:
+        raise click.UsageError("--prune-rounds requires a local Task target or --all.")
     try:
         legacy_ws = None
         if _root_config_present():
@@ -3054,6 +3120,7 @@ def clean(
                     configured=False,
                     workspaces=[],
                     removed=[],
+                    prunable_round_branches=[],
                 )
                 return
             raise ConfigError(_NO_CONFIGURATION)
@@ -3075,18 +3142,22 @@ def clean(
                     f"local Task {task_id} is actively claimed; refusing to remove "
                     "its Workshops"
                 )
-            targets = local_ws.list_task_workspaces(number)
-            if not targets:
-                if as_json:
-                    _emit_clean_json(
-                        action="remove",
-                        configured=True,
-                        workspaces=[],
-                        removed=[],
+            round_branches_to_prune: list[str] = []
+            if prune_rounds:
+                task = LocalTaskStore(repo_root).get(task_id)
+                state, claimed = _local_task_state_for_clean(task, local_lifecycle)
+                if claimed:
+                    raise LifecycleError(
+                        f"local Task {task_id} is actively claimed; refusing to prune "
+                        "its round branches"
                     )
-                    return
-                click.echo(f"No workspace found for local Task {task_id}.")
-                return
+                if state not in _TERMINAL_LOCAL_TASK_STATES:
+                    raise LocalTaskError(
+                        f"Round branches for {task_id} are kept while {task_id} is active "
+                        f"({state}); integrate or abandon {task_id} first."
+                    )
+                round_branches_to_prune = local_ws.list_task_rework_branches(task_id)
+            targets = local_ws.list_task_workspaces(number)
             entries = [
                 {
                     "kind": "task",
@@ -3102,13 +3173,26 @@ def clean(
                 removed.append(entry)
                 if not as_json:
                     click.echo(f"Removed workspace for {task_id} ({ws_path}).")
+            pruned_branches: list[str] = []
+            for branch in round_branches_to_prune:
+                local_ws.delete_rework_branch(branch, task_id=task_id)
+                pruned_branches.append(branch)
             if as_json:
                 _emit_clean_json(
                     action="remove",
                     configured=True,
                     workspaces=entries,
                     removed=removed,
+                    pruned_branches=pruned_branches,
                 )
+                return
+            if pruned_branches:
+                click.echo(
+                    f"Pruned {len(pruned_branches)} round branch(es) for {task_id}: "
+                    f"{', '.join(pruned_branches)}."
+                )
+            elif not targets:
+                click.echo(f"No workspace found for local Task {task_id}.")
             return
 
         if issue_number is not None:
@@ -3128,6 +3212,7 @@ def clean(
                         configured=True,
                         workspaces=[],
                         removed=[],
+                        pruned_branches=[],
                     )
                     return
                 ws_path = legacy_ws.workspace_for_task(f"issue-{issue_number}")
@@ -3157,6 +3242,7 @@ def clean(
                     configured=True,
                     workspaces=entries,
                     removed=removed,
+                    pruned_branches=[],
                 )
             return
 
@@ -3166,17 +3252,7 @@ def clean(
             owned.extend(("issue", path) for path in legacy_ws.list_workspaces())
         if local_ws is not None:
             owned.extend(("task", path) for path in local_ws.list_workspaces())
-        if not owned:
-            if as_json:
-                _emit_clean_json(
-                    action="remove" if all_workspaces else "list",
-                    configured=True,
-                    workspaces=[],
-                    removed=[],
-                )
-                return
-            click.echo("No workspaces found for this repository.")
-            return
+        prunable_groups = _prunable_round_branches(repo_root, local_ws, local_lifecycle)
 
         entries = [
             _clean_workspace_entry(
@@ -3206,15 +3282,30 @@ def clean(
                 removed.append(entry)
                 if not as_json:
                     click.echo(f"Removed {path}")
+            pruned_branches = []
+            if prune_rounds and local_ws is not None:
+                for group in prunable_groups:
+                    for branch in group["branches"]:
+                        local_ws.delete_rework_branch(branch, task_id=group["task_id"])
+                        pruned_branches.append(branch)
             if as_json:
                 _emit_clean_json(
                     action="remove",
                     configured=True,
                     workspaces=entries,
                     removed=removed,
+                    pruned_branches=pruned_branches,
                 )
                 return
-            click.echo(f"Cleaned {len(owned)} workspace(s).")
+            if owned:
+                click.echo(f"Cleaned {len(owned)} workspace(s).")
+            elif not pruned_branches:
+                click.echo("No workspaces found for this repository.")
+            if pruned_branches:
+                click.echo(
+                    f"Pruned {len(pruned_branches)} round branch(es): "
+                    f"{', '.join(pruned_branches)}."
+                )
             return
 
         if as_json:
@@ -3223,18 +3314,25 @@ def clean(
                 configured=True,
                 workspaces=entries,
                 removed=[],
+                prunable_round_branches=prunable_groups,
             )
+            return
+
+        if not owned:
+            click.echo("No workspaces found for this repository.")
+            _render_prunable_round_branches(prunable_groups)
             return
 
         click.echo(f"Found {len(owned)} workspace(s) for this repository:")
         for _kind, path in owned:
             click.echo(f"  {path}")
+        _render_prunable_round_branches(prunable_groups)
         click.echo(
             "\nUse 'machinist clean --all' to remove all, "
             "'machinist clean --issue <n>' for one issue, or "
             "'machinist clean --task T1' for one local Task."
         )
-    except _MACHINIST_ERRORS as exc:
+    except (LocalTaskError, *_MACHINIST_ERRORS) as exc:
         raise click.ClickException(str(exc)) from exc
 
 

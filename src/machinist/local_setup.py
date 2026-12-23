@@ -249,6 +249,24 @@ def retry_local_config(
     return selected
 
 
+def apply_model_override(config: MachinistConfig, *, model: str) -> MachinistConfig:
+    """Return a non-persisted copy overriding the Spec model for one run."""
+    normalized = model.strip()
+    if not normalized:
+        raise ConfigError("--model must be a non-empty string")
+    values = config.model_dump(mode="json", exclude_unset=True)
+    harness = values.setdefault("harness", {})
+    harness["model"] = normalized
+    spec_profile = harness.get("spec")
+    # A profile naming another provider would not inherit the base model.
+    if isinstance(spec_profile, dict):
+        spec_profile["model"] = normalized
+    try:
+        return MachinistConfig.model_validate(values)
+    except ValidationError as exc:
+        raise ConfigError(f"cannot apply model override: {exc}") from exc
+
+
 def _runtime(repo_root: Path) -> RuntimeDirectory:
     return RuntimeDirectory.bind(
         repo_root / ".machinist/runs/local", repo_root=repo_root
