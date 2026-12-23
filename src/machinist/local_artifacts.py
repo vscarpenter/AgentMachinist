@@ -284,6 +284,8 @@ def _derive_outcome(
     review_verdict: str | None,
     review_parse_status: str | None,
 ) -> str:
+    if isinstance(getattr(task, "abandoned", None), dict):
+        return "abandoned"
     if isinstance(task.integration, dict):
         integ_status = task.integration.get("status")
         if integ_status == "needs_rebase":

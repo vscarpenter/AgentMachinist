@@ -68,6 +68,10 @@ def classify_local_task(
     claim_held: bool,
 ) -> LocalTransitionDecision:
     """Project the local delivery cycle without relying on forge state."""
+    if isinstance(getattr(task, "abandoned", None), dict):
+        return LocalTransitionDecision(
+            "abandoned", "Task abandoned. History remains on disk."
+        )
 
     def phase_state(phase: Phase) -> LocalTransitionDecision | None:
         record = records.get(phase)

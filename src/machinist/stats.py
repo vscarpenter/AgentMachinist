@@ -55,6 +55,7 @@ class StatsReport:
     risk_distribution: dict[str, Any]
     phase_latency_seconds: dict[str, dict[str, int | float | None]]
     open_kaizen_matches: tuple[dict[str, Any], ...]
+    abandoned_tasks: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -64,6 +65,7 @@ class StatsReport:
             "harness_filter": self.harness_filter,
             "total_tasks": self.total_tasks,
             "evaluated_tasks": self.evaluated_tasks,
+            "abandoned_tasks": self.abandoned_tasks,
             "first_pass_yield": dict(self.first_pass_yield),
             "rework_recovery": dict(self.rework_recovery),
             "top_failure_causes": list(self.top_failure_causes),
@@ -154,6 +156,7 @@ def build_stats_report(
     ]
 
     evaluated_tasks = 0
+    abandoned_tasks = 0
     first_pass_passed = 0
     round1_failures = 0
     rework_recovered = 0
@@ -166,6 +169,8 @@ def build_stats_report(
     for ledger in selected:
         rounds = _extract_rounds(ledger)
         outcome = str(ledger.get("outcome") or "")
+        if outcome == "abandoned":
+            abandoned_tasks += 1
 
         if rounds:
             evaluated_tasks += 1
@@ -300,6 +305,7 @@ def build_stats_report(
         },
         phase_latency_seconds=phase_latency,
         open_kaizen_matches=open_kaizen_matches,
+        abandoned_tasks=abandoned_tasks,
     )
 
 

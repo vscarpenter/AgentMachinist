@@ -58,6 +58,7 @@ from machinist.notify import notify_event
 from machinist.phases.execute import ExecutePhaseError
 from machinist.phases.local import LocalPhaseError
 from machinist.phases.review import ReviewPhaseError
+from machinist.portfolio import partition_abandoned_tasks
 from machinist.process import ProcessSupervisionError
 from machinist.publication import PublicationError, origin_target, publish_task
 from machinist.risk import format_risk_banner
@@ -202,6 +203,7 @@ def _render_status(
         "awaiting review": "Checks complete. A separate Review is still required.",
         "ready to integrate": "Change ready for your review and acceptance.",
         "integrated": "Change accepted into your local project.",
+        "abandoned": "Task abandoned. History remains on disk.",
         "baseline failed": "Project checks failed before any model work.",
         "needs_human": "Automated rework stopped and requires human intervention.",
         "needs_rebase": "Rebase onto current base hit merge conflicts; base left untouched.",
@@ -274,6 +276,14 @@ def _render_status(
     cancellation = payload.get("cancellation")
     if cancellation:
         click.echo(f"Cancellation pending: {cancellation['reason']}")
+    abandoned = payload.get("abandoned")
+    if isinstance(abandoned, dict):
+        prev = abandoned.get("previous_state") or "unknown"
+        reason = abandoned.get("reason")
+        detail = f"from {prev}"
+        if isinstance(reason, str) and reason.strip():
+            detail += f" ({reason})"
+        click.echo(f"Abandoned: {detail}")
     if payload.get("error"):
         click.echo(f"Error: {payload['error']}")
     if payload.get("log_dir"):
@@ -593,7 +603,12 @@ def has_local_configuration() -> bool:
 
 
 def local_status(
-    task_id: str | None, *, as_json: bool, watch: bool = False, interval: float = 2.0
+    task_id: str | None,
+    *,
+    as_json: bool,
+    watch: bool = False,
+    interval: float = 2.0,
+    include_abandoned: bool = False,
 ) -> None:
     if task_id is not None:
         validate_task_id(task_id)
@@ -624,8 +639,16 @@ def local_status(
                     elif as_json:
                         click.echo(json.dumps(payload, indent=2, sort_keys=True))
                     elif snapshots:
-                        for snapshot in snapshots:
+                        visible, hidden = partition_abandoned_tasks(
+                            snapshots, include_abandoned=include_abandoned
+                        )
+                        for snapshot in visible:
                             _render_status(snapshot)
+                        if hidden:
+                            click.echo(
+                                f"{hidden} abandoned Task(s) hidden. "
+                                "Run 'machinist status --include-abandoned' to include them."
+                            )
                     else:
                         click.echo(
                             "No local Tasks. Start one with machinist start OBJECTIVE."
@@ -1269,6 +1292,58 @@ def kaizen_list_command(status_filter: str, as_json: bool) -> None:
             )
 
 
+@click.command("abandon")
+@click.argument("target", required=False)
+@click.option("--task", "task_id", help="Local Task ID such as T1.")
+@click.option(
+    "--reason", help="Optional reason for abandoning this Task (max 500 chars)."
+)
+@click.option(
+    "--clean",
+    is_flag=True,
+    help="Remove retained Workshop directories for this Task after safety checks.",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="With --clean, allow removing dirty or unretained Workshops.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def abandon_command(
+    target: str | None,
+    task_id: str | None,
+    reason: str | None,
+    clean: bool,
+    force: bool,
+    as_json: bool,
+) -> None:
+    """Mark a local Task abandoned without deleting its Git branch or history."""
+    _, resolved = resolve_cli_target(target, task_id, allow_issue_number=False)
+    if resolved is None:
+        raise click.UsageError("provide a local Task ID (such as T1) or --task T1")
+    validate_task_id(resolved)
+    if force and not clean:
+        raise click.UsageError("--force requires --clean")
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        workflow = _workflow(load_local_config(root), root, progress=not as_json)
+        receipt = workflow.abandon(resolved, reason=reason, clean=clean, force=force)
+        if as_json:
+            click.echo(json.dumps(receipt, indent=2, sort_keys=True))
+            return
+        click.echo(
+            f"{receipt['task_id']}: abandoned (was {receipt['previous_state']})."
+        )
+        if receipt["reason"]:
+            click.echo(f"Reason: {receipt['reason']}")
+        if receipt["cleaned_workshops"]:
+            click.echo(
+                f"Removed {len(receipt['cleaned_workshops'])} retained Workshop(s)."
+            )
+        if receipt["branch_preserved"]:
+            click.echo(f"Preserved Git branch: {receipt['branch_preserved']}")
+
+
 def register_local_commands(group: click.Group) -> None:
     for command in (
         setup_command,
@@ -1277,6 +1352,7 @@ def register_local_commands(group: click.Group) -> None:
         continue_command,
         integrate_command,
         publish_command,
+        abandon_command,
         stats_command,
         kaizen_group,
     ):

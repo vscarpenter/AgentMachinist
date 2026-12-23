@@ -124,6 +124,8 @@ def ready_candidate(
 ) -> str:
     if Path(task.repository) != workspace.repo_root:
         raise PublicationError("Task repository does not match the local Workshop")
+    if isinstance(getattr(task, "abandoned", None), dict):
+        raise PublicationError(f"Task {task.id} was abandoned.")
     candidate = task.candidate_sha
     try:
         validate_sha(candidate)  # type: ignore[arg-type]

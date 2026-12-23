@@ -1993,3 +1993,122 @@ def test_cli_setup_local_json_and_human(tmp_path, monkeypatch):
     assert "pytest -q" in human_created.output
     assert "machinist config show --local" in human_created.output
     assert "machinist start" in human_created.output
+
+
+def test_cli_abandon_and_status_include_abandoned(tmp_path, monkeypatch):
+    from machinist.local_tasks import LocalTaskStore
+    from machinist.local_workflow import LocalWorkflow
+    from machinist.portfolio import PortfolioRegistry
+
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    workshops = tmp_path / "workshops"
+    config = MachinistConfig.model_validate(
+        {
+            "workspace": {"root": str(workshops)},
+            "github": {"spec_source": "local", "manage_workflows": False},
+            "tests": {"command": f"{sys.executable} -c 'pass'"},
+            "review": {"enabled": True},
+        }
+    )
+    settings = repo / ".machinist/runs/local/config.yaml"
+    settings.parent.mkdir(parents=True)
+    import yaml
+
+    settings.write_text(yaml.safe_dump(config.model_dump(mode="json")))
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    store = LocalTaskStore(repo)
+    t1 = store.create("First task", "First body", "main", head, "agent/")
+    t2 = store.create("Second task", "Second body", "main", head, "agent/")
+    ws = LocalWorkflow(config, repo_root=repo).workspace
+    clean_ws = ws.provision(f"task-{t1.number}-spec", t1.branch, head, attempt=1)
+
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    # Usage errors.
+    assert runner.invoke(main, ["abandon"]).exit_code == 2
+    assert runner.invoke(main, ["abandon", "T1", "--force"]).exit_code == 2
+    assert runner.invoke(main, ["abandon", "1"]).exit_code == 2
+    assert runner.invoke(main, ["abandon", "T1", "--task", "T2"]).exit_code == 2
+
+    abandoned = runner.invoke(
+        main,
+        ["abandon", "T1", "--reason", "Superseded by T2", "--clean", "--json"],
+    )
+    assert abandoned.exit_code == 0, abandoned.output
+    receipt = json.loads(abandoned.stdout)
+    assert receipt["schema_version"] == 1
+    assert receipt["task_id"] == "T1"
+    assert receipt["state"] == "abandoned"
+    assert receipt["previous_state"] == "awaiting spec"
+    assert receipt["reason"] == "Superseded by T2"
+    assert receipt["cleaned_workshops"] == [str(clean_ws)]
+    assert receipt["branch_preserved"] == t1.branch
+    assert receipt["abandoned_at"]
+    assert not clean_ws.exists()
+
+    # Human list hides T1 and prints footer.
+    hidden_res = runner.invoke(main, ["status"])
+    assert hidden_res.exit_code == 0, hidden_res.output
+    assert "T1:" not in hidden_res.output
+    assert "T2:" in hidden_res.output
+    assert "1 abandoned Task(s) hidden" in hidden_res.output
+    assert "--include-abandoned" in hidden_res.output
+
+    # --include-abandoned shows T1 and omits hidden footer.
+    shown_res = runner.invoke(main, ["status", "--include-abandoned"])
+    assert shown_res.exit_code == 0, shown_res.output
+    assert "T1:" in shown_res.output
+    assert "T2:" in shown_res.output
+    assert "hidden" not in shown_res.output
+
+    # Single-task status always shows T1.
+    single_res = runner.invoke(main, ["status", "T1"])
+    assert single_res.exit_code == 0, single_res.output
+    assert "T1: First task" in single_res.output
+    assert "State: abandoned" in single_res.output
+
+    # JSON status ALWAYS includes T1 regardless of --include-abandoned.
+    json_res = runner.invoke(main, ["status", "--json"])
+    assert json_res.exit_code == 0, json_res.output
+    json_payload = json.loads(json_res.stdout)
+    by_id = {item["id"]: item for item in json_payload["tasks"]}
+    assert set(by_id) == {t1.id, t2.id}
+    assert by_id["T1"]["state"] == "abandoned"
+    assert by_id["T1"]["abandoned"]["reason"] == "Superseded by T2"
+
+    # Portfolio mode (--all) hides abandoned Tasks in human output unless --include-abandoned.
+    registry_path = tmp_path / "portfolio.json"
+    PortfolioRegistry(registry_path).add(repo)
+    portfolio_hidden = runner.invoke(
+        main, ["status", "--all", "--registry", str(registry_path)]
+    )
+    assert portfolio_hidden.exit_code == 0, portfolio_hidden.output
+    assert "T1 abandoned" not in portfolio_hidden.output
+    assert "T2 " in portfolio_hidden.output
+    assert "1 abandoned Task(s) hidden" in portfolio_hidden.output
+    assert "--include-abandoned" in portfolio_hidden.output
+
+    portfolio_shown = runner.invoke(
+        main,
+        ["status", "--all", "--include-abandoned", "--registry", str(registry_path)],
+    )
+    assert portfolio_shown.exit_code == 0, portfolio_shown.output
+    assert "T1 abandoned" in portfolio_shown.output
+    assert "T2 " in portfolio_shown.output
+    assert "hidden" not in portfolio_shown.output
+
+    portfolio_json = runner.invoke(
+        main, ["status", "--all", "--json", "--registry", str(registry_path)]
+    )
+    assert portfolio_json.exit_code == 0, portfolio_json.output
+    portfolio_tasks = json.loads(portfolio_json.stdout)["repositories"][0][
+        "local_tasks"
+    ]
+    assert {item["id"] for item in portfolio_tasks} == {"T1", "T2"}

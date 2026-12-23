@@ -8,7 +8,7 @@ import os
 import stat
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -269,6 +269,16 @@ class PortfolioRegistry:
             raise PortfolioError(
                 f"cannot write portfolio registry {self.path}: {exc}"
             ) from exc
+
+
+def partition_abandoned_tasks(
+    tasks: Sequence[dict[str, Any]], *, include_abandoned: bool = False
+) -> tuple[list[dict[str, Any]], int]:
+    """Filter abandoned Tasks for human status views while reporting hidden count."""
+    if include_abandoned:
+        return list(tasks), 0
+    visible = [task for task in tasks if task.get("state") != "abandoned"]
+    return visible, len(tasks) - len(visible)
 
 
 def collect_local_status(

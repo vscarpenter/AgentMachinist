@@ -616,6 +616,72 @@ class Workspace:
         ]
         return sorted(owned)
 
+    def check_removable_workspace(self, target: Path, *, force: bool = False) -> None:
+        """Verify ownership and safety rules without modifying the Workshop."""
+        resolved = self.managed_path(target)
+        if not resolved.exists() and not resolved.is_symlink():
+            return
+        if not self._workspace_owned(resolved):
+            raise WorkspaceError(
+                f"workspace {resolved} has no valid controller ownership marker"
+            )
+        self._check_removable_owned_workspace(
+            resolved, force=force, local_repository=False
+        )
+
+    def _check_removable_owned_workspace(
+        self, target: Path, *, force: bool, local_repository: bool = False
+    ) -> None:
+        """Assert pre-removal safety for a Workshop whose ownership is verified."""
+        self._assert_bound_custody(target)
+        if self.config.strategy is WorkspaceStrategy.WORKTREE:
+            if not self._registered_worktree(target):
+                if force:
+                    return
+                if target.is_dir() and not any(target.iterdir()):
+                    return
+                raise WorkspaceError(
+                    f"workspace {target} is not a registered clean worktree; "
+                    "refusing removal without force"
+                )
+            if not force:
+                if self.has_changes(target):
+                    raise WorkspaceError(
+                        f"workspace {target} has uncommitted changes; inspect it and "
+                        "rerun with force only if disposable"
+                    )
+                if self.current_branch(target) is None:
+                    if local_repository:
+                        if self._has_unretained_local_commit(target):
+                            raise WorkspaceError(
+                                f"workspace {target} has unretained commits on detached HEAD; "
+                                "refusing removal without force"
+                            )
+                    elif self._has_unpublished_commit(target):
+                        raise WorkspaceError(
+                            f"workspace {target} has unpushed commits on detached HEAD; "
+                            "refusing removal without force"
+                        )
+        elif not force:
+            if not local_repository:
+                self._assert_owned_checkout(target)
+            if self.has_changes(target):
+                raise WorkspaceError(
+                    f"workspace {target} has uncommitted changes; inspect it and "
+                    "rerun with force only if disposable"
+                )
+            if local_repository:
+                if self._has_unretained_local_commit(target):
+                    raise WorkspaceError(
+                        f"workspace {target} has unretained commits; inspect it and "
+                        "rerun with force only if disposable"
+                    )
+            elif self._has_unpublished_commit(target):
+                raise WorkspaceError(
+                    f"workspace {target} has unpushed commits; inspect it and "
+                    "rerun with force only if disposable"
+                )
+
     def remove_workspace(self, path: Path, *, force: bool = False) -> None:
         target = self.managed_path(path)
         if not target.exists() and not target.is_symlink():
@@ -626,32 +692,24 @@ class Workspace:
             )
         self._remove_owned_workspace(target, force=force)
 
-    def _remove_owned_workspace(self, target: Path, *, force: bool) -> None:
+    def _remove_owned_workspace(
+        self, target: Path, *, force: bool, local_repository: bool = False
+    ) -> None:
         """Remove a Workshop whose ownership the caller has already verified."""
-        self._assert_bound_custody(target)
+        self._check_removable_owned_workspace(
+            target, force=force, local_repository=local_repository
+        )
 
         if self.config.strategy is WorkspaceStrategy.WORKTREE:
             if not self._registered_worktree(target):
                 if force:
                     self._remove_tree(target)
                     return
-                if target.is_dir() and not any(target.iterdir()):
-                    target.rmdir()
-                    return
-                raise WorkspaceError(
-                    f"workspace {target} is not a registered clean worktree; "
-                    "refusing removal without force"
-                )
+                target.rmdir()
+                return
             args = ["worktree", "remove"]
             if force:
                 args.append("--force")
-            elif self.current_branch(target) is None and self._has_unpublished_commit(
-                target
-            ):
-                raise WorkspaceError(
-                    f"workspace {target} has unpushed commits on detached HEAD; "
-                    "refusing removal without force"
-                )
             args.append(str(target))
             try:
                 self._git(self.repo_root, *args)
@@ -668,18 +726,6 @@ class Workspace:
             except WorkspaceError:
                 pass
         else:
-            if not force:
-                self._assert_owned_checkout(target)
-                if self.has_changes(target):
-                    raise WorkspaceError(
-                        f"workspace {target} has uncommitted changes; inspect it and "
-                        "rerun with force only if disposable"
-                    )
-                if self._has_unpublished_commit(target):
-                    raise WorkspaceError(
-                        f"workspace {target} has unpushed commits; inspect it and "
-                        "rerun with force only if disposable"
-                    )
             self._remove_tree(target)
 
     def cleanup(self, path: Path, *, success: bool) -> None:
@@ -1742,6 +1788,18 @@ class Workspace:
         if target_branch is None:
             return True
         return self.remote_sha(path, target_branch) != head
+
+    def _has_unretained_local_commit(self, path: Path) -> bool:
+        head = self.head_sha(path)
+        if head == self._read_start_sha(path):
+            return False
+        target_branch = self._read_target_branch(path)
+        if target_branch is None:
+            return True
+        ref = f"refs/heads/{target_branch}"
+        if not self._branch_exists(self.repo_root, ref):
+            return True
+        return self._resolve_commit(self.repo_root, ref) != head
 
     def _assert_owned_checkout(self, path: Path) -> None:
         if self.config.strategy is WorkspaceStrategy.WORKTREE:

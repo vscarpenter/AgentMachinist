@@ -1009,6 +1009,23 @@ class LocalWorkspace:
         prefix = f"{self.repo_root.name}-task-{number}-"
         return [path for path in self.list_workspaces() if path.name.startswith(prefix)]
 
+    def check_removable_workspace(self, path: Path, *, force: bool = False) -> None:
+        target = self._workspace.managed_path(path)
+        if not target.exists() and not target.is_symlink():
+            return
+        try:
+            owned = self._is_owned(target)
+        except WorkspaceError:
+            # A directory without readable Git metadata cannot prove ownership.
+            owned = False
+        if not owned:
+            raise WorkspaceError(
+                f"local Workshop {target} has no valid controller ownership marker"
+            )
+        self._workspace._check_removable_owned_workspace(
+            target, force=force, local_repository=True
+        )
+
     def remove_workspace(self, path: Path, *, force: bool = False) -> None:
         target = self._workspace.managed_path(path)
         if not target.exists() and not target.is_symlink():
@@ -1022,4 +1039,6 @@ class LocalWorkspace:
             raise WorkspaceError(
                 f"local Workshop {target} has no valid controller ownership marker"
             )
-        self._workspace._remove_owned_workspace(target, force=force)
+        self._workspace._remove_owned_workspace(
+            target, force=force, local_repository=True
+        )

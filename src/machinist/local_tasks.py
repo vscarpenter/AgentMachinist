@@ -74,6 +74,7 @@ class LocalTask:
     feedback: str | None = None
     spec_base_sha: str | None = None
     onto_base_sha: str | None = None
+    abandoned: dict[str, Any] | None = None
 
     @property
     def id(self) -> str:
@@ -86,7 +87,9 @@ def effective_base_sha(task: LocalTask) -> str:
 
 
 _TASK_FIELDS = frozenset(field.name for field in fields(LocalTask))
-_OPTIONAL_COMPAT_FIELDS = frozenset({"risk_report", "rework", "onto_base_sha"})
+_OPTIONAL_COMPAT_FIELDS = frozenset(
+    {"risk_report", "rework", "onto_base_sha", "abandoned"}
+)
 _IMMUTABLE_FIELDS = frozenset(
     {
         "number",
@@ -507,7 +510,43 @@ def _validate_task(task: LocalTask) -> None:
         value = getattr(task, name)
         if value is not None and not isinstance(value, dict):
             raise LocalTaskError(f"local Task {name} must be a JSON object")
+    if task.abandoned is not None:
+        _validate_abandoned(task.abandoned)
     _encode({name: getattr(task, name) for name in _TASK_FIELDS})
+
+
+def _validate_abandoned(value: Any) -> None:
+    if not isinstance(value, dict):
+        raise LocalTaskError("local Task abandoned must be a JSON object")
+    allowed_keys = {"abandoned_at", "previous_state", "reason"}
+    required_keys = {"abandoned_at", "previous_state"}
+    if not (required_keys <= set(value) <= allowed_keys):
+        raise LocalTaskError("invalid local Task abandoned fields")
+    abandoned_at = value.get("abandoned_at")
+    try:
+        if (
+            not isinstance(abandoned_at, str)
+            or datetime.fromisoformat(abandoned_at).utcoffset() is None
+        ):
+            raise ValueError("timezone missing")
+    except ValueError as exc:
+        raise LocalTaskError("invalid local Task abandoned_at timestamp") from exc
+    previous_state = value.get("previous_state")
+    if (
+        not isinstance(previous_state, str)
+        or not previous_state.strip()
+        or "\x00" in previous_state
+    ):
+        raise LocalTaskError(
+            "local Task abandoned previous_state must be nonempty text"
+        )
+    reason = value.get("reason")
+    if reason is not None and (
+        not isinstance(reason, str) or "\x00" in reason or len(reason) > 500
+    ):
+        raise LocalTaskError(
+            "local Task abandoned reason must be text of at most 500 characters"
+        )
 
 
 def _copy_object(value: dict[str, Any] | None, name: str) -> dict[str, Any] | None:

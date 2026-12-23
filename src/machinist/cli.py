@@ -146,6 +146,7 @@ from machinist.portfolio import (
     PortfolioError,
     PortfolioRegistry,
     collect_local_status,
+    partition_abandoned_tasks,
 )
 from machinist.process import run_supervised
 from machinist.queue_control import QueueControl, QueueControlError
@@ -585,6 +586,7 @@ _COMMAND_GROUPS: list[tuple[str, list[str]]] = [
             "amend",
             "retry",
             "cancel",
+            "abandon",
         ],
     ),
     (
@@ -3389,6 +3391,11 @@ def _has_legacy_runs(root: Path) -> bool:
     "--all", "all_repositories", is_flag=True, help="Show every registered repository."
 )
 @click.option(
+    "--include-abandoned",
+    is_flag=True,
+    help="Show abandoned local Tasks in human output.",
+)
+@click.option(
     "--registry",
     type=click.Path(path_type=Path),
     default=DEFAULT_REGISTRY_PATH,
@@ -3413,6 +3420,7 @@ def status(
     local_only: bool = False,
     as_json: bool = False,
     all_repositories: bool = False,
+    include_abandoned: bool = False,
     registry: Path = DEFAULT_REGISTRY_PATH,
     watch_status: bool = False,
     status_interval: float = 2.0,
@@ -3423,7 +3431,11 @@ def status(
         raise click.UsageError("a local Task ID cannot be combined with --all")
     if task_id is not None or (not all_repositories and has_local_configuration()):
         local_status(
-            task_id, as_json=as_json, watch=watch_status, interval=status_interval
+            task_id,
+            as_json=as_json,
+            watch=watch_status,
+            interval=status_interval,
+            include_abandoned=include_abandoned,
         )
         return
     unconfigured = (
@@ -3463,6 +3475,7 @@ def status(
         if not statuses:
             click.echo("No repositories registered; run 'machinist repo add PATH'.")
             return
+        hidden_abandoned = 0
         for item in statuses:
             click.echo(str(item.path))
             if item.error is not None:
@@ -3473,7 +3486,11 @@ def status(
             if item.local_error is not None:
                 click.echo(f"  local unavailable: {item.local_error}")
             elif item.local_configured:
-                for task in item.local_tasks:
+                visible_tasks, hidden = partition_abandoned_tasks(
+                    item.local_tasks, include_abandoned=include_abandoned
+                )
+                hidden_abandoned += hidden
+                for task in visible_tasks:
                     tier = (
                         f" [risk: {task['risk_tier']}]" if task.get("risk_tier") else ""
                     )
@@ -3486,6 +3503,11 @@ def status(
                         f"  {task['id']} {task['state']}{tier}: "
                         f"{task['title']}{next_action}"
                     )
+        if hidden_abandoned:
+            click.echo(
+                f"{hidden_abandoned} abandoned Task(s) hidden. "
+                "Run 'machinist status --all --include-abandoned' to include them."
+            )
         return
     try:
         lifecycle = TaskLifecycle(Path(".machinist/runs"))

@@ -1637,3 +1637,24 @@ def test_inspect_text_labels_replayed_base_when_onto_base_sha_is_set(local):
 
     rendered = render_local_inspection(root, task.id)
     assert "Task changes (replayed base to candidate):" in rendered
+
+
+def test_inspect_abandoned_task_is_terminal_and_skips_branch_drift(local):
+    root, workflow, _harness, task = delivered(local)
+    receipt = workflow.abandon(task.id, reason="Superseded by T2")
+    git(root, "branch", "-D", task.branch)
+
+    payload = build_local_inspection(root, task.id)
+    assert payload["state"] == "abandoned"
+    assert payload["issues"] == []
+    assert payload["next_actions"] == []
+    assert payload["abandoned"] == {
+        "abandoned_at": receipt["abandoned_at"],
+        "previous_state": "ready to integrate",
+        "reason": "Superseded by T2",
+    }
+
+    rendered = render_local_inspection(root, task.id)
+    assert "State: abandoned" in rendered
+    assert "Abandoned: from ready to integrate (Superseded by T2)" in rendered
+    assert "\nNext: " not in rendered

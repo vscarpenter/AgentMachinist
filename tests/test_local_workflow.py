@@ -895,3 +895,180 @@ def test_status_json_includes_onto_base_sha_and_source(local):
     updated_status = workflow.status(updated.id)
     assert updated_status["onto_base_sha"] == updated.onto_base_sha
     assert updated_status["source"] == updated.source
+
+
+def test_abandon_marks_terminal_clears_cancellation_and_blocks_mutations(local):
+    from machinist.local_artifacts import read_task_json_artifact
+    from machinist.publication import PublicationError, ready_candidate
+
+    root, workflow, _harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    workflow.cancel(task.id, "no longer needed")
+    assert workflow.cancellation.requested(task.number) is True
+
+    receipt = workflow.abandon(task.id, reason="  Superseded by T2  ")
+
+    assert receipt["schema_version"] == 1
+    assert receipt["task_id"] == task.id
+    assert receipt["state"] == "abandoned"
+    assert receipt["previous_state"] == "awaiting approval"
+    assert receipt["reason"] == "Superseded by T2"
+    assert receipt["cleaned_workshops"] == []
+    assert receipt["branch_preserved"] == task.branch
+    assert receipt["abandoned_at"]
+
+    status = workflow.status(task.id)
+    assert status["state"] == "abandoned"
+    assert status["next_action"] == "Task abandoned. History remains on disk."
+    assert status["cancellation"] is None
+    assert status["abandoned"] == {
+        "abandoned_at": receipt["abandoned_at"],
+        "previous_state": "awaiting approval",
+        "reason": "Superseded by T2",
+    }
+    assert git(root, "rev-parse", task.branch) == task.spec_sha
+
+    ledger = read_task_json_artifact(root, task.id, "run.json")
+    assert ledger is not None and ledger["outcome"] == "abandoned"
+
+    with pytest.raises(LocalWorkflowError, match="abandoned"):
+        workflow.approve(task.id, expected_sha=task.spec_sha)
+    with pytest.raises(LocalWorkflowError, match="abandoned"):
+        workflow.continue_task(task.id)
+    with pytest.raises(LocalWorkflowError, match="abandoned"):
+        workflow.revise(task.id, "Try another plan")
+    with pytest.raises(LocalWorkflowError, match="abandoned"):
+        workflow.amend(task.id, "Change the candidate")
+    with pytest.raises(LocalWorkflowError, match="abandoned"):
+        workflow.retry(task.id, phase=Phase.SPEC)
+    with pytest.raises(LocalWorkflowError, match="abandoned"):
+        workflow.cancel(task.id, "too late")
+    with pytest.raises(LocalWorkflowError, match="abandoned"):
+        workflow.integrate(task.id)
+    with pytest.raises(PublicationError, match="abandoned"):
+        ready_candidate(
+            workflow.store.get(task.id), workflow.workspace, workflow.lifecycle
+        )
+    with pytest.raises(LocalWorkflowError, match="already abandoned"):
+        workflow.abandon(task.id)
+
+    assert workflow.open_candidates() == []
+    drain = workflow.integrate_queue()
+    assert drain.integrated == () and drain.failed == ()
+
+
+def test_abandon_clean_precheck_leaves_task_unchanged_on_dirty_or_unretained_workshop(
+    local,
+):
+    _root, workflow, _harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    workflow.cancel(task.id, "pending cancel")
+
+    with pytest.raises(LocalWorkflowError, match="--clean"):
+        workflow.abandon(task.id, clean=False, force=True)
+    with pytest.raises(LocalWorkflowError, match="500"):
+        workflow.abandon(task.id, reason="x" * 501)
+
+    clean_ws = workflow.workspace.provision(
+        f"task-{task.number}-spec", task.branch, task.base_sha, attempt=10
+    )
+    dirty_ws = workflow.workspace.provision(
+        f"task-{task.number}-execute", task.branch, task.base_sha, attempt=11
+    )
+    (dirty_ws / "dirty.txt").write_text("keep me\n")
+
+    with pytest.raises(Exception, match="uncommitted changes"):
+        workflow.abandon(task.id, clean=True, force=False)
+    assert workflow.store.get(task.id).abandoned is None
+    assert workflow.cancellation.requested(task.number) is True
+    assert clean_ws.exists()
+    assert dirty_ws.exists()
+
+    (dirty_ws / "dirty.txt").unlink()
+    (dirty_ws / "unretained.txt").write_text("committed locally\n")
+    workflow.workspace.commit_all(dirty_ws, "feat: unretained detached commit")
+
+    with pytest.raises(Exception, match="unretained commits"):
+        workflow.abandon(task.id, clean=True, force=False)
+    assert workflow.store.get(task.id).abandoned is None
+    assert workflow.cancellation.requested(task.number) is True
+    assert clean_ws.exists()
+    assert dirty_ws.exists()
+
+    receipt = workflow.abandon(task.id, reason="   ", clean=True, force=True)
+    assert receipt["reason"] is None
+    assert set(receipt["cleaned_workshops"]) == {str(clean_ws), str(dirty_ws)}
+    assert not clean_ws.exists()
+    assert not dirty_ws.exists()
+    assert workflow.status(task.id)["state"] == "abandoned"
+
+
+def test_abandon_refuses_active_claim_integrated_publishing_and_inflight_integration(
+    local, monkeypatch
+):
+    root, workflow, _harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+
+    monkeypatch.setattr(workflow.lifecycle, "claim_held", lambda number: True)
+    with pytest.raises(LocalWorkflowError, match="active Claim"):
+        workflow.abandon(task.id)
+    monkeypatch.undo()
+
+    # In-flight integration intent (no status or non-failure status) refuses.
+    inflight = workflow.store.update(
+        task,
+        integration={
+            "base_branch": task.base_branch,
+            "base_sha": task.base_sha,
+            "candidate_sha": task.candidate_sha,
+        },
+    )
+    with pytest.raises(LocalWorkflowError, match="integration"):
+        workflow.abandon(inflight.id)
+
+    # In-flight publication refuses.
+    publishing = workflow.store.update(
+        inflight,
+        integration=None,
+        publication={
+            "provider": "github",
+            "stage": "publishing",
+            "intended_sha": task.candidate_sha,
+        },
+    )
+    with pytest.raises(LocalWorkflowError, match="publication"):
+        workflow.abandon(publishing.id)
+
+    # Base branch already at candidate_sha refuses even with integration=None.
+    clean_pub = workflow.store.update(publishing, publication=None)
+    git(
+        root,
+        "update-ref",
+        f"refs/heads/{clean_pub.base_branch}",
+        clean_pub.candidate_sha,
+    )
+    with pytest.raises(LocalWorkflowError, match="already on"):
+        workflow.abandon(clean_pub.id)
+    git(root, "update-ref", f"refs/heads/{clean_pub.base_branch}", clean_pub.base_sha)
+
+    # Failed rebase/integration statuses remain eligible for abandonment.
+    needs_rebase = workflow.store.update(
+        clean_pub,
+        integration={
+            "status": "needs_rebase",
+            "base_branch": task.base_branch,
+            "base_sha": task.base_sha,
+            "candidate_sha": task.candidate_sha,
+        },
+    )
+    abandoned_rebase = workflow.abandon(needs_rebase.id, reason="Conflict too large")
+    assert abandoned_rebase["state"] == "abandoned"
+    assert abandoned_rebase["previous_state"] == "needs_rebase"
+
+    # Integrated Task cannot be abandoned.
+    second = workflow.start("Second task to integrate")
+    second = workflow.approve(second.id, expected_sha=second.spec_sha)
+    second = workflow.integrate(second.id)
+    with pytest.raises(LocalWorkflowError, match="already integrated"):
+        workflow.abandon(second.id)

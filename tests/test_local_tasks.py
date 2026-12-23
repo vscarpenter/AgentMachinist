@@ -377,3 +377,81 @@ def test_unallocated_record_is_rejected_after_index_rollback(store):
         store.get(task.id)
     with pytest.raises(LocalTaskError, match="reuse"):
         create(store)
+
+
+def test_local_task_loads_without_abandoned_and_validates_abandoned_field(store):
+    task = create(store)
+    path = store.tasks_dir / "T1.json"
+    legacy = json.loads(path.read_text())
+    legacy.pop("abandoned", None)
+    path.write_text(json.dumps(legacy))
+    assert store.get(task.id).abandoned is None
+
+    valid_with_reason = store.update(
+        task,
+        abandoned={
+            "abandoned_at": "2026-12-22T20:00:00+00:00",
+            "previous_state": "needs_human",
+            "reason": "Superseded by T2",
+        },
+    )
+    assert valid_with_reason.abandoned == {
+        "abandoned_at": "2026-12-22T20:00:00+00:00",
+        "previous_state": "needs_human",
+        "reason": "Superseded by T2",
+    }
+
+    valid_without_reason = store.update(
+        valid_with_reason,
+        abandoned={
+            "abandoned_at": "2026-12-22T20:00:00+00:00",
+            "previous_state": "awaiting approval",
+        },
+    )
+    assert valid_without_reason.abandoned == {
+        "abandoned_at": "2026-12-22T20:00:00+00:00",
+        "previous_state": "awaiting approval",
+    }
+
+    valid_null_reason = store.update(
+        valid_without_reason,
+        abandoned={
+            "abandoned_at": "2026-12-22T20:00:00+00:00",
+            "previous_state": "awaiting approval",
+            "reason": None,
+        },
+    )
+    assert valid_null_reason.abandoned["reason"] is None
+
+    invalid_values = [
+        "not-a-dict",
+        {"previous_state": "needs_human"},
+        {"abandoned_at": "2026-12-22T20:00:00+00:00"},
+        {"abandoned_at": "2026-12-22T20:00:00", "previous_state": "needs_human"},
+        {"abandoned_at": "not-a-timestamp", "previous_state": "needs_human"},
+        {"abandoned_at": "2026-12-22T20:00:00+00:00", "previous_state": "  "},
+        {"abandoned_at": "2026-12-22T20:00:00+00:00", "previous_state": 123},
+        {
+            "abandoned_at": "2026-12-22T20:00:00+00:00",
+            "previous_state": "needs_human",
+            "extra": True,
+        },
+        {
+            "abandoned_at": "2026-12-22T20:00:00+00:00",
+            "previous_state": "needs_human",
+            "reason": 42,
+        },
+        {
+            "abandoned_at": "2026-12-22T20:00:00+00:00",
+            "previous_state": "needs_human",
+            "reason": "x" * 501,
+        },
+        {
+            "abandoned_at": "2026-12-22T20:00:00+00:00",
+            "previous_state": "needs_human",
+            "reason": "bad\x00reason",
+        },
+    ]
+    for bad in invalid_values:
+        with pytest.raises(LocalTaskError):
+            store.update(valid_null_reason, abandoned=bad)

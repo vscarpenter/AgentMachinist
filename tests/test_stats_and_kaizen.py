@@ -896,3 +896,37 @@ def test_kaizen_close_task_reports_unsupported_status_separately(
     assert "already closed" not in res.output
     assert "unsupported status" in res.output
     assert "deferred" in res.output
+
+
+def test_stats_counts_abandoned_tasks_without_skewing_evaluated_yield(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_repo(tmp_path, monkeypatch)
+    ledgers = _sample_ledgers()[:2]
+    abandoned_ledger = {
+        "schema_version": 1,
+        "task_id": "T9",
+        "created_at": "2026-12-11T10:00:00+00:00",
+        "completed_at": "2026-12-11T11:00:00+00:00",
+        "outcome": "abandoned",
+        "risk_tier": None,
+        "tripwires": [],
+        "rounds": [],
+        "phase_durations_seconds": {"spec": 15.0},
+    }
+    for ledger in (*ledgers, abandoned_ledger):
+        _write_ledger(repo, ledger["task_id"], ledger)
+
+    now = datetime(2026, 12, 11, 16, 0, tzinfo=UTC)
+    report = build_stats_report([*ledgers, abandoned_ledger], since="30d", now=now)
+    assert report.total_tasks == 3
+    assert report.evaluated_tasks == 2
+    assert report.abandoned_tasks == 1
+    assert report.to_dict()["abandoned_tasks"] == 1
+
+    monkeypatch.chdir(repo)
+    res = CliRunner().invoke(main, ["stats", "--json"])
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.output)
+    assert payload["abandoned_tasks"] == 1
+    assert payload["evaluated_tasks"] == 2

@@ -207,6 +207,7 @@ class LocalWorkflow:
     ) -> LocalTask:
         """Approve the displayed immutable Spec, then execute and review locally."""
         with self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
             spec = self.lifecycle.record(task.number, Phase.SPEC)
             if (
                 task.spec_sha is None
@@ -252,6 +253,7 @@ class LocalWorkflow:
         force_execute: bool = False,
         expected_branch_override: str | None = None,
     ) -> LocalTask:
+        self._refuse_abandoned(task)
         spec = self.lifecycle.record(task.number, Phase.SPEC)
         if (
             task.spec_sha is None
@@ -629,6 +631,11 @@ class LocalWorkflow:
         return task
 
     @staticmethod
+    def _refuse_abandoned(task: LocalTask) -> None:
+        if isinstance(task.abandoned, dict):
+            raise LocalWorkflowError(f"Task {task.id} was abandoned.")
+
+    @staticmethod
     def _refuse_needs_human(task: LocalTask) -> None:
         if isinstance(task.rework, dict) and task.rework.get("status") == "needs_human":
             reason = str(task.rework.get("reason") or "needs_human")
@@ -652,6 +659,7 @@ class LocalWorkflow:
                 f"and at most {self.config.limits.max_issue_body_chars} characters"
             )
         with self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
             self._refuse_pending_cancellation(task)
             if task.candidate_sha or any(
                 self.lifecycle.record(task.number, phase)
@@ -706,6 +714,7 @@ class LocalWorkflow:
         if not feedback.strip():
             raise LocalWorkflowError("amendment feedback must not be empty")
         with self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
             self._refuse_pending_cancellation(task)
             ready_candidate(task, self.workspace, self.lifecycle)
             if task.integration is not None:
@@ -744,6 +753,7 @@ class LocalWorkflow:
         onto_head: bool = False,
     ) -> LocalTask:
         with self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
             if onto_head:
                 if phase is not Phase.EXECUTE:
                     raise LocalWorkflowError(
@@ -888,6 +898,7 @@ class LocalWorkflow:
             else IntegrationLock(self.repo_root).acquire(task_id=str(task_id))
         )
         with lock_ctx, self.store.claim(task_id) as task:
+            self._refuse_abandoned(task)
             candidate = ready_candidate(task, self.workspace, self.lifecycle)
             effective_base = effective_base_sha(task)
             risk = evaluate_git_risk(
@@ -1244,6 +1255,96 @@ class LocalWorkflow:
             "the current base: machinist start OBJECTIVE"
         )
 
+    def abandon(
+        self,
+        task_id: str | int,
+        *,
+        reason: str | None = None,
+        clean: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Mark a local Task terminally abandoned without deleting Git branches."""
+        if force and not clean:
+            raise LocalWorkflowError("--force requires --clean")
+        normalized_reason: str | None = None
+        if reason is not None:
+            if "\x00" in reason:
+                raise LocalWorkflowError(
+                    "abandonment reason must not contain NUL bytes"
+                )
+            trimmed = reason.strip()
+            if len(trimmed) > 500:
+                raise LocalWorkflowError(
+                    "abandonment reason must be at most 500 characters"
+                )
+            normalized_reason = trimmed or None
+        with self.store.claim(task_id) as task:
+            if self.lifecycle.claim_held(task.number):
+                raise LocalWorkflowError(
+                    f"Task {task.id} has an active Claim; cancel or wait for it first."
+                )
+            if isinstance(task.abandoned, dict):
+                raise LocalWorkflowError(f"Task {task.id} is already abandoned.")
+            records = {
+                phase: self.lifecycle.record(task.number, phase) for phase in Phase
+            }
+            decision = classify_local_task(task, records=records, claim_held=False)
+            if decision.state == "integrated":
+                raise LocalWorkflowError(
+                    f"Task {task.id} is already integrated and cannot be abandoned."
+                )
+            if (
+                isinstance(task.publication, dict)
+                and task.publication.get("stage") == "publishing"
+            ):
+                raise LocalWorkflowError(
+                    f"Task {task.id} has a publication in flight; finish or reconcile "
+                    "it before abandoning."
+                )
+            if isinstance(task.integration, dict) and task.integration.get(
+                "status"
+            ) not in {"needs_rebase", "integration_gate_failed"}:
+                raise LocalWorkflowError(
+                    f"Task {task.id} has an integration in progress or already recorded; "
+                    "reconcile it before abandoning."
+                )
+            if (
+                task.candidate_sha
+                and self.workspace.branch_sha(task.base_branch) == task.candidate_sha
+            ):
+                raise LocalWorkflowError(
+                    f"Task {task.id} candidate is already on {task.base_branch} "
+                    "and cannot be abandoned."
+                )
+            workshops: list[Path] = []
+            if clean:
+                workshops = self.workspace.list_task_workspaces(task.number)
+                for ws in workshops:
+                    self.workspace.check_removable_workspace(ws, force=force)
+            self.cancellation.clear(task.number)
+            abandoned_at = datetime.now(UTC).isoformat()
+            abandoned_record = {
+                "abandoned_at": abandoned_at,
+                "previous_state": decision.state,
+                "reason": normalized_reason,
+            }
+            task = self.store.update(task, abandoned=abandoned_record)
+            cleaned: list[str] = []
+            for ws in workshops:
+                self.workspace.remove_workspace(ws, force=force)
+                cleaned.append(str(ws))
+            self._sync_task_ledger(task, completed_at=abandoned_at)
+            return {
+                "schema_version": 1,
+                "task_id": task.id,
+                "state": "abandoned",
+                "previous_state": decision.state,
+                "reason": normalized_reason,
+                "abandoned_at": abandoned_at,
+                "cleaned_workshops": cleaned,
+                "branch_preserved": task.branch,
+            }
+
     def cancel(
         self,
         task_id: str | int,
@@ -1253,6 +1354,7 @@ class LocalWorkflow:
     ) -> object:
         # Cancellation must remain available while the foreground operation Claim is held.
         task = self.store.get(task_id)
+        self._refuse_abandoned(task)
         return (
             self.cancellation.clear(task.number)
             if clear
@@ -1338,6 +1440,9 @@ class LocalWorkflow:
             "report": str(self.store.report_path(task)) if task.review_report else None,
             "publication": task.publication,
             "integration": task.integration,
+            "abandoned": dict(task.abandoned)
+            if isinstance(task.abandoned, dict)
+            else None,
             "error": failure.error if failure else None,
             "log_dir": str(
                 self.lifecycle.attempt_log_directory(

@@ -721,3 +721,40 @@ def test_lists_and_removes_only_owned_local_workshops(local_repo, tmp_path):
     assert (stranger / "keep.txt").read_text() == "not ours\n"
     with pytest.raises(WorkspaceError, match="ownership"):
         ws.remove_workspace(stranger, force=True)
+
+
+@pytest.mark.parametrize("strategy", list(WorkspaceStrategy))
+def test_check_removable_workspace_enforces_ownership_dirty_and_unretained_commits(
+    local_repo, tmp_path, strategy
+):
+    ws = workshop(local_repo, tmp_path, strategy)
+    head = git(local_repo, "rev-parse", "HEAD")
+
+    stranger = tmp_path / "workshops" / f"{local_repo.name}-task-9-spec-attempt-1"
+    stranger.mkdir(parents=True)
+    with pytest.raises(WorkspaceError, match="ownership"):
+        ws.check_removable_workspace(stranger)
+
+    clean = ws.provision("task-1-spec", "agent/task-1", head, attempt=1)
+    ws.check_removable_workspace(clean, force=False)
+    assert clean.exists()
+
+    dirty_file = clean / "scratch.txt"
+    dirty_file.write_text("keep me\n")
+    with pytest.raises(WorkspaceError, match="uncommitted changes"):
+        ws.check_removable_workspace(clean, force=False)
+    assert dirty_file.read_text() == "keep me\n"
+    ws.check_removable_workspace(clean, force=True)
+    dirty_file.unlink()
+
+    (clean / "saved.txt").write_text("unretained commit\n")
+    ws.commit_all(clean, "feat: local only commit")
+    with pytest.raises(WorkspaceError, match="unretained commits"):
+        ws.check_removable_workspace(clean, force=False)
+    assert clean.exists()
+    ws.check_removable_workspace(clean, force=True)
+
+    ws.retain_candidate(clean, "agent/task-1", expected_sha=None)
+    ws.check_removable_workspace(clean, force=False)
+    ws.remove_workspace(clean, force=False)
+    assert not clean.exists()
