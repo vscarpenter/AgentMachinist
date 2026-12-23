@@ -921,6 +921,12 @@ class TaskLifecycle:
             "record": _record_payload(record),
         }
         if extra:
+            reserved = set(extra) & set(payload)
+            if reserved:
+                names = ", ".join(sorted(reserved))
+                raise LifecycleError(
+                    f"reserved journal envelope field(s) cannot be overridden: {names}"
+                )
             payload.update(extra)
         serialized = (
             json.dumps(payload, allow_nan=False, separators=(",", ":"), sort_keys=True)

@@ -1699,4 +1699,10 @@ def test_inspect_exposes_amendment_withdrawable(local):
     assert build_local_inspection(root, task.id)["amendment_withdrawable"] is True
 
     workflow.withdraw_amendment(task.id)
-    assert build_local_inspection(root, task.id)["amendment_withdrawable"] is False
+    inspected = build_local_inspection(root, task.id)
+    assert inspected["amendment_withdrawable"] is False
+    assert inspected["state"] == "ready to integrate"
+    assert inspected["issues"] == []
+    assert inspected["spec"]["verified"] is True
+    assert inspected["candidate"]["verified"] is True
+    assert inspected["candidate"]["reviewed"] is True

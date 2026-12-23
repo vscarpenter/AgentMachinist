@@ -1221,6 +1221,10 @@ def test_amend_saves_restore_snapshot_and_withdraw_restores_ready_to_integrate(l
     after = workflow.status(task.id)
     assert after["state"] == "ready to integrate"
     assert after["amendment_withdrawable"] is False
+    restored_spec_rec = workflow.lifecycle.record(task.number, Phase.SPEC)
+    assert restored_spec_rec is not None
+    assert restored_spec_rec.evidence["spec_sha"] == original_spec
+    assert workflow.lifecycle.latest(task.number).phase is Phase.REVIEW
     ledger = read_task_json_artifact(root, task.id, "run.json")
     assert ledger is not None and ledger["spec_sha"] == original_spec
 
@@ -1228,6 +1232,59 @@ def test_amend_saves_restore_snapshot_and_withdraw_restores_ready_to_integrate(l
     integrated = workflow.integrate(task.id)
     assert integrated.integration["status"] == "integrated"
     assert harness.calls == ["spec", "execute", "review", "spec"]
+
+
+def test_second_amend_and_withdraw_allocates_attempt_three_and_keeps_inspect_green(
+    local,
+):
+    import yaml
+
+    from machinist.local_inspection import build_local_inspection
+
+    root, workflow, harness = local
+    settings = root / ".machinist/runs/local/config.yaml"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    local_cfg = workflow.config.model_dump(mode="json")
+    local_cfg["github"] = {
+        **local_cfg["github"],
+        "spec_source": "local",
+        "manage_workflows": False,
+    }
+    settings.write_text(yaml.safe_dump(local_cfg))
+    task = workflow.start("Improve the answer with its regression test")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    original_spec = task.spec_sha
+
+    harness.value = 3
+    first_amend = workflow.amend(task.id, "First amendment")
+    assert first_amend.spec_sha != original_spec
+    workflow.withdraw_amendment(task.id)
+
+    harness.value = 4
+    second_amend = workflow.amend(task.id, "Second amendment")
+    assert second_amend.spec_sha != original_spec
+    assert workflow.lifecycle.record(task.number, Phase.SPEC).attempt == 3
+    workflow.withdraw_amendment(task.id)
+
+    spec_rec = workflow.lifecycle.record(task.number, Phase.SPEC)
+    assert spec_rec is not None and spec_rec.attempt == 1
+    assert spec_rec.evidence["spec_sha"] == original_spec
+    assert workflow.lifecycle.latest(task.number).phase is Phase.REVIEW
+    assert [
+        (item.attempt, item.status)
+        for item in workflow.lifecycle.history(task.number, Phase.SPEC)
+    ] == [
+        (1, RunStatus.SUCCEEDED),
+        (2, RunStatus.SUCCEEDED),
+        (3, RunStatus.SUCCEEDED),
+    ]
+    inspected = build_local_inspection(root, task.id)
+    assert inspected["state"] == "ready to integrate"
+    assert inspected["issues"] == []
+    assert inspected["spec"]["verified"] is True
+    assert inspected["candidate"]["verified"] is True
+    assert inspected["candidate"]["reviewed"] is True
+    assert inspected["amendment_withdrawable"] is False
 
 
 def test_approve_and_abandon_clear_amendment_restore(local):

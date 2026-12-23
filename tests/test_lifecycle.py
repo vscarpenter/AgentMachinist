@@ -761,3 +761,9 @@ def test_restore_succeeded_attempt_preserves_attempt_updated_at_and_history(tmp_
     assert restored_event["spec_sha"] == spec1
     assert restored_event["record"]["attempt"] == 1
     assert restored_event["record"]["updated_at"] == original_spec.updated_at
+
+    for reserved in ("schema_version", "event", "timestamp", "record"):
+        with pytest.raises(LifecycleError, match="reserved"):
+            lifecycle._append_event(
+                original_spec, event="restored", extra={reserved: "overwrite"}
+            )

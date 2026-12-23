@@ -855,7 +855,9 @@ class LocalWorkflow:
             assert isinstance(restore_spec_sha, str) and isinstance(candidate_sha, str)
             spec_record = records[Phase.SPEC]
             needs_spec_restore = (
-                spec_record is None or spec_record.status is not RunStatus.SUCCEEDED
+                spec_record is None
+                or spec_record.status is not RunStatus.SUCCEEDED
+                or spec_record.evidence.get("spec_sha") != restore_spec_sha
             )
             if needs_spec_restore and not any(
                 item.status is RunStatus.SUCCEEDED
