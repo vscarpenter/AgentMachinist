@@ -757,17 +757,26 @@ def test_setup_local_config_creates_then_preserves_idempotently(repo):
     assert "/.machinist/runs/" in (repo / ".git/info/exclude").read_text()
 
     before = local_path(repo).read_bytes()
+    before_stat = local_path(repo).stat()
     preserved = setup_local_config(repo)
     assert preserved.created is False
     assert preserved.updated is False
     assert preserved.path == local_path(repo)
     assert preserved.config == created.config
     assert local_path(repo).read_bytes() == before
+    assert (
+        local_path(repo).stat().st_ino,
+        local_path(repo).stat().st_mtime_ns,
+    ) == (before_stat.st_ino, before_stat.st_mtime_ns)
 
     matching = setup_local_config(repo, test_command="pytest")
     assert matching.created is False
     assert matching.updated is False
     assert local_path(repo).read_bytes() == before
+    assert (
+        local_path(repo).stat().st_ino,
+        local_path(repo).stat().st_mtime_ns,
+    ) == (before_stat.st_ino, before_stat.st_mtime_ns)
 
     updated = setup_local_config(repo, test_command="pytest -q")
     assert updated.created is False
@@ -798,3 +807,37 @@ def test_missing_local_config_errors_mention_setup_local_and_start(repo):
     assert validation.error is not None
     assert "machinist setup --local" in validation.error.message
     assert "machinist start <task>" in validation.error.message
+
+
+def test_setup_local_config_reresolves_under_lock_after_concurrent_change(
+    repo, monkeypatch
+):
+    from machinist import local_setup
+
+    (repo / "machinist.yaml").write_text(
+        "harness:\n  name: local-plugin\n  model: initial-model\n"
+    )
+    local_setup.setup_local_config(repo, test_command="pytest")
+
+    original_open = local_setup.open_regular_file
+    raced = False
+
+    def simulate_concurrent_update(path, **kwargs):
+        nonlocal raced
+        if not raced and path.name == "setup.lock":
+            raced = True
+            (repo / "machinist.yaml").write_text(
+                "harness:\n  name: local-plugin\n  model: concurrent-model\n"
+            )
+        return original_open(path, **kwargs)
+
+    monkeypatch.setattr(local_setup, "open_regular_file", simulate_concurrent_update)
+
+    result = local_setup.setup_local_config(repo, test_command="pytest -q")
+
+    assert raced is True
+    assert result.created is False
+    assert result.updated is True
+    assert result.config.harness.model == "concurrent-model"
+    assert load_local_config(repo).harness.model == "concurrent-model"
+    assert load_local_config(repo).tests.command == "pytest -q"

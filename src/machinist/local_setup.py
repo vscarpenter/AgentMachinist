@@ -109,23 +109,27 @@ def setup_local_config(
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX)
             existed_before = regular_file_exists(path)
-            if existed_before and not _flags_replace_saved_settings(
+            replace = existed_before and _flags_replace_saved_settings(
                 runtime, harness_name, test_command
-            ):
-                existing = resolve_local_config(
-                    runtime.repository_root,
-                    harness_name=harness_name,
-                    test_command=test_command,
-                )
+            )
+            fresh = resolve_local_config(
+                runtime.repository_root,
+                harness_name=harness_name,
+                test_command=test_command,
+            )
+            if existed_before and not replace:
                 return SetupLocalResult(
-                    config=existing,
+                    config=fresh,
                     path=path,
                     created=False,
                     updated=False,
                 )
-            _write_local_config(path, config)
+            LocalWorkspace(
+                runtime.repository_root, fresh.workspace
+            ).ensure_runtime_ignored()
+            _write_local_config(path, fresh)
             return SetupLocalResult(
-                config=config,
+                config=fresh,
                 path=path,
                 created=not existed_before,
                 updated=existed_before,
