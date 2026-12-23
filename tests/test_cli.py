@@ -4043,6 +4043,8 @@ def test_clean_prune_rounds_safety_and_json_contract(tmp_path, monkeypatch):
         ["clean", "--prune-rounds", "--json"],
         ["clean", "--issue", "1", "--prune-rounds"],
         ["clean", "--issue", "1", "--prune-rounds", "--json"],
+        ["clean", "--issue", "1", "--all", "--prune-rounds"],
+        ["clean", "--issue", "1", "--all", "--prune-rounds", "--json"],
     ):
         bad = runner.invoke(main, bad_args)
         assert bad.exit_code == 2, (bad_args, bad.output)
@@ -4112,3 +4114,58 @@ def test_clean_prune_rounds_safety_and_json_contract(tmp_path, monkeypatch):
     assert ws.branch_sha("agent/T3-r1") == head
     assert ws.branch_sha("agent/T4-r1") == head
     assert ws.branch_sha("agent/T5-r1") == head
+
+
+def test_clean_all_without_prune_rounds_ignores_corrupt_task_record(
+    tmp_path, monkeypatch
+):
+    from machinist.local_workspace import LocalWorkspace
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "Test User"], check=True
+    )
+    (repo / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-qm", "initial"],
+        check=True,
+        capture_output=True,
+    )
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    local_dir = repo / ".machinist/runs/local"
+    tasks_dir = local_dir / "tasks"
+    tasks_dir.mkdir(parents=True)
+    (local_dir / "config.yaml").write_text(
+        "version: 1\n"
+        f"workspace:\n  root: {tmp_path / 'workshops'}\n"
+        "tests:\n  command: pytest\n"
+        "review:\n  enabled: true\n"
+        "github:\n  spec_source: local\n  manage_workflows: false\n",
+        encoding="utf-8",
+    )
+    (tasks_dir / "T1.json").write_text("{corrupt json", encoding="utf-8")
+
+    local_cfg = load_config(local_dir / "config.yaml")
+    ws = LocalWorkspace(repo, local_cfg.workspace)
+    t1_ws = ws.provision("task-1-execute", "agent/task-1", head, attempt=1)
+    assert t1_ws.exists()
+
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+    result = runner.invoke(main, ["clean", "--all", "--force", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["action"] == "remove"
+    assert payload["pruned_branches"] == []
+    assert not t1_ws.exists()

@@ -48,7 +48,7 @@ def rework_branch_name(branch_prefix: str, task_id: str, round_number: int) -> s
 def rework_branch_pattern(branch_prefix: str, task_id: str) -> re.Pattern[str]:
     """Return a strict matcher for one Task's rework round branches only."""
     prefix = branch_prefix if branch_prefix.endswith("/") else f"{branch_prefix}/"
-    return re.compile(rf"^{re.escape(prefix)}{re.escape(task_id)}-r[1-9][0-9]*$")
+    return re.compile(rf"^{re.escape(prefix)}{re.escape(task_id)}-r[1-9][0-9]*\Z")
 
 
 def is_rework_eligible_gate_failure(report: Mapping[str, Any] | None) -> bool:

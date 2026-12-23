@@ -2278,11 +2278,14 @@ def test_start_body_and_model_override_non_persistent(tmp_path, monkeypatch):
         ],
         ["start", "Add cache", "--body", "x" * 21],
         ["start", "Add cache", "--body", "bad\x00body"],
+        ["start", "Add cache", "--model", "bad\x00model"],
         ["start", "Add cache", "--model", ""],
         ["start", "Add cache", "--model", "   "],
     ):
         bad = runner.invoke(main, bad_args, input="ignored\n")
         assert bad.exit_code == 2, (bad_args, bad.output)
+        if "\x00model" in bad_args[-1]:
+            assert "--model must not contain NUL bytes" in bad.output
     assert captured == []
 
     # Valid --body and --model pass body and non-persistent Spec model override.

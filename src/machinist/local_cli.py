@@ -859,6 +859,8 @@ def start_command(
     if body_text is not None and "\x00" in body_text:
         raise click.UsageError("--body must not contain NUL bytes")
     if model is not None:
+        if "\x00" in model:
+            raise click.UsageError("--model must not contain NUL bytes")
         model = model.strip()
         if not model:
             raise click.UsageError("--model must be a non-empty string")

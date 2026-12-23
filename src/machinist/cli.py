@@ -3095,7 +3095,9 @@ def clean(
     _, task_id = resolve_cli_target(target, task_id, allow_issue_number=False)
     if issue_number is not None and task_id is not None:
         raise click.UsageError("--issue and --task cannot be combined")
-    if prune_rounds and task_id is None and not all_workspaces:
+    if prune_rounds and (
+        issue_number is not None or (task_id is None and not all_workspaces)
+    ):
         raise click.UsageError("--prune-rounds requires a local Task target or --all.")
     try:
         legacy_ws = None
@@ -3135,7 +3137,7 @@ def clean(
             if local_ws is None:
                 raise ConfigError(
                     "local Task Workshops need saved local configuration; "
-                    "run 'machinist start' first"
+                    "run 'machinist setup --local' or 'machinist start' first"
                 )
             if local_lifecycle.claim_held(number):
                 raise LifecycleError(
@@ -3252,7 +3254,11 @@ def clean(
             owned.extend(("issue", path) for path in legacy_ws.list_workspaces())
         if local_ws is not None:
             owned.extend(("task", path) for path in local_ws.list_workspaces())
-        prunable_groups = _prunable_round_branches(repo_root, local_ws, local_lifecycle)
+        prunable_groups = (
+            _prunable_round_branches(repo_root, local_ws, local_lifecycle)
+            if not all_workspaces or prune_rounds
+            else []
+        )
 
         entries = [
             _clean_workspace_entry(
