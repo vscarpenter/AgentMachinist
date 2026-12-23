@@ -261,9 +261,9 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
         # not hide the problem the way a retry or a running Phase's cancel does.
         recovery_action = decision.next_action.startswith(
             (
-                "machinist retry --task ",
+                "machinist retry ",
                 "machinist continue ",
-                "machinist cancel --task ",
+                "machinist cancel ",
             )
         ) and not decision.next_action.endswith(" --clear")
         state = (
@@ -288,7 +288,6 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
                     [
                         "machinist",
                         "amend",
-                        "--task",
                         task.id,
                         "--feedback",
                         "Describe the changes you want.",

@@ -270,7 +270,7 @@ class LocalWorkflow:
         if not self._approved(task):
             raise LocalWorkflowError(
                 f"Approval required: inspect the Spec, then run machinist approve "
-                f"--task {task.id} --spec-sha {task.spec_sha}"
+                f"{task.id} --spec-sha {task.spec_sha}"
             )
         self._refuse_needs_human(task)
 
@@ -1212,7 +1212,7 @@ class LocalWorkflow:
             raise LocalWorkflowError(
                 f"{task.id} rebase conflicted on: {listed}. Base checkout left "
                 f"untouched. Re-implement onto current HEAD with: "
-                f"machinist retry --task {task.id} --phase execute --onto-head"
+                f"machinist retry {task.id} --phase execute --onto-head"
             ) from exc
         except IntegrationGateFailedError as exc:
             task = self.store.update(
@@ -1232,7 +1232,7 @@ class LocalWorkflow:
             raise LocalWorkflowError(
                 f"{task.id}: {exc}. Base checkout left untouched. Re-implement "
                 f"onto current HEAD with: "
-                f"machinist retry --task {task.id} --phase execute --onto-head"
+                f"machinist retry {task.id} --phase execute --onto-head"
             ) from exc
 
         rebased_risk = evaluate_git_risk(
@@ -1401,7 +1401,7 @@ class LocalWorkflow:
         if pending is not None:
             raise LocalWorkflowError(
                 f"{task.id} has a pending cancellation: {pending.reason}. Clear it "
-                f"first with machinist cancel --task {task.id} --clear"
+                f"first with machinist cancel {task.id} --clear"
             )
 
     def _base_unmoved(self, task: LocalTask) -> bool:

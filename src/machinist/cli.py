@@ -3330,7 +3330,7 @@ def clean(
         click.echo(
             "\nUse 'machinist clean --all' to remove all, "
             "'machinist clean --issue <n>' for one issue, or "
-            "'machinist clean --task T1' for one local Task."
+            "'machinist clean T1' for one local Task."
         )
     except (LocalTaskError, *_MACHINIST_ERRORS) as exc:
         raise click.ClickException(str(exc)) from exc

@@ -156,8 +156,7 @@ def test_refused_continuation_names_the_local_retry_command(local):
     with pytest.raises(LifecycleError) as refused:
         workflow.continue_task(task.id)
     assert str(refused.value) == (
-        "Task T1 execute previously failed; "
-        "run 'machinist retry --task T1 --phase execute'"
+        "Task T1 execute previously failed; run 'machinist retry T1 --phase execute'"
     )
 
 
@@ -354,7 +353,7 @@ def test_status_reports_a_baseline_failure_with_its_error_and_logs(local):
     assert status["log_dir"] == str(
         root / ".machinist/runs/local/logs/issue-1/spec/attempt-1"
     )
-    assert status["next_action"] == "machinist retry --task T1 --phase spec"
+    assert status["next_action"] == "machinist retry T1 --phase spec"
     assert harness.calls == []
 
 
@@ -660,14 +659,14 @@ def test_pending_cancellation_on_an_idle_task_is_visible_and_named(local):
     status = workflow.status(task.id)
     assert status["cancellation"]["reason"] == "changed my mind"
     assert status["cancellation"]["requested_at"]
-    assert status["next_action"] == "machinist cancel --task T1 --clear"
+    assert status["next_action"] == "machinist cancel T1 --clear"
     assert workflow.phase_running(task.id) is False
 
     workflow.cancel(task.id, clear=True)
 
     status = workflow.status(task.id)
     assert status["cancellation"] is None
-    assert status["next_action"].startswith("machinist approve --task T1")
+    assert status["next_action"].startswith("machinist approve T1")
 
 
 @pytest.mark.parametrize("phase", [Phase.REVIEW, Phase.EXECUTE])
@@ -695,7 +694,7 @@ def test_retry_of_the_wrong_phase_names_the_phase_that_stopped(local):
     with pytest.raises(
         LocalWorkflowError,
         match=r"T1 stopped in execute, not review\. Retry that Phase: "
-        r"machinist retry --task T1 --phase execute",
+        r"machinist retry T1 --phase execute",
     ):
         workflow.retry(task.id, phase=Phase.REVIEW)
 
@@ -778,7 +777,7 @@ def test_revise_refuses_while_a_cancellation_is_pending(local):
     with pytest.raises(
         LocalWorkflowError,
         match=r"T1 has a pending cancellation: changed my mind\. Clear it first "
-        r"with machinist cancel --task T1 --clear",
+        r"with machinist cancel T1 --clear",
     ):
         workflow.revise(task.id, "Keep the change smaller")
 
@@ -801,7 +800,7 @@ def test_amend_refuses_while_a_cancellation_is_pending(local):
     assert status["candidate_sha"] == task.candidate_sha
 
 
-FRESH = "machinist retry --task T1 --phase execute --fresh"
+FRESH = "machinist retry T1 --phase execute --fresh"
 
 
 def _fail_gate(workflow):
@@ -831,8 +830,7 @@ def test_harness_interruption_keeps_the_plain_resume_retry(local):
         workflow.approve(task.id, expected_sha=task.spec_sha)
 
     assert (
-        workflow.status(task.id)["next_action"]
-        == "machinist retry --task T1 --phase execute"
+        workflow.status(task.id)["next_action"] == "machinist retry T1 --phase execute"
     )
 
 

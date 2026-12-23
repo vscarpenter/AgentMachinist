@@ -51,9 +51,7 @@ def revision_workflow(monkeypatch):
                     "command": "git diff exact-prior exact-current -- spec.md",
                     "error": None,
                 },
-                "next_action": (
-                    f"machinist approve --task {task_id} --spec-sha {SPEC_SHA}"
-                ),
+                "next_action": (f"machinist approve {task_id} --spec-sha {SPEC_SHA}"),
             }
 
     monkeypatch.setattr("machinist.local_cli._existing_workflow", lambda: Workflow())
@@ -72,7 +70,7 @@ def test_revise_delegates_exact_feedback_and_shows_new_approval(revision_workflo
     assert "-Old acceptance" in result.output
     assert "+Keep the exact feedback." in result.output
     assert result.output.index("Plan changes") < result.output.index("# Revised Spec")
-    assert f"approve --task T1 --spec-sha {SPEC_SHA}" in result.output
+    assert f"approve T1 --spec-sha {SPEC_SHA}" in result.output
 
 
 @pytest.mark.parametrize("mode", ["unchanged", "truncated", "unavailable"])
@@ -105,7 +103,7 @@ def test_revision_receipts_preserve_fresh_approval_and_full_comparison(
             in result.output
         )
     assert "# Revised Spec" in result.output
-    assert f"approve --task T1 --spec-sha {SPEC_SHA}" in result.output
+    assert f"approve T1 --spec-sha {SPEC_SHA}" in result.output
 
 
 @pytest.mark.parametrize("task_id", ["1", "T0", "T01", "t1", "T1/../../T2"])

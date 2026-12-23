@@ -1,5 +1,11 @@
 # Track 3: Paired CLI & Mac App Usability Design (Approach 1)
 
+> [!IMPORTANT]
+> **Historical design record.** Preserved implementation context, not current
+> operating instructions. See [Getting Started](../../getting-started.md),
+> [Architecture and lifecycle](../../architecture.md), and
+> [Local workflow](../../local-workflow.md) for current behavior.
+
 - **Date:** 2026-12-22
 - **Repositories:**
   - `AgentMachinist` CLI (`origin/main` @ `5222ab5`, post-PR #97)

@@ -315,7 +315,7 @@ def _render_status(
         click.echo(f"Next: machinist inspect {payload['id']}")
         click.echo(f"Accept after review: machinist integrate {payload['id']}")
         click.echo(
-            f"Request changes: machinist amend --task {payload['id']} --feedback 'Describe the change'"
+            f"Request changes: machinist amend {payload['id']} --feedback 'Describe the change'"
         )
     elif payload.get("next_action"):
         click.echo(f"Next: {payload['next_action']}")
@@ -608,7 +608,7 @@ def cancel_local(task_id: str, reason: str, *, clear: bool) -> None:
             click.echo(
                 f"{task_id}: No Phase is running. The cancellation stays pending and "
                 "stops the next Phase at its first checkpoint. Clear it with: "
-                f"machinist cancel --task {task_id} --clear"
+                f"machinist cancel {task_id} --clear"
             )
 
 

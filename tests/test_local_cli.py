@@ -97,7 +97,7 @@ def local_cli(monkeypatch, tmp_path):
                 "spec": "## Plan\nMake the recovery command actionable.\n",
                 "candidate_sha": None,
                 "report": None,
-                "next_action": f"machinist approve --task T1 --spec-sha {SHA}",
+                "next_action": f"machinist approve T1 --spec-sha {SHA}",
             }
 
     workflow = Workflow()
@@ -130,7 +130,7 @@ def test_start_shows_spec_and_exact_approval_command_without_executing(local_cli
         ("start", "Make configuration errors explain the recovery command", "", {})
     ]
     assert "Make the recovery command actionable" in result.output
-    assert f"approve --task T1 --spec-sha {SHA}" in result.output
+    assert f"approve T1 --spec-sha {SHA}" in result.output
 
 
 @pytest.mark.parametrize(
@@ -156,7 +156,7 @@ def test_spec_recovery_receipt_shows_saved_revision_difference(
     assert result.exit_code == 0, result.output
     assert "-old plan\n+recovered plan" in result.output
     assert result.output.index("Plan changes") < result.output.index("## Plan")
-    assert f"approve --task T1 --spec-sha {SHA}" in result.output
+    assert f"approve T1 --spec-sha {SHA}" in result.output
 
 
 def test_start_can_read_bounded_task_body_from_stdin(local_cli):
@@ -282,7 +282,7 @@ def test_cancel_on_an_idle_task_says_it_stays_pending(local_cli):
     assert result.exit_code == 0, result.output
     assert "No Phase is running" in result.output
     assert "stops the next Phase" in result.output
-    assert "machinist cancel --task T1 --clear" in result.output
+    assert "machinist cancel T1 --clear" in result.output
 
 
 def test_cancel_on_a_running_task_says_it_was_requested(local_cli):
@@ -390,7 +390,7 @@ def test_plan_receipt_names_characters_a_terminal_does_not_show(local_cli, monke
         "21 tag (from line 40), 4 zero-width (from line 3). "
         "The Harness reads hidden text, so check where it starts before approving."
     ) in result.output
-    assert f"approve --task T1 --spec-sha {SHA}" in result.output
+    assert f"approve T1 --spec-sha {SHA}" in result.output
 
 
 def test_plan_receipt_counts_one_hidden_character_in_the_singular(
@@ -567,7 +567,7 @@ def test_status_reopens_the_spec_to_review_before_approval(local_cli):
 
     assert result.exit_code == 0, result.output
     assert "Make the recovery command actionable" in result.output
-    assert f"approve --task T1 --spec-sha {SHA}" in result.output
+    assert f"approve T1 --spec-sha {SHA}" in result.output
 
 
 def test_local_and_legacy_approval_targets_cannot_be_mixed(local_cli):
@@ -962,7 +962,7 @@ def test_real_foreground_workflow_preserves_checkout_until_explicit_integration(
     status = runner.invoke(main, ["status", "T1", "--json"])
     snapshot = json.loads(status.output)
     spec_sha = snapshot["spec_sha"]
-    assert f"approve --task T1 --spec-sha {spec_sha}" in start.output
+    assert f"approve T1 --spec-sha {spec_sha}" in start.output
     assert git("rev-parse", "HEAD") == baseline
     rejected = runner.invoke(main, ["approve", "--task", "T1", "--spec-sha", "f" * 40])
     assert rejected.exit_code == 1 and calls == ["spec"]
@@ -988,7 +988,7 @@ def test_status_renders_baseline_failure_error_logs_and_both_recoveries(local_cl
         "spec": None,
         "candidate_sha": None,
         "report": None,
-        "next_action": "machinist retry --task T1 --phase spec",
+        "next_action": "machinist retry T1 --phase spec",
         "error": "verification gates blocked: tests (failed)\ntests: E ImportError",
         "log_dir": "/repo/.machinist/runs/local/logs/issue-1/spec/attempt-1",
     }
@@ -1003,7 +1003,7 @@ def test_status_renders_baseline_failure_error_logs_and_both_recoveries(local_cl
     )
     assert "before any Harness work" in result.output
     assert "start a new Task" in result.output
-    assert "Next: machinist retry --task T1 --phase spec" in result.output
+    assert "Next: machinist retry T1 --phase spec" in result.output
 
 
 def test_start_checks_the_checkout_before_saving_local_configuration(

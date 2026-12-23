@@ -3764,7 +3764,7 @@ def test_clean_manages_local_task_workshops_without_root_config(tmp_path):
         listed = runner.invoke(main, ["clean"])
         assert listed.exit_code == 0, listed.output
         assert "Found 2 workspace(s)" in listed.output
-        assert "clean --task T1" in listed.output
+        assert "clean T1" in listed.output
 
         one = runner.invoke(main, ["clean", "T1", "--force"])
         assert one.exit_code == 0, one.output

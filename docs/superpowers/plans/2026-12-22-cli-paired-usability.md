@@ -1,5 +1,11 @@
 # Track 3 CLI Paired Usability Implementation Plan (Slices A & B)
 
+> [!IMPORTANT]
+> **Historical design record.** Preserved implementation context, not current
+> operating instructions. See [Getting Started](../../getting-started.md),
+> [Architecture and lifecycle](../../architecture.md), and
+> [Local workflow](../../local-workflow.md) for current behavior.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Implement all CLI-side deliverables of Track 3 (Approach 1 — Slices A & B): pre-start `setup --local`, terminal whole-Task `abandon T1` + `status --include-abandoned`, `amend T1 --withdraw` + `amendment_withdrawable`, `start --body`/`--model`, positional `kaizen add T1`, opt-in `clean --prune-rounds` + `"prunable_round_branches"`, and Slice B positional `T1` hint normalization + state documentation.
