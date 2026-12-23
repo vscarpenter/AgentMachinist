@@ -635,7 +635,8 @@ class Workspace:
         """Assert pre-removal safety for a Workshop whose ownership is verified."""
         self._assert_bound_custody(target)
         if self.config.strategy is WorkspaceStrategy.WORKTREE:
-            if not self._registered_worktree(target):
+            registered, locked = self._worktree_registration(target)
+            if not registered:
                 if force:
                     return
                 if target.is_dir() and not any(target.iterdir()):
@@ -645,6 +646,11 @@ class Workspace:
                     "refusing removal without force"
                 )
             if not force:
+                if locked:
+                    raise WorkspaceError(
+                        f"workspace {target} is locked; unlock it or rerun with "
+                        "force only if disposable"
+                    )
                 if self.has_changes(target):
                     raise WorkspaceError(
                         f"workspace {target} has uncommitted changes; inspect it and "
@@ -1799,7 +1805,12 @@ class Workspace:
         ref = f"refs/heads/{target_branch}"
         if not self._branch_exists(self.repo_root, ref):
             return True
-        return self._resolve_commit(self.repo_root, ref) != head
+        return (
+            self._run(
+                self.repo_root, "merge-base", "--is-ancestor", head, ref
+            ).returncode
+            != 0
+        )
 
     def _assert_owned_checkout(self, path: Path) -> None:
         if self.config.strategy is WorkspaceStrategy.WORKTREE:
@@ -1818,15 +1829,28 @@ class Workspace:
                 f"workspace {path} origin does not match controller repository"
             )
 
-    def _registered_worktree(self, path: Path) -> bool:
+    def _worktree_registration(self, path: Path) -> tuple[bool, bool]:
+        """Return ``(registered, locked)`` for ``path`` from worktree porcelain."""
         output = self._git(self.repo_root, "worktree", "list", "--porcelain")
+        resolved_target = path.resolve()
+        in_entry = False
         for line in output.splitlines():
-            if not line.startswith("worktree "):
+            if not line:
+                if in_entry:
+                    return True, False
                 continue
-            registered = Path(line.removeprefix("worktree ")).resolve()
-            if registered == path:
-                return True
-        return False
+            if line.startswith("worktree "):
+                if in_entry:
+                    return True, False
+                in_entry = (
+                    Path(line.removeprefix("worktree ")).resolve() == resolved_target
+                )
+            elif in_entry and (line == "locked" or line.startswith("locked ")):
+                return True, True
+        return (True, False) if in_entry else (False, False)
+
+    def _registered_worktree(self, path: Path) -> bool:
+        return self._worktree_registration(path)[0]
 
     def _snapshot_nodes(self, root: Path) -> Iterator[Path]:
         """Yield a changed node tree without following links or Git metadata."""

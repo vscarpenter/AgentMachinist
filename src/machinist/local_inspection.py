@@ -266,11 +266,13 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
             )
         ) and not decision.next_action.endswith(" --clear")
         state = (
-            "evidence unavailable" if issues and not recovery_action else decision.state
+            "evidence unavailable"
+            if issues and not recovery_action and not is_abandoned
+            else decision.state
         )
         action = (
             shlex.join(["git", "log", "--oneline", task.branch])
-            if issues and not recovery_action
+            if issues and not recovery_action and not is_abandoned
             else decision.next_action
         )
         next_actions = [] if is_abandoned else [_text(action)]

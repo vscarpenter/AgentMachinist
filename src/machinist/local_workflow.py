@@ -1308,9 +1308,11 @@ class LocalWorkflow:
                     f"Task {task.id} has an integration in progress or already recorded; "
                     "reconcile it before abandoning."
                 )
-            if (
-                task.candidate_sha
-                and self.workspace.branch_sha(task.base_branch) == task.candidate_sha
+            if task.candidate_sha and (
+                self.workspace.branch_sha(task.base_branch) == task.candidate_sha
+                or self.workspace.is_ancestor(
+                    task.candidate_sha, f"refs/heads/{task.base_branch}"
+                )
             ):
                 raise LocalWorkflowError(
                     f"Task {task.id} candidate is already on {task.base_branch} "
@@ -1321,7 +1323,6 @@ class LocalWorkflow:
                 workshops = self.workspace.list_task_workspaces(task.number)
                 for ws in workshops:
                     self.workspace.check_removable_workspace(ws, force=force)
-            self.cancellation.clear(task.number)
             abandoned_at = datetime.now(UTC).isoformat()
             abandoned_record = {
                 "abandoned_at": abandoned_at,
@@ -1329,11 +1330,12 @@ class LocalWorkflow:
                 "reason": normalized_reason,
             }
             task = self.store.update(task, abandoned=abandoned_record)
+            self.cancellation.clear(task.number)
+            self._sync_task_ledger(task, completed_at=abandoned_at)
             cleaned: list[str] = []
             for ws in workshops:
                 self.workspace.remove_workspace(ws, force=force)
                 cleaned.append(str(ws))
-            self._sync_task_ledger(task, completed_at=abandoned_at)
             return {
                 "schema_version": 1,
                 "task_id": task.id,

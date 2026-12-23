@@ -758,3 +758,44 @@ def test_check_removable_workspace_enforces_ownership_dirty_and_unretained_commi
     ws.check_removable_workspace(clean, force=False)
     ws.remove_workspace(clean, force=False)
     assert not clean.exists()
+
+
+@pytest.mark.parametrize("strategy", list(WorkspaceStrategy))
+def test_check_removable_workspace_allows_retained_ancestor_spec_workshop(
+    local_repo, tmp_path, strategy
+):
+    ws = workshop(local_repo, tmp_path, strategy)
+    base = git(local_repo, "rev-parse", "HEAD")
+
+    spec_ws = ws.provision("task-1-spec", "agent/task-1", base, attempt=1)
+    (spec_ws / "spec.md").write_text("# Spec\n")
+    ws.commit_all(spec_ws, "docs(spec): save spec")
+    spec_sha = ws.retain_candidate(spec_ws, "agent/task-1", expected_sha=None)
+
+    exec_ws = ws.provision("task-1-execute", "agent/task-1", spec_sha, attempt=2)
+    (exec_ws / "impl.py").write_text("VALUE = 1\n")
+    ws.commit_all(exec_ws, "feat: implement spec")
+    ws.retain_candidate(exec_ws, "agent/task-1", expected_sha=spec_sha)
+
+    # spec_ws HEAD is now an ancestor of agent/task-1 (not exact tip); still safe.
+    ws.check_removable_workspace(spec_ws, force=False)
+    ws.remove_workspace(spec_ws, force=False)
+    assert not spec_ws.exists()
+
+
+def test_check_removable_workspace_rejects_locked_worktree_without_force(
+    local_repo, tmp_path
+):
+    ws = workshop(local_repo, tmp_path, WorkspaceStrategy.WORKTREE)
+    head = git(local_repo, "rev-parse", "HEAD")
+    path = ws.provision("task-1-spec", "agent/task-1", head, attempt=1)
+    git(local_repo, "worktree", "lock", "--reason", "keep", str(path))
+
+    with pytest.raises(WorkspaceError, match="locked"):
+        ws.check_removable_workspace(path, force=False)
+    assert path.exists()
+
+    ws.check_removable_workspace(path, force=True)
+    git(local_repo, "worktree", "unlock", str(path))
+    ws.remove_workspace(path, force=False)
+    assert not path.exists()

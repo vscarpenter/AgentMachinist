@@ -960,7 +960,9 @@ def test_abandon_marks_terminal_clears_cancellation_and_blocks_mutations(local):
 def test_abandon_clean_precheck_leaves_task_unchanged_on_dirty_or_unretained_workshop(
     local,
 ):
-    _root, workflow, _harness = local
+    from machinist.workspace import WorkspaceError
+
+    root, workflow, _harness = local
     task = workflow.start("Improve the answer with its regression test")
     workflow.cancel(task.id, "pending cancel")
 
@@ -977,7 +979,7 @@ def test_abandon_clean_precheck_leaves_task_unchanged_on_dirty_or_unretained_wor
     )
     (dirty_ws / "dirty.txt").write_text("keep me\n")
 
-    with pytest.raises(Exception, match="uncommitted changes"):
+    with pytest.raises(WorkspaceError, match="uncommitted changes"):
         workflow.abandon(task.id, clean=True, force=False)
     assert workflow.store.get(task.id).abandoned is None
     assert workflow.cancellation.requested(task.number) is True
@@ -988,12 +990,21 @@ def test_abandon_clean_precheck_leaves_task_unchanged_on_dirty_or_unretained_wor
     (dirty_ws / "unretained.txt").write_text("committed locally\n")
     workflow.workspace.commit_all(dirty_ws, "feat: unretained detached commit")
 
-    with pytest.raises(Exception, match="unretained commits"):
+    with pytest.raises(WorkspaceError, match="unretained commits"):
         workflow.abandon(task.id, clean=True, force=False)
     assert workflow.store.get(task.id).abandoned is None
     assert workflow.cancellation.requested(task.number) is True
     assert clean_ws.exists()
     assert dirty_ws.exists()
+
+    git(dirty_ws, "reset", "--hard", task.base_sha)
+    git(root, "worktree", "lock", "--reason", "in use", str(clean_ws))
+    with pytest.raises(WorkspaceError, match="locked"):
+        workflow.abandon(task.id, clean=True, force=False)
+    assert workflow.store.get(task.id).abandoned is None
+    assert workflow.cancellation.requested(task.number) is True
+    assert clean_ws.exists()
+    git(root, "worktree", "unlock", str(clean_ws))
 
     receipt = workflow.abandon(task.id, reason="   ", clean=True, force=True)
     assert receipt["reason"] is None
@@ -1001,6 +1012,79 @@ def test_abandon_clean_precheck_leaves_task_unchanged_on_dirty_or_unretained_wor
     assert not clean_ws.exists()
     assert not dirty_ws.exists()
     assert workflow.status(task.id)["state"] == "abandoned"
+
+
+def test_abandon_clone_strategy_refuses_unretained_and_allows_force(tmp_path):
+    from machinist.workspace import WorkspaceError
+
+    root = tmp_path / "clone_repo"
+    root.mkdir()
+    git(root, "init", "-b", "main")
+    git(root, "config", "user.name", "Test")
+    git(root, "config", "user.email", "test@example.com")
+    (root / ".gitignore").write_text("__pycache__/\n/.machinist/runs/\n")
+    (root / "feature.py").write_text("def answer():\n    return 1\n")
+    (root / "tests").mkdir()
+    (root / "tests/test_feature.py").write_text(
+        "import unittest\nfrom feature import answer\n"
+        "class TestFeature(unittest.TestCase):\n"
+        "    def test_answer(self): self.assertEqual(answer(), 1)\n"
+    )
+    git(root, "add", ".")
+    git(root, "commit", "-m", "baseline")
+    config = MachinistConfig.model_validate(
+        {
+            "workspace": {
+                "root": str(tmp_path / "clone_workshops"),
+                "strategy": "clone",
+            },
+            "tests": {"command": f"{sys.executable} -m unittest discover -s tests"},
+            "review": {"enabled": True},
+        }
+    )
+    harness = Harness()
+    workflow = LocalWorkflow(
+        config, repo_root=root, harness_factory=lambda phase, number: harness
+    )
+    task = workflow.start("Improve the answer with its regression test")
+    ws = workflow.workspace.provision(
+        f"task-{task.number}-execute", task.branch, task.base_sha, attempt=5
+    )
+    (ws / "extra.txt").write_text("clone-only commit\n")
+    workflow.workspace.commit_all(ws, "feat: clone only")
+
+    with pytest.raises(WorkspaceError, match="unretained commits"):
+        workflow.abandon(task.id, clean=True, force=False)
+    assert workflow.store.get(task.id).abandoned is None
+    assert ws.exists()
+
+    receipt = workflow.abandon(task.id, clean=True, force=True)
+    assert receipt["state"] == "abandoned"
+    assert receipt["cleaned_workshops"] == [str(ws)]
+    assert not ws.exists()
+
+
+def test_abandon_syncs_run_ledger_before_removing_workshops(local, monkeypatch):
+    from machinist.local_artifacts import read_task_json_artifact
+    from machinist.workspace import WorkspaceError
+
+    root, workflow, _harness = local
+    task = workflow.start("Improve the answer with its regression test")
+    ws = workflow.workspace.provision(
+        f"task-{task.number}-spec", task.branch, task.base_sha, attempt=10
+    )
+
+    def fail_remove(_path, *, force=False):
+        raise WorkspaceError("simulated removal failure")
+
+    monkeypatch.setattr(workflow.workspace, "remove_workspace", fail_remove)
+    with pytest.raises(WorkspaceError, match="simulated removal failure"):
+        workflow.abandon(task.id, clean=True, force=False)
+
+    assert workflow.store.get(task.id).abandoned is not None
+    ledger = read_task_json_artifact(root, task.id, "run.json")
+    assert ledger is not None and ledger["outcome"] == "abandoned"
+    assert ws.exists()
 
 
 def test_abandon_refuses_active_claim_integrated_publishing_and_inflight_integration(
@@ -1048,6 +1132,19 @@ def test_abandon_refuses_active_claim_integrated_publishing_and_inflight_integra
         f"refs/heads/{clean_pub.base_branch}",
         clean_pub.candidate_sha,
     )
+    with pytest.raises(LocalWorkflowError, match="already on"):
+        workflow.abandon(clean_pub.id)
+    # Base branch with an additional commit on top of candidate_sha also refuses.
+    descendant_sha = git(
+        root,
+        "commit-tree",
+        f"{clean_pub.candidate_sha}^{{tree}}",
+        "-p",
+        clean_pub.candidate_sha,
+        "-m",
+        "later commit on base",
+    )
+    git(root, "update-ref", f"refs/heads/{clean_pub.base_branch}", descendant_sha)
     with pytest.raises(LocalWorkflowError, match="already on"):
         workflow.abandon(clean_pub.id)
     git(root, "update-ref", f"refs/heads/{clean_pub.base_branch}", clean_pub.base_sha)

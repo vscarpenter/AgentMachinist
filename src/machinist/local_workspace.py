@@ -163,6 +163,27 @@ class LocalWorkspace:
             return None
         return self.resolve_commit(ref)
 
+    def is_ancestor(self, ancestor_sha: str, descendant_ref: str) -> bool:
+        """Return True when ``ancestor_sha`` is reachable from ``descendant_ref``."""
+        self._controller_custody()
+        self._workspace._validate_sha(ancestor_sha, label="ancestor commit")
+        if (
+            not descendant_ref
+            or descendant_ref.startswith("-")
+            or any(c in descendant_ref for c in "\0\n\r")
+        ):
+            raise WorkspaceError("invalid descendant Git reference")
+        return (
+            self._workspace._run(
+                self.repo_root,
+                "merge-base",
+                "--is-ancestor",
+                ancestor_sha,
+                descendant_ref,
+            ).returncode
+            == 0
+        )
+
     def provision(
         self,
         task: str,

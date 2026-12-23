@@ -1658,3 +1658,33 @@ def test_inspect_abandoned_task_is_terminal_and_skips_branch_drift(local):
     assert "State: abandoned" in rendered
     assert "Abandoned: from ready to integrate (Superseded by T2)" in rendered
     assert "\nNext: " not in rendered
+
+
+def test_inspect_abandoned_keeps_state_and_next_action_even_with_issues(
+    local, monkeypatch
+):
+    from machinist.local_inspection import build_local_inspection
+
+    root, workflow, _harness, task = delivered(local)
+    workflow.abandon(task.id, reason="Corrupt artifact test")
+    monkeypatch.setattr(
+        "machinist.local_inspection._saved_spec",
+        lambda _task, _rec, _ws, issues: (
+            issues.append("Simulated spec read failure."),
+            {
+                "sha": task.spec_sha,
+                "verified": False,
+                "text": None,
+                "truncated": False,
+                "command": None,
+                "hidden_characters": None,
+                "criteria": None,
+            },
+        )[1],
+    )
+
+    payload = build_local_inspection(root, task.id)
+    assert payload["state"] == "abandoned"
+    assert payload["next_action"] == "Task abandoned. History remains on disk."
+    assert payload["next_actions"] == []
+    assert "Simulated spec read failure." in payload["issues"]
