@@ -24,6 +24,14 @@ from machinist.verification import VerificationError
 SHA = "a" * 40
 
 
+def _separate_stderr_runner() -> CliRunner:
+    runner = CliRunner()
+    # Click before 8.2 mixes stderr into stdout unless explicitly disabled.
+    if hasattr(runner, "mix_stderr"):
+        runner.mix_stderr = False
+    return runner
+
+
 @pytest.fixture
 def local_cli(monkeypatch, tmp_path):
     events = []
@@ -1380,7 +1388,8 @@ def test_integrate_queue_json_success_and_failure_exit_codes(local_cli, monkeypa
         lambda *, ack_elevated=False, keep_going=False: success_result,
         raising=False,
     )
-    ok = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    runner = _separate_stderr_runner()
+    ok = runner.invoke(main, ["integrate", "--queue", "--json"])
     assert ok.exit_code == 0, ok.stderr
     assert ok.stderr == ""
     assert json.loads(ok.stdout) == {
@@ -1403,7 +1412,7 @@ def test_integrate_queue_json_success_and_failure_exit_codes(local_cli, monkeypa
         lambda *, ack_elevated=False, keep_going=False: empty_result,
         raising=False,
     )
-    empty = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    empty = runner.invoke(main, ["integrate", "--queue", "--json"])
     assert empty.exit_code == 0, empty.stderr
     assert json.loads(empty.stdout) == {
         "schema_version": 1,
@@ -1424,7 +1433,7 @@ def test_integrate_queue_json_success_and_failure_exit_codes(local_cli, monkeypa
         lambda *, ack_elevated=False, keep_going=False: failed_result,
         raising=False,
     )
-    failed = CliRunner().invoke(main, ["integrate", "--queue", "--json"])
+    failed = runner.invoke(main, ["integrate", "--queue", "--json"])
     assert failed.exit_code == 1
     assert failed.stderr == ""
     assert json.loads(failed.stdout) == {
@@ -1462,7 +1471,8 @@ def test_integrate_single_json_prints_status_and_never_prompts_tty(
     }
     monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: expected_status)
 
-    ok = CliRunner().invoke(main, ["integrate", "T1", "--json"])
+    runner = _separate_stderr_runner()
+    ok = runner.invoke(main, ["integrate", "T1", "--json"])
     assert ok.exit_code == 0, ok.stderr
     assert ok.stderr == ""
     assert json.loads(ok.stdout) == expected_status
@@ -1499,7 +1509,7 @@ def test_integrate_single_json_prints_status_and_never_prompts_tty(
         )
 
     monkeypatch.setattr(local_cli.workflow, "integrate", fail_elevated)
-    refused = CliRunner().invoke(main, ["integrate", "T1", "--rebase", "--json"])
+    refused = runner.invoke(main, ["integrate", "T1", "--rebase", "--json"])
     assert refused.exit_code == 1
     assert refused.stdout == ""
     assert "--ack-elevated" in refused.stderr
@@ -1621,7 +1631,7 @@ def test_clean_json_unconfigured_git_repo_vs_non_git_vs_removal(tmp_path, monkey
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     monkeypatch.chdir(repo)
-    runner = CliRunner()
+    runner = _separate_stderr_runner()
 
     listed = runner.invoke(main, ["clean", "--json"])
     assert listed.exit_code == 0, listed.stderr
@@ -1663,7 +1673,7 @@ def test_clean_json_lists_and_removes_local_workshops_and_reports_claims(
     repo = tmp_path / "repo"
     first, second = _configure_local_workshops(repo, tmp_path / "workshops")
     monkeypatch.chdir(repo)
-    runner = CliRunner()
+    runner = _separate_stderr_runner()
 
     expected_first = {
         "kind": "task",
@@ -1804,7 +1814,7 @@ def test_clean_json_lists_and_removes_legacy_issue_workshops(tmp_path, monkeypat
         capture_output=True,
     )
     monkeypatch.chdir(repo)
-    runner = CliRunner()
+    runner = _separate_stderr_runner()
     init_res = runner.invoke(main, ["init", "--no-workflows"])
     assert init_res.exit_code == 0, init_res.stderr
     config_path = repo / "machinist.yaml"
@@ -1846,7 +1856,7 @@ def test_clean_json_lists_and_removes_legacy_issue_workshops(tmp_path, monkeypat
 
 
 def test_amend_feedback_file_stdin(local_cli, tmp_path):
-    runner = CliRunner()
+    runner = _separate_stderr_runner()
 
     ok = runner.invoke(
         main,
@@ -1889,6 +1899,7 @@ def test_amend_feedback_file_stdin(local_cli, tmp_path):
     assert symlink_res.exit_code != 0
     assert "could not safely read" in symlink_res.stderr
     assert "secret feedback" not in symlink_res.output
+    assert "secret feedback" not in symlink_res.stderr
     assert local_cli.events == []
 
     missing_res = runner.invoke(
@@ -1935,7 +1946,7 @@ def test_cli_setup_local_json_and_human(tmp_path, monkeypatch):
         lambda command: "/bin/codex" if command == "codex" else None,
     )
     monkeypatch.chdir(repo)
-    runner = CliRunner()
+    runner = _separate_stderr_runner()
 
     created = runner.invoke(
         main,
