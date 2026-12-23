@@ -589,7 +589,7 @@ _COMMAND_GROUPS: list[tuple[str, list[str]]] = [
     ),
     (
         "Readiness and settings",
-        ["rehearse", "doctor", "harnesses", "config", "update-check"],
+        ["setup", "rehearse", "doctor", "harnesses", "config", "update-check"],
     ),
     (
         "GitHub automation — optional",

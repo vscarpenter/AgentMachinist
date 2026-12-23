@@ -742,3 +742,59 @@ def test_saved_settings_never_gain_an_agents_file_later(repo):
     config = ensure_local_config(repo)
 
     assert config.instructions.execute.paths == []
+
+
+def test_setup_local_config_creates_then_preserves_idempotently(repo):
+    from machinist.local_setup import SetupLocalResult, setup_local_config
+    from machinist.local_tasks import LocalTaskStore
+
+    created = setup_local_config(repo, test_command="pytest")
+    assert isinstance(created, SetupLocalResult)
+    assert created.created is True
+    assert created.updated is False
+    assert created.path == local_path(repo)
+    assert created.config.tests.command == "pytest"
+    assert "/.machinist/runs/" in (repo / ".git/info/exclude").read_text()
+
+    before = local_path(repo).read_bytes()
+    preserved = setup_local_config(repo)
+    assert preserved.created is False
+    assert preserved.updated is False
+    assert preserved.path == local_path(repo)
+    assert preserved.config == created.config
+    assert local_path(repo).read_bytes() == before
+
+    matching = setup_local_config(repo, test_command="pytest")
+    assert matching.created is False
+    assert matching.updated is False
+    assert local_path(repo).read_bytes() == before
+
+    updated = setup_local_config(repo, test_command="pytest -q")
+    assert updated.created is False
+    assert updated.updated is True
+    assert updated.path == local_path(repo)
+    assert updated.config.tests.command == "pytest -q"
+    assert "pytest -q" in local_path(repo).read_text()
+
+    LocalTaskStore(repo).create("Intent", "Detailed intent", "main", "a" * 40, "agent/")
+    after_update = local_path(repo).read_bytes()
+    with pytest.raises(ConfigError) as error:
+        setup_local_config(repo, test_command="other")
+    assert str(local_path(repo)) in str(error.value)
+    assert "machinist config set --local" in str(error.value)
+    assert local_path(repo).read_bytes() == after_update
+
+
+def test_missing_local_config_errors_mention_setup_local_and_start(repo):
+    from machinist.local_config_cli import validate_local_config
+
+    with pytest.raises(ConfigError) as error:
+        load_local_config(repo)
+    assert "machinist setup --local" in str(error.value)
+    assert "machinist start <task>" in str(error.value)
+
+    validation = validate_local_config(repo)
+    assert not validation.ok
+    assert validation.error is not None
+    assert "machinist setup --local" in validation.error.message
+    assert "machinist start <task>" in validation.error.message

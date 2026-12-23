@@ -15,7 +15,12 @@ from urllib.parse import urlsplit
 import click
 
 from machinist.cancellation import CancellationError
-from machinist.config import ConfigError, MachinistConfig, NotificationEvent
+from machinist.config import (
+    ConfigError,
+    MachinistConfig,
+    NotificationEvent,
+    harness_identifier,
+)
 from machinist.criteria import format_criteria_checklist
 from machinist.diagnostics import describe_hidden_characters, hidden_characters
 from machinist.forge import (
@@ -36,6 +41,7 @@ from machinist.kaizen import (
     load_kaizen_entries,
 )
 from machinist.lifecycle import LifecycleError, Phase, TaskLifecycle
+from machinist.local_config_cli import LOCAL_CONFIG_CHANGE_NOTICE
 from machinist.local_setup import (
     AGENTS_FILE,
     ensure_local_config,
@@ -43,6 +49,7 @@ from machinist.local_setup import (
     load_local_config,
     resolve_local_config,
     retry_local_config,
+    setup_local_config,
 )
 from machinist.local_tasks import LocalTaskError, LocalTaskStore
 from machinist.local_workflow import LocalWorkflow, LocalWorkflowError
@@ -673,6 +680,89 @@ def parse_issue_url(
     return resolved_provider, repository, bound_host, int(match.group(2))
 
 
+@click.command("setup")
+@click.option(
+    "--local",
+    "local_mode",
+    is_flag=True,
+    help="Create or validate saved settings for local Tasks.",
+)
+@click.option(
+    "--harness",
+    "harness_name",
+    type=HarnessChoice(),
+    help=(
+        f"Use an installed full-pipeline Harness: {BUILT_IN_HARNESSES}, "
+        "or an installed plugin."
+    ),
+)
+@click.option(
+    "--test-cmd",
+    help="Required verification command for this local repository.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print machine-readable JSON.")
+def setup_command(
+    local_mode: bool,
+    harness_name: str | None,
+    test_cmd: str | None,
+    as_json: bool,
+) -> None:
+    """Configure repository-local settings before starting the first Task."""
+    if not local_mode:
+        raise click.UsageError(
+            "pass --local to configure local Tasks ('machinist setup --local'), "
+            "or run 'machinist init' for GitHub Actions"
+        )
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        result = setup_local_config(
+            root, harness_name=harness_name, test_command=test_cmd
+        )
+        if as_json:
+            payload = {
+                "schema_version": 1,
+                "workflow": "local",
+                "created": result.created,
+                "updated": result.updated,
+                "path": str(result.path),
+                "configuration": {
+                    "workflow": "local",
+                    "source": "saved",
+                    "path": str(result.path),
+                    "changes_apply": LOCAL_CONFIG_CHANGE_NOTICE,
+                },
+                **result.config.effective_projection(),
+            }
+            click.echo(json.dumps(payload, indent=2, sort_keys=True))
+            return
+        status_label = (
+            "Created" if result.created else "Updated" if result.updated else "Verified"
+        )
+        phase_harnesses = {
+            phase: harness_identifier(result.config.harness_for(phase).name)
+            for phase in ("spec", "execute", "review")
+        }
+        gates = [
+            gate
+            for gate in result.config.resolved_verification_gates()
+            if gate.required
+        ]
+        gate_summary = ", ".join(f"{gate.name} ({gate.command})" for gate in gates)
+        click.echo(f"{status_label} local configuration: {result.path}")
+        if len(set(phase_harnesses.values())) == 1:
+            click.echo(f"Harness: {phase_harnesses['execute']}")
+        else:
+            click.echo(
+                "Harnesses: "
+                + ", ".join(
+                    f"{phase}={name}" for phase, name in phase_harnesses.items()
+                )
+            )
+        click.echo(f"Required gates: {gate_summary}")
+        click.echo("Next: machinist config show --local")
+        click.echo('Start a Task: machinist start "Describe your change"')
+
+
 @click.command("start")
 @click.argument("objective", required=False)
 @click.option(
@@ -1181,6 +1271,7 @@ def kaizen_list_command(status_filter: str, as_json: bool) -> None:
 
 def register_local_commands(group: click.Group) -> None:
     for command in (
+        setup_command,
         start_command,
         revise_command,
         continue_command,

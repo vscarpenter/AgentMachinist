@@ -1893,3 +1893,103 @@ def test_amend_feedback_file_stdin(local_cli, tmp_path):
     file_ok = runner.invoke(main, ["amend", "T1", "--feedback-file", str(real_file)])
     assert file_ok.exit_code == 0, file_ok.stderr
     assert local_cli.events == [("amend", "T1", "Tighten error wording")]
+
+
+def test_cli_setup_requires_local_flag(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(main, ["setup"])
+
+    assert result.exit_code == 2
+    assert "machinist setup --local" in result.output
+    assert "machinist init" in result.output
+    assert not (repo / ".machinist").exists()
+
+
+def test_cli_setup_local_json_and_human(tmp_path, monkeypatch):
+    from machinist.harness import HarnessRegistry
+    from machinist.harness.codex import Codex
+    from machinist.local_config_cli import LOCAL_CONFIG_CHANGE_NOTICE
+    from machinist.local_tasks import LocalTaskStore
+
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.setattr(
+        "machinist.local_setup.discover_harnesses",
+        lambda: HarnessRegistry({"codex": Codex}),
+    )
+    monkeypatch.setattr(
+        "machinist.local_setup.shutil.which",
+        lambda command: "/bin/codex" if command == "codex" else None,
+    )
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    created = runner.invoke(
+        main,
+        ["setup", "--local", "--harness", "codex", "--test-cmd", "pytest -q", "--json"],
+    )
+    assert created.exit_code == 0, created.stderr
+    assert created.stderr == ""
+    payload = json.loads(created.stdout)
+    expected_path = str(repo / ".machinist/runs/local/config.yaml")
+    assert payload["schema_version"] == 1
+    assert payload["workflow"] == "local"
+    assert payload["created"] is True
+    assert payload["updated"] is False
+    assert payload["path"] == expected_path
+    assert payload["configuration"] == {
+        "workflow": "local",
+        "source": "saved",
+        "path": expected_path,
+        "changes_apply": LOCAL_CONFIG_CHANGE_NOTICE,
+    }
+    assert payload["harness"]["execute"]["name"] == "codex"
+    assert any(
+        gate["required"] and gate["command"] == "pytest -q"
+        for gate in payload["verification"]["gates"]
+    )
+
+    shown = runner.invoke(main, ["config", "show", "--local", "--json"])
+    assert shown.exit_code == 0, shown.stderr
+    shown_payload = json.loads(shown.stdout)
+    assert shown_payload["configuration"]["path"] == expected_path
+    assert shown_payload["verification"]["gates"] == payload["verification"]["gates"]
+
+    preserved = runner.invoke(main, ["setup", "--local"])
+    assert preserved.exit_code == 0, preserved.output
+    assert "Verified" in preserved.output
+    assert expected_path in preserved.output
+    assert "Harness: codex" in preserved.output
+    assert "pytest -q" in preserved.output
+    assert "machinist config show --local" in preserved.output
+    assert "machinist start" in preserved.output
+
+    updated = runner.invoke(main, ["setup", "--local", "--test-cmd", "pytest -x"])
+    assert updated.exit_code == 0, updated.output
+    assert "Updated" in updated.output
+    assert "pytest -x" in updated.output
+
+    LocalTaskStore(repo).create("Intent", "Detailed intent", "main", "a" * 40, "agent/")
+    conflict = runner.invoke(
+        main, ["setup", "--local", "--test-cmd", "pytest -k smoke", "--json"]
+    )
+    assert conflict.exit_code == 1
+    assert conflict.stdout == ""
+    assert "machinist config set --local" in conflict.stderr
+
+    fresh_repo = tmp_path / "fresh"
+    _init_git_repo(fresh_repo)
+    monkeypatch.chdir(fresh_repo)
+    human_created = runner.invoke(
+        main, ["setup", "--local", "--harness", "codex", "--test-cmd", "pytest -q"]
+    )
+    assert human_created.exit_code == 0, human_created.output
+    assert "Created" in human_created.output
+    assert str(fresh_repo / ".machinist/runs/local/config.yaml") in human_created.output
+    assert "Harness: codex" in human_created.output
+    assert "pytest -q" in human_created.output
+    assert "machinist config show --local" in human_created.output
+    assert "machinist start" in human_created.output
