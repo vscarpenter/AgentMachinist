@@ -70,6 +70,9 @@ _SAFE_GIT_CONFIG = (
     "push.recurseSubmodules=no",
     "submodule.recurse=false",
     "protocol.ext.allow=never",
+    # Git can start maintenance in the background after a commit or fetch. The
+    # supervisor may see that process before it detaches and refuse the command.
+    "maintenance.auto=false",
 )
 
 
