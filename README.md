@@ -23,9 +23,9 @@ The controller owns commits, Task records, and optional publication. Local
 integration is an explicit fast-forward operation into your clean base checkout.
 AgentMachinist never merges remotely or automatically.
 
-This guide covers **AgentMachinist 0.25.0**.
+This guide covers **AgentMachinist 0.26.0**.
 Package reference:
-[AgentMachinist 0.25.0 on PyPI](https://pypi.org/project/agentmachinist/0.25.0/).
+[AgentMachinist 0.26.0 on PyPI](https://pypi.org/project/agentmachinist/0.26.0/).
 
 ## Install
 
@@ -36,7 +36,7 @@ uv tool install agentmachinist
 machinist --version
 ```
 
-With Git and AgentMachinist 0.25.0, you can [save an issue](#save-an-issue-for-later)
+With Git and AgentMachinist, you can [save an issue](#save-an-issue-for-later)
 before installing a coding agent. Planning a real Task requires a supported
 Harness (`claude`, `codex`, `opencode`, `pi`, or `goose`).
 GitHub operations require authenticated [`gh`](https://cli.github.com).
@@ -113,7 +113,7 @@ disposable first, copy [examples/first-task](examples/first-task/README.md).
 
 ### Work through a Task in one terminal
 
-With AgentMachinist 0.25.0, you can read the plan for a real Task,
+With `machinist start --guided`, you can read the plan for a real Task,
 approve its exact commit, and inspect the result in one command. This uses your
 Harness and provider quota. Start on a clean branch with the prerequisites above.
 
@@ -132,11 +132,17 @@ the saved plan. Use `-h` on any command for help.
 
 ## Save an issue for later
 
-**Unreleased, source checkout only.** Run `uv run machinist issue new` in a
-terminal to choose a destination, enter a title, and add an optional description.
+Run this command in a terminal to choose a destination, enter a title, and
+add an optional description.
+
+```sh
+machinist issue new
+```
+
 Press Enter at the destination prompt to save locally. For GitHub or GitLab,
-check the project shown and answer `y` to submit. Use `-i` with `--title` to
-answer only the remaining questions.
+check the project shown and answer `y` to submit. Press Enter to cancel.
+Supplying `--title` skips prompts. Add `-i` or `--interactive` to answer
+only the remaining questions.
 
 On a named Git branch with at least one commit, save an idea without model work.
 You can do this before setup and while you have uncommitted edits.
@@ -191,7 +197,7 @@ version, so run `machinist sync-workflows` after each upgrade.
 
 | Command | Purpose |
 | --- | --- |
-| `machinist issue new [-i\|--interactive]` | Prompt for missing fields in a terminal. Omit `--title` to start the prompts automatically (unreleased, source checkout only). |
+| `machinist issue new [-i\|--interactive]` | Prompt for missing fields in a terminal. Omit `--title` to start the prompts automatically. |
 | `machinist issue new --title <title> [--provider local\|github\|gitlab] [--body <text>\|--body-file <path\|->] [--host <host>] [--json]` | Save a local Task or open a remote issue without generating a Spec. |
 | `machinist setup --local [--harness <name>] [--test-cmd <command>] [--json]` | Save or validate local settings without starting a Task. |
 | `machinist start [<objective>] [--body-file <path>] [--from-issue <url>]` | Save a local Task, generate its Spec, and stop for exact human Approval (prompts in a terminal if omitted). |

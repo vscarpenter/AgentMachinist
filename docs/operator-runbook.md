@@ -1,6 +1,6 @@
 # Operator runbook
 
-This runbook covers AgentMachinist 0.25.0, including local Tasks, GitHub
+This runbook covers AgentMachinist 0.26.0, including local Tasks, GitHub
 and GitLab issues, optional publication, diagnostics, and recovery.
 See the [installation instructions](getting-started.md#install) for the
 package installation and optional contributor setup.
@@ -24,10 +24,11 @@ candidate diff, Verification, Review, and next action without fetching forge
 state. Read it before `machinist integrate T1`.
 
 To [save an issue for later](local-workflow.md#create-an-issue-for-later),
-run `machinist issue new --title "Explain invalid timezones"`. This saves a
-local Task at the current commit. Use `--provider github` or `--provider gitlab`
-to open an issue at Git origin. See [issue recovery](#issue-recovery) for
-setup and submission errors.
+run `machinist issue new` in a terminal. Press Enter for a local Task at the
+current commit or choose GitHub or GitLab and confirm the destination.
+For scripts, supply `--title` and omit `--interactive`. Adding `--provider github`
+or `--provider gitlab` then submits directly to Git origin. See
+[issue recovery](#issue-recovery) for setup and submission errors.
 
 Use `machinist start --guided` in a terminal
 to approve the displayed Spec and inspect the result inline. Pressing Enter
@@ -92,7 +93,8 @@ can use a cloud model; it does not establish offline inference.
 | --- | --- |
 | A local issue shows `awaiting spec` and `configured` is `false` | Run `machinist setup --local` with an installed Harness and a required Gate. From a clean checkout, run `machinist continue T1` with the printed ID. Use `machinist abandon T1` to retire it without setup. |
 | The plan uses an older commit | Check `base_sha` in `machinist status T1 --json`. The Task keeps the commit from capture. To plan against newer code, create a new Task after committing the changes. |
-| The destination or host is rejected | Confirm that Git `origin` has exactly one URL, no separate push URL, and no URL rewrites. Choose the provider that matches the project. On a self-hosted forge, pass the exact hostname with `--host`. |
+| The command asks for `--title` instead of prompting | Run in a terminal with both input and output attached. For redirected streams, `--json`, or `--body-file -`, supply `--title` and omit `-i`. |
+| The destination or host is rejected | Confirm that Git `origin` has exactly one URL, no separate push URL, and no URL rewrites. Choose the provider that matches the project. On a self-hosted forge, enter the exact hostname at the prompt or pass it with `--host`. |
 | The forge rejects the request | Check the account and host with `gh auth status` or `glab auth status` and confirm permission to open issues in that project. |
 | Submission times out or returns an unexpected URL | Check the project for an existing issue before retrying to avoid duplicates. If you supplied a description, reuse the printed draft under `.machinist/runs/intake/` with `--body-file`. Title-only submissions have no draft. |
 

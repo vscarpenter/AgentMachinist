@@ -29,7 +29,7 @@ Task bodies, imported issues, PR/MR branches, and Verification failure output
 are untrusted input. The repository owner, default branch, local configuration
 and Verification commands, installed Harness, and the local user account
 launching AgentMachinist are trusted inputs. This policy describes
-AgentMachinist 0.25.0. The Goose adapter, added in 0.19.0, has advisory
+AgentMachinist 0.26.0. The Goose adapter, added in 0.19.0, has advisory
 read-only control.
 
 ## Security Invariants
@@ -48,8 +48,9 @@ Security-sensitive behavior should preserve these properties:
 - Concurrent remote changes must not be overwritten; pushes remain lease-bound.
 - `machinist issue new` defaults to local storage. Remote creation requires
   an explicit provider, a single validated Git origin, and exact host confirmation
-  for self-hosted forges. The returned URL must identify the expected project
-  and issue. Issue creation never grants Approval.
+  for self-hosted forges. Interactive creation requires confirmation before
+  writing a remote draft or contacting the forge. The returned URL must
+  identify the expected project and issue. Issue creation never grants Approval.
 - Optional publication must bind the origin to the intended forge host and
   repository and verify the exact PR/MR identity and reviewed candidate SHA.
 - Untrusted issue and repository data must not escape configured workspace,

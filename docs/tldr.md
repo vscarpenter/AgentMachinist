@@ -16,7 +16,7 @@ commit is the candidate. See the [glossary](glossary.html) and
 
 ## Try the workflow free
 
-This guide covers **AgentMachinist 0.25.0**. You need Python 3.12 or newer (tested
+This guide covers **AgentMachinist 0.26.0**. You need Python 3.12 or newer (tested
 on 3.12 to 3.14), `uv`, and Git. Install the package, then try the workflow:
 
 ```sh
@@ -53,8 +53,8 @@ For a disposable real Task, use the [example project](https://github.com/vscarpe
 
 ## Start, read, and approve
 
-To [plan later](local-workflow.md#create-an-issue-for-later), save an issue with
-`machinist issue new --title "Explain invalid timezones"`. After setup, use `machinist continue T1`.
+To [plan later](local-workflow.md#create-an-issue-for-later), run `machinist issue new` and
+press Enter to choose local storage. After setup, use `machinist continue T1`.
 To plan a new Task now, use `start`. Planning uses model quota. Add `--guided` to approve and inspect inline.
 
 ```sh

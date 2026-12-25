@@ -9,8 +9,8 @@ AgentMachinist takes a Task through an exact human-approved Spec, isolated
 implementation, verification, and independent Review. You can integrate the
 reviewed candidate locally and optionally publish it to GitHub or GitLab.
 
-This guide covers AgentMachinist 0.25.0, including issue creation, guided
-Approval, saved local settings, and readiness checks in a fresh Workshop.
+This guide covers AgentMachinist 0.26.0, including interactive issue creation,
+guided Approval, saved local settings, and readiness checks in a fresh Workshop.
 
 ## What is AgentMachinist?
 
@@ -201,9 +201,10 @@ both workflows in one checkout.
 
 ### Save an issue before planning
 
-**Unreleased, source checkout only.** Run `uv run machinist issue new` for
-[interactive prompts](local-workflow.md#create-an-issue-for-later). To supply
-the title and answer the other questions, use
+Run `machinist issue new` in a terminal for
+[interactive prompts](local-workflow.md#create-an-issue-for-later).
+Press Enter to choose local storage, or select GitHub or GitLab and confirm
+the project before submitting. To supply the title and answer the other questions, use
 `machinist issue new --interactive --title "Explain invalid timezones"`.
 
 `machinist issue new --title "Explain invalid timezones"` records the current

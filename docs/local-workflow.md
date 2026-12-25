@@ -10,8 +10,8 @@ verification, independent Review, and explicit local integration. GitHub or
 GitLab can supply the initial issue and receive the completed change whenever
 you choose to publish it.
 
-This guide covers AgentMachinist 0.25.0, including issue creation, guided
-Approval, local inspection, and readiness in a fresh Workshop.
+This guide covers AgentMachinist 0.26.0, including interactive issue creation,
+guided Approval, local inspection, and readiness in a fresh Workshop.
 Use the [package installation](getting-started.md#install) and run local commands
 in the repository you want to change. The existing
 [GitHub issue workflow](getting-started.md#github-setup-and-automation)
@@ -449,9 +449,9 @@ Use `machinist issue new` from anywhere in the Git working tree to record an
 idea without running a Harness, starting Verification, or applying a dispatch
 label.
 
-### Interactive prompts (unreleased, source checkout only)
+### Interactive prompts
 
-Run `uv run machinist issue new` in a terminal. Press Enter for the default
+Run `machinist issue new` in a terminal. Press Enter for the default
 local destination or type `github` or `gitlab`. For example, on a GitHub project
 you'll see the following prompts.
 

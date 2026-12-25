@@ -1634,3 +1634,11 @@ They do not measure model latency, forge operations, or human reading time.
   forge and Harness commands. Verify the new tests on Python 3.12–3.14.
 - [x] Update package metadata, the changelog, and current operating guides
   for the CLI features and workflow fixes since 0.24.0.
+
+## 0.26.0 release preparation (2026-12-25)
+
+- [x] Prompt for missing issue details and confirm interactive remote submissions.
+  Preserve noninteractive commands for scripts and JSON receipts.
+- [x] Exercise prompts, cancellation, and self-hosted confirmation with simulated
+  forge commands. Check the issue tests on Python 3.12–3.14.
+- [x] Update the package version, changelog, and operating guides.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.26.0 — 2026-12-25
 
 - Run `machinist issue new` in a terminal to choose local, GitHub, or GitLab,
   enter a title, and optionally add a description. Interactive remote creation

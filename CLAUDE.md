@@ -17,8 +17,8 @@ Task → Spec commit → human Approval → Execute → verification → Review
 
 Python 3.12 or newer (tested on 3.12 to 3.14), Click CLI (`machinist`),
 pydantic config, packaged with hatchling, packaged for PyPI as `agentmachinist`
-(current release: 0.25.0).
-This guide describes the 0.25.0 package and workflow.
+(current release: 0.26.0).
+This guide describes the 0.26.0 package and workflow.
 This repository dogfoods itself: the root `machinist.yaml` configures the
 pipeline for this repo (`spec_source: github-actions`, ordered workflow,
 format, lint, type, and coverage/test gates from `scripts/verify.sh`).
@@ -136,8 +136,8 @@ never-merges rule only for that human-directed local operation.
   dispatch and shell completion load `cli.py` to register the commands.
 - `local_cli.py` — local command handlers and terminal output. `issue new` saves
   an unplanned local Task or explicitly opens a GitHub or GitLab issue at
-  origin. In the unreleased source checkout, omitting `--title` in a terminal
-  or passing `-i` prompts for missing fields and confirms remote writes.
+  origin. In a terminal, omitting `--title` or passing `-i` prompts for
+  missing fields and confirms remote writes.
   `task_drafts.py` preserves supplied remote descriptions under
   `.machinist/runs/intake/`. `start --guided` prompts for exact-SHA Approval and prints
   inspection inline. Plain `start` still stops at the plan. Local `status`
@@ -427,7 +427,13 @@ a GitHub Release tagged `v<version>`. The release workflow enforces
 tag/version equality, reruns the suite, smoke-tests the installed wheel
 (including packaged templates), and publishes last.
 
-## Current checkout (2026-12-24)
+## Current checkout (2026-12-25)
+
+- **0.26.0 adds interactive issue creation.** `machinist issue new` prompts
+  for a destination, title, and optional description. A remote issue requires
+  confirmation of the project before the controller saves a draft or contacts
+  the forge. Supplying `--title` skips prompts unless you add `--interactive`.
+  Scripts, `--json`, and stdin descriptions require noninteractive input.
 
 - **0.25.0 adds issue creation, guided Approval, and local CLI improvements.**
   Local issues use the existing Task store and pin the current commit even

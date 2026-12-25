@@ -760,7 +760,7 @@
       <h1>Make a change you can check.</h1>
       <p class="hero-lede">AgentMachinist helps your coding agent make a change you can check before accepting it. Read its plan, approve the work, then inspect the changes, checks, and a separate review.</p>
       <p>Begin with the <a href="#rehearse">free guided rehearsal</a>, then check your project and make one small real change. Prefer text? Use the <a href="tldr.md">short guide (Markdown)</a>.</p>
-      <div class="version-note" role="note"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.8 20h18.4L12 3Z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 9v5m0 3h.01" stroke="currentColor" stroke-width="1.8"/></svg><p data-release="released"><strong>This guide covers AgentMachinist 0.25.0.</strong> Try the guided rehearsal free, then check your project and make one small change. <a href="legacy-github-actions.html">GitHub automation</a> is optional.</p></div>
+      <div class="version-note" role="note"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.8 20h18.4L12 3Z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 9v5m0 3h.01" stroke="currentColor" stroke-width="1.8"/></svg><p data-release="released"><strong>This guide covers AgentMachinist 0.26.0.</strong> Try the guided rehearsal free, then check your project and make one small change. <a href="legacy-github-actions.html">GitHub automation</a> is optional.</p></div>
     </div><figure class="hero-visual reveal">
         <svg viewBox="0 0 620 520" role="img" aria-label="A local Task becomes an exact Spec commit, receives human Approval, passes implementation and verification, receives independent advisory Review, and awaits explicit local integration.">
           <defs>
@@ -912,7 +912,7 @@ telemetry:
     <section class="section shell" id="first-task"><header class="section-head"><h2>Make one small real change.</h2><p>Planning, revising, and implementing a Task use your Harness's model quota. Choose an observable result with a focused acceptance test. The examples below use Task <code>T1</code>. Follow the ID and exact SHA printed by your own run.</p></header>
       <aside class="tip-box">
         <h3>Want to plan later?</h3>
-        <p data-release="unreleased"><strong>Unreleased, source checkout only.</strong> Run <code>uv run machinist issue new</code> in a terminal to choose a destination and enter the issue details. Press Enter to choose local storage. Remote issues require confirmation at the prompt.</p>
+        <p data-release="released">Run <code>machinist issue new</code> in a terminal to choose a destination, enter a title, and add an optional description. Press Enter to choose local storage. For GitHub or GitLab, check the project and answer <code>y</code> to submit or press Enter to cancel.</p>
         <p>On a named branch with an initial commit, <code>machinist issue new --title "Add CSV export for filtered transaction rows"</code> saves a local Task. You can do this before setup, even with unfinished edits. Read it with <code>machinist inspect T1</code>.</p>
         <p>When ready, run <code>machinist setup --local</code> if needed, then <code>machinist continue T1</code> from a clean checkout. This generates a Spec from the saved commit. Skip the <code>start</code> example below and go straight to reading your plan.</p>
       </aside>
@@ -1007,7 +1007,8 @@ machinist integrate T1</pre></div><p>A dirty checkout, switched or changed base,
     <section class="section shell" id="publication"><header class="section-head"><h2>Work with GitHub or GitLab.</h2><p>Use a forge to share an issue, import one for planning, or publish a reviewed change. Each is optional.</p></header>
       <div class="tip-box">
         <h3>Open an issue without starting work</h3>
-        <p>Choose the provider that matches your Git <code>origin</code>. Authenticate <code>gh</code> for GitHub or <code>glab</code> for GitLab. For a self-hosted forge, confirm the hostname with <code>--host</code>.</p>
+        <p>Choose the provider that matches your Git <code>origin</code>. Authenticate <code>gh</code> for GitHub or <code>glab</code> for GitLab. For a self-hosted forge, confirm the hostname at the prompt or with <code>--host</code>.</p>
+        <p>The following commands submit directly. Add <code>-i</code> or <code>--interactive</code> to enter a description and confirm the destination first.</p>
         <p><strong>GitHub</strong> · <code>machinist issue new --provider github --title "Add CSV export"</code></p>
         <p><strong>GitLab</strong> · <code>machinist issue new --provider gitlab --title "Add CSV export"</code></p>
         <p>The command prints the new URL without creating a local Task or applying a dispatch label. See the <a href="local-workflow.md#create-an-issue-for-later">issue guide</a> for descriptions, drafts, and JSON receipts. To plan the issue later, use its URL with <code>start --from-issue</code>.</p>
@@ -1075,7 +1076,7 @@ machinist publish T1 --provider github
       <li><label><input type="checkbox" value="local-integrate"> <span>Integration and optional publication are my explicit decisions</span></label></li>
     </ul><button class="reset-button" id="reset-checklist" type="button">Reset checklist</button></div><div class="launch-links"><h3>Keep nearby</h3><a href="local-workflow.md"><span>Local workflow reference</span><span aria-hidden="true">→</span></a><a href="how-it-works.html"><span>How it works</span><span aria-hidden="true">→</span></a><a href="operator-runbook.md"><span>Operator runbook</span><span aria-hidden="true">→</span></a><a href="harnesses.md"><span>Harness support matrix</span><span aria-hidden="true">→</span></a><a href="trust-model.md"><span>Trust model</span><span aria-hidden="true">→</span></a></div></div></section>
     <section class="section shell" id="commands"><div class="section-head"><h2>The daily local commands.</h2><p>Use the Task ID shown by your run. For legacy numeric issue commands and watcher operations, see the <a href="legacy-github-actions.html">legacy GitHub Actions setup</a>.</p></div><div class="cmd-table-shell"><table class="cmd-table"><thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead><tbody>
-      <tr><td><code>machinist issue new --title "Objective"</code></td><td>Save a local issue at the current commit without running a Harness or checks.</td></tr>
+      <tr><td><code>machinist issue new</code></td><td>Choose local, GitHub, or GitLab and enter the issue details. Use <code>--title "Objective"</code> to skip prompts and save locally.</td></tr>
       <tr><td><code>machinist setup --local</code></td><td>Save or validate settings before planning a saved issue.</td></tr>
       <tr><td><code>machinist start "Objective"</code></td><td>Create a local Task, verify its baseline, save a Spec, and stop for Approval.</td></tr>
       <tr><td><code>machinist revise T1 --feedback "text"</code></td><td>Correct an initial saved Spec before a candidate exists; read and approve its new exact SHA.</td></tr>
@@ -1095,7 +1096,7 @@ machinist publish T1 --provider github
       <tr><td><code>machinist config show --local</code></td><td>Read the settings saved for local Tasks.</td></tr>
       <tr><td><code>machinist config set tests.command "uv run pytest" --local</code></td><td>Update the saved single-Gate test command; use your project’s verification command.</td></tr>
     </tbody></table></div><p class="micro-note"><strong>Added in 0.18.0:</strong> <code>machinist report --since 30d --source all --json</code> combines local and legacy Task Run history without forge setup or local adoption. Select <code>--source local</code> for local Tasks only. This is aggregate Evidence, not the independent Review report or proof of human acceptance.</p></section>
-  </main><footer class="shell"><div class="footer-row"><span>AgentMachinist 0.25.0 / field guide</span><span>Local Task → exact Spec Approval → verified candidate → explicit integration</span></div></footer>
+  </main><footer class="shell"><div class="footer-row"><span>AgentMachinist 0.26.0 / field guide</span><span>Local Task → exact Spec Approval → verified candidate → explicit integration</span></div></footer>
   <div id="live-region" class="mono" aria-live="polite" style="position:fixed;left:-9999px;top:auto;width:1px;height:1px;overflow:hidden"></div>
   <script>
     (() => {

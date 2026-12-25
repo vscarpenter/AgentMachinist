@@ -1,6 +1,6 @@
 # Harness support matrix
 
-AgentMachinist 0.25.0 includes five built-in adapters, including Goose, and
+AgentMachinist 0.26.0 includes five built-in adapters, including Goose, and
 discovers installed v1 plugins. Run `machinist harnesses` (or
 `machinist harnesses --json`) to list built-in adapters in canonical order and
 healthy `agentmachinist.harnesses.v1` plugins sorted alphabetically — including

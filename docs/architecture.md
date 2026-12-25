@@ -6,7 +6,7 @@ GitHub and GitLab issue creation, import, and publication are optional.
 Integration requires an explicit human command and a clean fast-forward.
 Remote merge and production deployment remain outside the controller.
 This reference covers
-AgentMachinist 0.25.0. A built-in Goose adapter was added in 0.19.0. The 0.18.0
+AgentMachinist 0.26.0. A built-in Goose adapter was added in 0.19.0. The 0.18.0
 release added bounded Execute repair and combined local/legacy reporting. The 0.14.0 release added the local
 workflow and GitLab collaboration; 0.15.0 added local readiness, exact
 remote-base validation, and bounded diagnostics.
@@ -36,8 +36,9 @@ committed HEAD, and objective through `LocalTaskStore`. The Task waits in
 through `dispatch.py` using the saved commit. `start` creates and plans a new
 Task in one operation.
 
-For an explicit remote provider, `local_cli.py` validates the Git origin,
-saves any description through `task_drafts.py`, and calls `ForgeClient.create_issue`.
+For an explicit remote provider, `local_cli.py` validates the Git origin.
+Interactive mode requires confirmation of the destination before the controller
+saves any description through `task_drafts.py` and calls `ForgeClient.create_issue`.
 The adapter checks the returned issue URL against the bound host, project,
 and issue number. The receipt supplies the URL for optional later import.
 Only import creates a local Task for that issue.
