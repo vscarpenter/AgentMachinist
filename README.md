@@ -132,6 +132,12 @@ the saved plan. Use `-h` on any command for help.
 
 ## Save an issue for later
 
+**Unreleased, source checkout only.** Run `uv run machinist issue new` in a
+terminal to choose a destination, enter a title, and add an optional description.
+Press Enter at the destination prompt to save locally. For GitHub or GitLab,
+check the project shown and answer `y` to submit. Use `-i` with `--title` to
+answer only the remaining questions.
+
 On a named Git branch with at least one commit, save an idea without model work.
 You can do this before setup and while you have uncommitted edits.
 
@@ -185,6 +191,7 @@ version, so run `machinist sync-workflows` after each upgrade.
 
 | Command | Purpose |
 | --- | --- |
+| `machinist issue new [-i\|--interactive]` | Prompt for missing fields in a terminal. Omit `--title` to start the prompts automatically (unreleased, source checkout only). |
 | `machinist issue new --title <title> [--provider local\|github\|gitlab] [--body <text>\|--body-file <path\|->] [--host <host>] [--json]` | Save a local Task or open a remote issue without generating a Spec. |
 | `machinist setup --local [--harness <name>] [--test-cmd <command>] [--json]` | Save or validate local settings without starting a Task. |
 | `machinist start [<objective>] [--body-file <path>] [--from-issue <url>]` | Save a local Task, generate its Spec, and stop for exact human Approval (prompts in a terminal if omitted). |

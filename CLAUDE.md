@@ -136,7 +136,9 @@ never-merges rule only for that human-directed local operation.
   dispatch and shell completion load `cli.py` to register the commands.
 - `local_cli.py` — local command handlers and terminal output. `issue new` saves
   an unplanned local Task or explicitly opens a GitHub or GitLab issue at
-  origin. `task_drafts.py` preserves supplied remote descriptions under
+  origin. In the unreleased source checkout, omitting `--title` in a terminal
+  or passing `-i` prompts for missing fields and confirms remote writes.
+  `task_drafts.py` preserves supplied remote descriptions under
   `.machinist/runs/intake/`. `start --guided` prompts for exact-SHA Approval and prints
   inspection inline. Plain `start` still stops at the plan. Local `status`
   shows compact rows, `-v` restores detailed receipts, and JSON stays complete.

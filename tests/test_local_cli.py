@@ -2649,6 +2649,208 @@ def issue_repo(tmp_path, monkeypatch):
     return repo
 
 
+@pytest.fixture
+def issue_terminal(issue_repo, monkeypatch):
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: True)
+    return issue_repo
+
+
+def test_issue_new_without_flags_prompts_and_defaults_to_local(issue_terminal):
+    from machinist.local_tasks import LocalTaskStore
+
+    result = CliRunner().invoke(
+        main, ["issue", "new"], input="\n  Add CSV export  \nKeep **filters**.\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert "Destination" in result.output and "[local]" in result.output
+    assert "Title" in result.output and "Description" in result.output
+    assert "machinist setup --local && machinist continue T1" in result.output
+    task = LocalTaskStore(issue_terminal).get("T1")
+    assert (task.title, task.body) == ("Add CSV export", "Keep **filters**.")
+    assert task.spec_sha is None
+    assert not (issue_terminal / ".machinist/runs/local/config.yaml").exists()
+
+
+def test_issue_new_prompts_again_for_invalid_choices_and_titles(issue_terminal):
+    from machinist.local_tasks import LocalTaskStore
+
+    result = CliRunner().invoke(
+        main,
+        ["issue", "new"],
+        input="wrong\nlocal\n   \n" + "x" * 501 + "\nNew title\n\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert "500" in result.output
+    task = LocalTaskStore(issue_terminal).get("T1")
+    assert task.title == task.body == "New title"
+
+
+def test_issue_new_interactive_skips_supplied_values(issue_terminal):
+    from machinist.local_tasks import LocalTaskStore
+
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["issue", "new", "-i", "--provider", "local", "--title", "Fix"],
+        input="Preserve the public API.\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert "Destination" not in result.output and "Title" not in result.output
+    assert LocalTaskStore(issue_terminal).get("T1").body == "Preserve the public API."
+    Path("details.md").write_text("One\n\nTwo\n")
+    result = runner.invoke(
+        main,
+        ["issue", "new", "--provider", "local", "--body-file", "details.md"],
+        input="Use file\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert "Description" not in result.output
+    assert LocalTaskStore(issue_terminal).get("T2").body == "One\n\nTwo\n"
+
+
+def test_issue_new_retries_only_description_after_byte_limit_error(issue_terminal):
+    from machinist.local_tasks import LocalTaskStore
+
+    (issue_terminal / "machinist.yaml").write_text(
+        "limits:\n  max_issue_body_chars: 5\n"
+    )
+    result = CliRunner().invoke(main, ["issue", "new"], input="\nFix\nééé\nRight\n")
+    assert result.exit_code == 0, result.output
+    assert "5 bytes" in result.output
+    assert result.output.count("Description") == 2
+    assert LocalTaskStore(issue_terminal).get("T1").body == "Right"
+
+
+@pytest.mark.parametrize(
+    ("provider", "host", "project", "suffix"),
+    [
+        ("github", "github.com", "team/demo", "/issues/7"),
+        ("gitlab", "gitlab.com", "team/sub/demo", "/-/issues/7"),
+        ("gitlab", "git.example", "team/sub/demo", "/-/issues/7"),
+    ],
+)
+def test_issue_new_confirms_exact_destination_before_remote_write(
+    issue_terminal, monkeypatch, provider, host, project, suffix
+):
+    subprocess.run(
+        ["git", "remote", "add", "origin", f"git@{host}:{project}.git"], check=True
+    )
+    url = f"https://{host}/{project}{suffix}"
+    calls = []
+
+    def forge(name, repository, hostname):
+        def create_issue(*, title, body):
+            calls.append((name, hostname, repository, title, body))
+            return ExternalTask(name, hostname, repository, 7, title, body, url)
+
+        return SimpleNamespace(create_issue=create_issue)
+
+    monkeypatch.setattr("machinist.local_cli._forge_client", forge)
+    confirm_host = "git.example\n" if host == "git.example" else ""
+    result = CliRunner().invoke(
+        main,
+        ["issue", "new"],
+        input=f"{provider}\nFix\n{confirm_host}Details\ny\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert result.output.index(f"{host}/{project}") < result.output.index("[y/N]")
+    assert calls == [(provider, host, project, "Fix", "Details")]
+    assert f"machinist start --from-issue {url}" in result.output
+    assert not (issue_terminal / ".machinist/runs/local").exists()
+    (draft,) = (issue_terminal / ".machinist/runs/intake").glob("draft-*.md")
+    assert draft.read_text() == "Details"
+
+
+@pytest.mark.parametrize("answer", ["n\n", "\n"])
+def test_issue_new_decline_writes_nothing(issue_terminal, answer):
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/team/demo"], check=True
+    )
+    exclude = issue_terminal / ".git/info/exclude"
+    before = exclude.read_bytes() if exclude.exists() else None
+    result = CliRunner().invoke(
+        main,
+        ["issue", "new", "--interactive", "--title", "Fix", "--body", "Details"],
+        input="github\n" + answer,
+    )
+    assert result.exit_code == 0, result.output
+    assert "github.com/team/demo" in result.output and "Fix" in result.output
+    assert "Description" not in result.output
+    assert "cancelled" in result.output.lower()
+    assert not (issue_terminal / ".machinist").exists()
+    assert (exclude.read_bytes() if exclude.exists() else None) == before
+
+
+@pytest.mark.parametrize("interrupt", [EOFError, KeyboardInterrupt])
+def test_issue_new_interrupt_at_confirmation_never_submits(
+    issue_terminal, monkeypatch, interrupt, capsys
+):
+    subprocess.run(
+        ["git", "remote", "add", "origin", "git@lab.example:team/demo"], check=True
+    )
+
+    def abort(prompt):
+        print(prompt, end="")
+        raise interrupt
+
+    # Click 8.1's CliRunner replaces the prompt function during invoke().
+    monkeypatch.setattr("click.termui.visible_prompt_func", abort)
+    args = shlex.split(
+        "issue new -i --provider gitlab --host lab.example "
+        "--title Fix --body 'Private details'"
+    )
+    with pytest.raises(SystemExit) as stopped:
+        main(args=args, prog_name="machinist")
+    output = capsys.readouterr().out
+    assert stopped.value.code == 1 and "lab.example/team/demo" in output
+    assert "Private details" not in output
+    assert not (issue_terminal / ".machinist").exists()
+
+
+def test_issue_new_interactive_rejects_wrong_self_hosted_destination(issue_terminal):
+    subprocess.run(
+        ["git", "remote", "add", "origin", "git@lab.example:team/demo"], check=True
+    )
+    result = CliRunner().invoke(
+        main, ["issue", "new", "--provider", "gitlab"], input="Fix\nother.example\n"
+    )
+    assert result.exit_code != 0 and "lab.example" in result.output
+    assert "does not match" in result.output
+    assert not (issue_terminal / ".machinist").exists()
+
+
+@pytest.mark.parametrize(
+    ("tty", "options", "hint"),
+    [
+        (False, [], "--title"),
+        (False, ["-i"], "terminal"),
+        (True, ["--json"], "--title"),
+        (True, ["--body-file", "-"], "--title"),
+        (True, ["--interactive", "--json"], "--json"),
+        (True, ["-i", "--body-file", "-"], "--body-file"),
+    ],
+)
+def test_issue_new_protects_noninteractive_input(
+    issue_repo, monkeypatch, tty, options, hint
+):
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: tty)
+    result = _separate_stderr_runner().invoke(
+        main, ["issue", "new", *options], input="github\nFix\nDetails\ny\n"
+    )
+    assert result.exit_code == 2
+    assert hint in result.stderr and result.stdout == ""
+    assert not (issue_repo / ".machinist").exists()
+
+
+def test_issue_new_with_title_stays_noninteractive_in_terminal(issue_terminal):
+    from machinist.local_tasks import LocalTaskStore
+
+    result = CliRunner().invoke(main, ["issue", "new", "--title", "Fix"])
+    assert result.exit_code == 0, result.output
+    assert "Destination" not in result.output and "Description" not in result.output
+    assert LocalTaskStore(issue_terminal).get("T1").body == "Fix"
+
+
 def test_issue_new_defaults_to_local_and_can_be_read_before_setup(issue_repo):
     from machinist.local_tasks import LocalTaskStore
 

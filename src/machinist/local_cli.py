@@ -13,6 +13,7 @@ from typing import Any, Iterator
 from urllib.parse import urlsplit
 
 import click
+from click.core import ParameterSource
 
 from machinist.cancellation import CancellationError
 from machinist.config import (
@@ -95,6 +96,7 @@ from machinist.workspace import WorkspaceError
 _TASK_ID = re.compile(r"T[1-9][0-9]*")
 _SHA = re.compile(r"[0-9a-fA-F]{40}")
 _MAX_BODY_BYTES = 50_000
+_ISSUE_PROVIDERS = ("local", "github", "gitlab")
 
 
 def _workflow(
@@ -816,10 +818,16 @@ def issue_group() -> None:
 
 
 @issue_group.command("new")
-@click.option("--title", required=True, help="One-line issue title.")
+@click.option(
+    "-i",
+    "--interactive",
+    is_flag=True,
+    help="Prompt for missing fields even when --title is supplied.",
+)
+@click.option("--title", help="One-line issue title. Omit in a terminal for prompts.")
 @click.option(
     "--provider",
-    type=click.Choice(["local", "github", "gitlab"]),
+    type=click.Choice(_ISSUE_PROVIDERS),
     default="local",
     show_default=True,
     help="Save a local Task or open an issue on the selected forge.",
@@ -829,11 +837,14 @@ def issue_group() -> None:
     "--body-file", help="Read the description from a UTF-8 file or '-' for stdin."
 )
 @click.option(
-    "--host", help="Confirm the origin host. Required for self-hosted forges."
+    "--host", help="Confirm a self-hosted origin here or at the interactive prompt."
 )
 @click.option("--json", "as_json", is_flag=True, help="Print a JSON receipt.")
+@click.pass_context
 def issue_new(
-    title: str,
+    ctx: click.Context,
+    interactive: bool,
+    title: str | None,
     provider: str,
     body: str | None,
     body_file: str | None,
@@ -842,20 +853,39 @@ def issue_new(
 ) -> None:
     """Save an issue for later without running a Harness or applying labels.
 
-    Local issues use Task IDs such as T1. Remote issues use the repository's
-    Git origin and require an authenticated gh or glab CLI.
+    Run 'machinist issue new' in a terminal to choose a destination, enter a
+    title, and optionally add a description. Local issues use IDs such as T1.
+    Interactive mode asks before submitting to the Git origin via gh or glab.
+
+    For scripts, --json, or --body-file -, supply --title and omit -i.
     """
-    title = title.strip()
-    if not title or len(title) > 500 or any(ord(c) < 32 for c in title):
-        raise click.UsageError(
-            "--title must be one nonempty line of at most 500 characters"
-        )
     if body is not None and body_file is not None:
         raise click.UsageError("--body and --body-file are mutually exclusive")
-    if provider == "local" and host is not None:
-        raise click.UsageError("--host requires --provider github or --provider gitlab")
+    interactive = interactive or title is None
+    if interactive and (as_json or body_file == "-" or not stdin_is_interactive()):
+        raise click.UsageError(
+            "Provide --title and omit --interactive for scripts, --json, or "
+            "--body-file -. Prompts need an interactive terminal."
+        )
+    if title is not None:
+        title = _issue_title(title)
     with local_errors():
         root = find_repository_root(Path.cwd())
+        if (
+            interactive
+            and ctx.get_parameter_source("provider") is ParameterSource.DEFAULT
+        ):
+            provider = click.prompt(
+                "Destination",
+                type=click.Choice(_ISSUE_PROVIDERS, case_sensitive=False),
+                default="local",
+            )
+        if provider == "local" and host is not None:
+            raise click.UsageError(
+                "--host requires --provider github or --provider gitlab"
+            )
+        if title is None:
+            title = click.prompt("Title", value_proc=_issue_title)
         receipt: dict[str, Any] = {
             "schema_version": 1,
             "provider": provider,
@@ -864,7 +894,7 @@ def issue_new(
         if provider == "local":
             config, configured = issue_capture_config(root)
             limit = config.limits.max_issue_body_chars
-            description = _issue_body(body, body_file, limit)
+            description = _issue_body(body, body_file, limit, interactive=interactive)
             if not description and len(title) > limit:
                 raise click.UsageError(f"local Task body exceeds {limit} characters")
             task = _workflow(config, root, progress=False).create_task(
@@ -879,7 +909,12 @@ def issue_new(
                 f"at {task.base_sha[:12]}."
             )
         else:
-            issue = _create_remote_issue(root, provider, host, title, body, body_file)
+            issue = _create_remote_issue(
+                root, provider, host, title, body, body_file, interactive=interactive
+            )
+            if issue is None:
+                click.echo("Cancelled. No issue created.")
+                return
             receipt.update(
                 host=issue.host,
                 repository=issue.repository,
@@ -897,10 +932,40 @@ def issue_new(
             click.echo(f"To plan this issue later, run {action}")
 
 
-def _issue_body(body: str | None, body_file: str | None, limit: int) -> str:
+def _issue_title(value: str) -> str:
+    title = value.strip()
+    if not title or len(title) > 500 or any(ord(c) < 32 for c in title):
+        raise click.UsageError(
+            "--title must be one nonempty line of at most 500 characters"
+        )
+    return title
+
+
+def _issue_body(
+    body: str | None, body_file: str | None, limit: int, *, interactive: bool
+) -> str:
     if body_file is not None:
         return read_body_file(body_file, max_bytes=limit)
-    return _checked_body(body, max_bytes=limit) if body is not None else ""
+    if body is not None:
+        return _checked_body(body, max_bytes=limit)
+    if not interactive:
+        return ""
+
+    def validate_description(value: str) -> str:
+        if not value.strip():
+            return ""
+        try:
+            return _checked_body(value, max_bytes=limit)
+        except click.ClickException as exc:
+            # Click repeats only the current prompt on a UsageError.
+            raise click.UsageError(exc.message) from exc
+
+    return click.prompt(
+        "Description (optional, Enter to skip)",
+        default="",
+        show_default=False,
+        value_proc=validate_description,
+    )
 
 
 def _create_remote_issue(
@@ -910,7 +975,9 @@ def _create_remote_issue(
     title: str,
     body: str | None,
     body_file: str | None,
-) -> ExternalTask:
+    *,
+    interactive: bool,
+) -> ExternalTask | None:
     workspace = LocalWorkspace(root, WorkspaceConfig())
     origin_host, repository = origin_target(workspace.origin_url())
     expected = _KNOWN_FORGE_HOSTS.get(origin_host.split(":")[0])
@@ -918,14 +985,25 @@ def _create_remote_issue(
         raise ForgeError(
             f"Git origin uses {expected}. Check origin or pass --provider {expected}."
         )
+    if host is None and origin_host not in _KNOWN_FORGE_HOSTS:
+        if not interactive:
+            raise ForgeError(
+                f"Confirm the self-hosted destination with --host {origin_host}"
+            )
+        host = click.prompt(
+            f"Type {origin_host} to confirm the self-hosted destination"
+        ).strip()
     if host is not None and normalize_host(host) != origin_host:
         raise ForgeError("--host does not match the Git origin host")
-    if host is None and origin_host not in _KNOWN_FORGE_HOSTS:
-        raise ForgeError(
-            f"Confirm the self-hosted destination with --host {origin_host}"
-        )
+    description = _issue_body(body, body_file, _MAX_BODY_BYTES, interactive=interactive)
+    if interactive:
+        forge_name = "GitHub" if provider == "github" else "GitLab"
+        click.echo(f"Title: {display_hidden_characters(title)}")
+        if not click.confirm(
+            f"Create {forge_name} issue at {origin_host}/{repository}?", default=False
+        ):
+            return None
     forge = _forge_client(provider, repository, origin_host)
-    description = _issue_body(body, body_file, _MAX_BODY_BYTES)
     draft = None
     if description:
         workspace.ensure_runtime_ignored()

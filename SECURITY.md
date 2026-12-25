@@ -47,7 +47,7 @@ Security-sensitive behavior should preserve these properties:
   credentials that AgentMachinist claims to remove.
 - Concurrent remote changes must not be overwritten; pushes remain lease-bound.
 - `machinist issue new` defaults to local storage. Remote creation requires
-  an explicit provider, a single validated Git origin, and a matching `--host`
+  an explicit provider, a single validated Git origin, and exact host confirmation
   for self-hosted forges. The returned URL must identify the expected project
   and issue. Issue creation never grants Approval.
 - Optional publication must bind the origin to the intended forge host and

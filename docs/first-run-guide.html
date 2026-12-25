@@ -912,6 +912,7 @@ telemetry:
     <section class="section shell" id="first-task"><header class="section-head"><h2>Make one small real change.</h2><p>Planning, revising, and implementing a Task use your Harness's model quota. Choose an observable result with a focused acceptance test. The examples below use Task <code>T1</code>. Follow the ID and exact SHA printed by your own run.</p></header>
       <aside class="tip-box">
         <h3>Want to plan later?</h3>
+        <p data-release="unreleased"><strong>Unreleased, source checkout only.</strong> Run <code>uv run machinist issue new</code> in a terminal to choose a destination and enter the issue details. Press Enter to choose local storage. Remote issues require confirmation at the prompt.</p>
         <p>On a named branch with an initial commit, <code>machinist issue new --title "Add CSV export for filtered transaction rows"</code> saves a local Task. You can do this before setup, even with unfinished edits. Read it with <code>machinist inspect T1</code>.</p>
         <p>When ready, run <code>machinist setup --local</code> if needed, then <code>machinist continue T1</code> from a clean checkout. This generates a Spec from the saved commit. Skip the <code>start</code> example below and go straight to reading your plan.</p>
       </aside>

@@ -445,9 +445,36 @@ GitHub setup otherwise.
 
 ## Create an issue for later
 
-Use `machinist issue new` from anywhere in the Git working tree to
-record an idea without running a Harness, starting
-Verification, or applying a dispatch label. Only the title is required.
+Use `machinist issue new` from anywhere in the Git working tree to record an
+idea without running a Harness, starting Verification, or applying a dispatch
+label.
+
+### Interactive prompts (unreleased, source checkout only)
+
+Run `uv run machinist issue new` in a terminal. Press Enter for the default
+local destination or type `github` or `gitlab`. For example, on a GitHub project
+you'll see the following prompts.
+
+```text
+Destination (local, github, gitlab) [local]: github
+Title: Explain invalid timezones
+Description (optional, Enter to skip): Show the rejected name.
+Title: Explain invalid timezones
+Create GitHub issue at github.com/team/demo? [y/N]: y
+```
+
+For a self-hosted forge, type the exact origin hostname when asked or pass
+`--host`. Check the destination before submitting. Enter at the final remote
+prompt cancels without contacting the forge or writing a draft. Local issues
+save as soon as you finish the description.
+
+Flags fill in answers. For example, `machinist issue new --provider local`
+asks only for a title and description. Use `--body-file details.md` for
+multiline Markdown. Supplying `--title` skips prompts unless you add `-i`
+or `--interactive`. Scripts, redirected input or output, `--json`, and
+`--body-file -` require `--title` and cannot use `-i`.
+
+### Create an issue with flags
 
 ```sh
 machinist issue new --title "Explain invalid timezones" --body "Include the rejected name."

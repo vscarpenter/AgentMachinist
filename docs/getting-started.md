@@ -201,6 +201,11 @@ both workflows in one checkout.
 
 ### Save an issue before planning
 
+**Unreleased, source checkout only.** Run `uv run machinist issue new` for
+[interactive prompts](local-workflow.md#create-an-issue-for-later). To supply
+the title and answer the other questions, use
+`machinist issue new --interactive --title "Explain invalid timezones"`.
+
 `machinist issue new --title "Explain invalid timezones"` records the current
 branch and commit, even with unfinished edits. Read the saved Task with
 `machinist inspect T1`. When ready, run `machinist setup --local` if needed

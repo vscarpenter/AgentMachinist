@@ -57,7 +57,12 @@ defaults to local storage and never invokes a Harness. A local issue records the
 committed HEAD even if edits are in progress. Planning still requires local
 setup and a clean checkout. Selecting GitHub or GitLab explicitly sends the
 title and description to the project at the single validated Git origin.
-Self-hosted forges require matching `--host`. Remote creation keeps a local
+Self-hosted forges require confirmation of the exact origin host with
+`--host`. In the unreleased source checkout, interactive creation also accepts
+the matching hostname at a prompt. Interactive remote submissions require an
+explicit yes before the controller writes a draft or contacts the forge.
+Commands with `--title` and no `--interactive` still submit directly.
+Remote creation keeps a local
 copy of any description in `.machinist/runs/intake/`. The controller checks
 the returned HTTPS URL against the expected project and issue number. If it
 cannot confirm the response, check the project before resubmitting. Creation
