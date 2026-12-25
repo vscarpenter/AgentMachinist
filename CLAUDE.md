@@ -43,7 +43,9 @@ The controller (this codebase) coordinates Git, a coding Harness, and the
 repository's verification commands. GitHub and GitLab are optional external
 systems. **The controller — never the Harness — owns commits, pushes, change
 request transitions, and Task records.** Explicit local integration can
-fast-forward a clean expected base to the exact reviewed candidate. Automatic
+fast-forward a clean expected base to the reviewed candidate. With a moved
+base, explicit rebase or queue integration can replay the change and rerun
+Verification. The original candidate retains its independent Review. Automatic
 and remote merges remain out of scope. ADR 0003 supersedes the earlier blanket
 never-merges rule only for that human-directed local operation.
 
@@ -154,8 +156,9 @@ never-merges rule only for that human-directed local operation.
   → `npm test`, Cargo.toml → `cargo test`, go.mod → `go test ./...`);
   `approve` takes exactly one of `--issue <n>` (resolved through the
   `<branch_prefix>issue-<n>` branch) or `--pr <n>` for legacy GitHub. Local
-  Approval uses `--task T1 --spec-sha <sha>` and continues the foreground
-  machine Phases; there is no ambiguous positional target.
+  Approval accepts `T1 --spec-sha <sha>` or `--task T1 --spec-sha <sha>`
+  and continues the foreground machine Phases. Guided start confirms the
+  same exact commit in a terminal.
   `retry <n> --phase execute --run
   [--resume|--fresh]` is the one recovery entry (`run` carries no retry
   flags); `inspect T1` presents the local plan/result and `inspect <issue>` prints issue, PR,
@@ -340,7 +343,7 @@ for compatibility; docs say Workshop), **Harness**, **Evidence**.
 6. **Single legacy GitHub Spec source**: `github.spec_source` (`local` | `github-actions`)
    decides who owns Phase 1; managed workflows are projected from config,
    never hand-edited (the next sync intentionally replaces drift).
-7. **Explicit retry only**: a failed Task Run blocks re-runs until
+7. **Recovery**: after configured repair or rework stops, a failed Task Run blocks re-runs until
    `machinist retry`; a crash after push is reconciled from checkpoints
    (neither the harness nor the verification gates rerun; only a crash
    before the implementation commit reruns the gates). Configured bounded repair

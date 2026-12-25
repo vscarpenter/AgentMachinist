@@ -5,12 +5,6 @@ and GitLab issues, optional publication, diagnostics, and recovery.
 See the [installation instructions](getting-started.md#install) for the
 package installation and optional contributor setup.
 
-Release 0.18.0 added the bounded repair and combined reporting options
-described below.
-
-Version 0.20.0 added guided rehearsal, initial Spec revision, local inspection
-and settings selectors, and fresh-Workshop readiness.
-
 ## Local foreground operation
 
 Use the [local workflow guide](local-workflow.md) for the complete no-forge
@@ -42,8 +36,9 @@ for the detailed receipts, and `machinist status T1 --watch` to follow one
 Task. Progress updates omit unchanged plans. Use `--watch --json` for complete snapshots,
 one JSON object per change.
 
-Start requires a clean named branch, initial commit, repository-local Git author,
-installed/authenticated Harnesses, and at least one required Verification Gate.
+Start requires a clean named branch, initial commit, installed Harnesses,
+and at least one required Verification Gate. Configure a repository-local
+Git author to use your identity.
 Setup checks executables and Phase support; it does not probe authentication.
 Use optional `doctor --local` for the available authentication checks.
 Baseline verification runs in an isolated committed checkout before the Spec
@@ -91,6 +86,8 @@ can use a cloud model; it does not establish offline inference.
 
 | Symptom | What to do |
 | --- | --- |
+| `issue new` says the title is required even in a terminal | Interactive mode needs 0.26.0 or newer. Run `machinist --version`. For a uv installation, run `uv tool upgrade agentmachinist` and check that `machinist issue new --help` lists `--interactive`. |
+| The command skipped prompts | `--title` selects direct submission. Add `-i` to answer the remaining questions and confirm remote creation. If you already submitted, check the destination before retrying. |
 | A local issue shows `awaiting spec` and `configured` is `false` | Run `machinist setup --local` with an installed Harness and a required Gate. From a clean checkout, run `machinist continue T1` with the printed ID. Use `machinist abandon T1` to retire it without setup. |
 | The plan uses an older commit | Check `base_sha` in `machinist status T1 --json`. The Task keeps the commit from capture. To plan against newer code, create a new Task after committing the changes. |
 | The command asks for `--title` instead of prompting | Run in a terminal with both input and output attached. For redirected streams, `--json`, or `--body-file -`, supply `--title` and omit `-i`. |
@@ -124,9 +121,10 @@ and a top-level `detected` block (`config_source`, `harness`, `test_command`,
 An available command or successful authentication probe does not prove passing
 tests, model access, or quota.
 
-The Git identity check reads only repository-local `user.name` and
-`user.email`, because the controller ignores global Git configuration. Without
-them it warns, and commits use the AgentMachinist identity. Clone Workshops do
+The controller ignores global Git configuration. Without repository-local
+`user.email`, readiness warns and commits use the AgentMachinist identity.
+If you set an email, Git must resolve both author and committer. Configure
+`user.name` and `user.email` together. Clone Workshops do
 not copy repository settings, so their commits always use that identity. Runtime exclusion is checked without writing
 it. Unsafe exclusion paths fail; an exclusion that still needs setup is a warning
 because `start` must apply and verify it against the repository's ignore rules.
@@ -134,8 +132,8 @@ because `start` must apply and verify it against the repository's ignore rules.
 `machinist doctor --local --run-gates` explicitly executes configured Gates
 after readiness failures are resolved. It uses the shared Verification engine
 in the controller checkout; commands can write files or download dependencies.
-This does not replace `start`'s isolated Workshop baseline check. Plain
-`doctor` continues to inspect GitHub setup.
+This does not replace `start`'s isolated Workshop baseline check. Plain `doctor` checks GitHub setup
+when a root `machinist.yaml` exists and local readiness otherwise.
 
 To test the committed baseline in a fresh dependency environment, use
 `machinist doctor --local --fresh-workshop`. It explicitly runs Gates in a
@@ -191,7 +189,8 @@ JSON, the controller writes the raw output to `.machinist/runs/local/<task>/revi
 (and the attempt's `harness-report.txt`), records `review_parse_status: "invalid"`
 and verdict `NEEDS_HUMAN` in `review.json` and `run.json`, and stops the Review
 Phase so a parse failure never masquerades as `PASS`. Inspect the raw output and
-rerun `machinist retry T1 --phase review`.
+rerun `machinist retry T1 --phase review` unless the Task shows
+`needs_human`. For that state, follow the rework recovery steps below.
 
 If integration fails, resolve a dirty checkout or select the recorded base
 branch, then rerun `machinist integrate T1` (pass `--json` for the updated
@@ -219,8 +218,8 @@ fingerprint (`repeated_failure_signature`), or Review returned `NEEDS_HUMAN` /
 invalid JSON — integration and publication remain blocked. Inspect the preserved
 round branches (`<branch_prefix>T1-r1`, ...) and `machinist status T1`, resolve
 any environmental or Spec ambiguity, and rerun explicitly with
-`machinist retry T1 --phase execute --fresh` (or revise/start a new Task
-if the Spec itself needs changes).
+`machinist retry T1 --phase execute --fresh`. If the approved Spec itself
+must change, start a new Task. `revise` only applies before Approval.
 
 ### Rebase-and-reverify (`needs_rebase` / `integration_gate_failed`) recovery
 
@@ -311,8 +310,9 @@ Evidence in a mixed checkout.
 
 Plain `doctor` is a GitHub setup preflight when `machinist.yaml` exists and
 runs local readiness otherwise; `doctor --local` always checks local readiness.
-`watch`, `queue`, service scheduling, admission budgets, and notifications
-belong to the legacy workflow; they do not govern foreground Tasks. `clean`
+`watch`, `queue`, service scheduling, and admission budgets govern the
+legacy workflow. Foreground Tasks also support [notifications](getting-started.md#notifications-and-safety-limits)
+for a saved plan, reviewed candidate, or failure. `clean`
 lists issue and local Task Workshops together, and `clean T1` (or
 `clean --task T1`) removes one local Task's retained Workshops; add opt-in
 `--prune-rounds` to delete `<prefix>T<n>-r<m>` rework round branches for
@@ -330,8 +330,8 @@ stated otherwise.
 
 ## GitHub preflight
 
-Managed workflows pin the installed controller version. Consumer repositories
-using `github.spec_install: pypi` need that exact version available on PyPI.
+The managed Spec workflow pins the installed controller version when using
+`github.spec_install: pypi`. That exact version must be available on PyPI.
 This repository's development workflows use `github.spec_install: checkout`.
 
 Run from the configured repository root:

@@ -246,17 +246,26 @@ def test_issue_creation_examples_match_the_cli_without_submitting_issues():
     assert isinstance(group, click.Group)
     command = group.commands["new"]
     guide = _REPO_ROOT / "docs/local-workflow.md"
+    saw_prefilled_prompt = False
     for path, expected in (
         (guide, {"local", "github", "gitlab"}),
         (_README_PATH, {"local", "github", "gitlab"}),
         (_REPO_ROOT / "examples/first-task/README.md", {"local"}),
     ):
         providers = set()
-        for args in re.findall(r"^machinist issue new (.+)$", path.read_text(), re.M):
+        for args in re.findall(
+            r"^machinist issue new(?: (.+))?$", path.read_text(), re.M
+        ):
             with command.make_context("new", shlex.split(args)) as context:
-                providers.add(context.params["provider"])
+                params = context.params
+                providers.add(params["provider"])
+                if params["interactive"] or params["title"] is None:
+                    assert not params["as_json"] and params["body_file"] != "-", path
+                    if params["title"] is not None:
+                        saw_prefilled_prompt = True
         assert providers == expected, path
 
+    assert saw_prefilled_prompt, "show how to keep prompts with a supplied title"
     assert "## Create an issue for later" in guide.read_text()
     for index in (_DOCS_INDEX_PATH, _REPO_ROOT / "docs/index.html"):
         assert "local-workflow.md#create-an-issue-for-later" in index.read_text()
@@ -297,6 +306,7 @@ class _HtmlReferences(HTMLParser):
         self.hrefs: list[str] = []
         self.controls: list[str] = []
         self.examples: list[str] = []
+        self.copy_commands: list[str] = []
         self._pre: list[str] | None = None
 
     def handle_starttag(self, tag, attrs):
@@ -309,6 +319,7 @@ class _HtmlReferences(HTMLParser):
             self.controls.extend(values["aria-controls"].split())
         if values.get("data-copy"):
             self.examples.append(values["data-copy"])
+            self.copy_commands.append(values["data-copy"])
         if tag == "pre":
             self._pre = []
 
@@ -320,6 +331,21 @@ class _HtmlReferences(HTMLParser):
         if tag == "pre" and self._pre is not None:
             self.examples.append("".join(self._pre))
             self._pre = None
+
+
+def test_first_run_copy_buttons_keep_issue_capture_and_integration_separate():
+    page = _HtmlReferences()
+    page.feed(_FIRST_RUN_GUIDE_PATH.read_text())
+    assert "save-an-issue" in page.ids  # Linked from the landing page.
+    for command in (
+        "machinist issue new",
+        "machinist inspect T1",
+        "machinist integrate T1",
+    ):
+        assert command in page.copy_commands
+    for block in page.copy_commands:
+        if "machinist integrate " in block:
+            assert len(block.splitlines()) == 1, "read the diff before accepting"
 
 
 def test_rendered_document_navigation_and_controls_resolve():
@@ -885,6 +911,10 @@ def test_release_docs_describe_current_package_version():
         "version"
     ]
     readme = _README_PATH.read_text()
+    for name in _REQUIRED_DOCS + ("getting-started.md",):
+        assert (
+            f"AgentMachinist {version}" in (_REPO_ROOT / "docs" / name).read_text()
+        ), name
     published = re.search(
         r"\[AgentMachinist (?P<version>\d+\.\d+\.\d+) on PyPI\]"
         r"\(https://pypi.org/project/agentmachinist/(?P=version)/\)",

@@ -390,15 +390,16 @@ machinist approve --task T1 --spec-sha &lt;full-spec-commit-sha&gt;
 machinist inspect T1
 <span class="comment"># If you accept the change</span>
 machinist integrate T1
-<span class="comment"># Optional: publish a PR or MR instead of, or after, integrating.</span>
-machinist publish T1 --provider github</code></pre>
-          <p>To <a href="local-workflow.md#create-an-issue-for-later">save an idea for later</a>, skip the initial <code>start</code> and run <code>machinist issue new --title "Reject unknown timezone names"</code>. This records the current commit without calling a model. After local setup, run <code>machinist continue T1</code> from a clean checkout to generate the Spec for that same Task.</p>
+<span class="comment"># Optional after Review, with authenticated GitHub access:</span>
+<span class="comment"># machinist publish T1 --provider github</span></code></pre>
+          <p>For a new Task, <code>machinist start --guided</code> lets you read the plan, approve its exact commit, and inspect the result in one terminal. Press Enter to pause before implementation.</p>
+          <p>To <a href="first-run-guide.html#save-an-issue">save an idea for later</a>, run <code>machinist issue new</code>. Press Enter for local storage, or choose GitHub or GitLab and confirm the project. Creation uses no model. For a saved Task, run <code>machinist setup --local</code> if needed, then <code>machinist continue T1</code> from a clean checkout. Import a remote issue with <code>machinist start --from-issue &lt;url&gt;</code>.</p>
         </section>
         <section class="card">
           <p class="eyebrow">Your two decisions</p>
           <div class="card-header"><span class="card-dot coral"></span><h2>Approval and integration stay with you</h2></div>
-          <p>Approval names one exact Spec commit. If the Spec changes, you approve the new commit before anything runs.</p>
-          <p>Integration moves your branch to the reviewed candidate by fast-forward only. A dirty checkout or a moved base stops it.</p>
+          <p>Approval names one exact Spec commit. If the Spec changes, you approve the new commit before implementation.</p>
+          <p>Plain integration fast-forwards a clean, unchanged base to the reviewed candidate. If the base moved, <code>machinist integrate T1 --rebase</code> can replay the change and rerun your checks before advancing the branch.</p>
         </section>
 
         <section class="card">
@@ -416,7 +417,7 @@ machinist publish T1 --provider github</code></pre>
           <p class="eyebrow">When plans change</p>
           <div class="card-header"><span class="card-dot muted"></span><h2>Amend, retry, or publish</h2></div>
           <ul>
-            <li><code>machinist amend</code> turns feedback on a reviewed candidate into a new Spec, which needs a fresh Approval.</li>
+            <li><code>machinist amend T1 --feedback &quot;Handle empty rows&quot;</code> creates a new Spec. Before approving it, you can restore the reviewed candidate with <code>machinist amend T1 --withdraw</code>.</li>
             <li>Failed runs retain <a href="glossary.html#evidence">Evidence</a> and need an explicit retry. Local <code>machinist retry</code> defaults to resuming validated retained Execute edits. Add <code>--fresh</code> to start in a new <a href="glossary.html#workshop">Workshop</a>.</li>
             <li><code>machinist publish</code> pushes the candidate and opens a GitHub PR or GitLab MR without rerunning any Phase.</li>
           </ul>

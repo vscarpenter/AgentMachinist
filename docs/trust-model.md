@@ -4,10 +4,8 @@ AgentMachinist is designed for repositories and harness installations you
 already trust. It improves custody and failure visibility; it is not an OS
 sandbox, container boundary, malware scanner, or policy engine.
 
-This reference covers AgentMachinist 0.26.0. The built-in Goose adapter was
-added in 0.19.0. Bounded Execute repair and combined local/legacy reporting arrived in
-0.18.0.
-Local readiness and bounded diagnostic rendering were introduced in 0.15.0.
+This reference covers AgentMachinist 0.26.0. See the
+[Approval policy](approval-policy.md) for the decisions each command authorizes.
 
 ## Trusted inputs and principals
 
@@ -23,17 +21,13 @@ approval automation never checks out or executes PR-head code.
 
 ## Local Approval, integration, and publication
 
-The foreground local workflow and GitLab intake/publication have been available
-since AgentMachinist 0.14.0 alongside the existing GitHub issue workflow.
-
 The local journey records an explicit human Approval tied to repository, Task,
 exact Spec SHA, actor, and time. Copying a Task record to another repository or
 changing its Spec does not carry valid Approval. Local records remain editable
 by the same OS account; they are workflow Evidence, not an authentication
 boundary against hostile local processes. Forge review buttons and GitLab
 comments do not mint local Approval.
-AgentMachinist 0.16.0 introduced expanded printed next-step commands. These are
-guidance only. A Spec receipt asks the operator
+Printed next steps are guidance only. A Spec receipt asks the operator
 to inspect the Spec before approving; an Approval request in the GitHub
 workflow still needs the trusted workflow marker and label before Execute.
 
@@ -47,10 +41,18 @@ can show the result inline but never integrates or publishes it.
 Every local candidate requires at least one configured required Verification
 Gate and completed independent Review
 of its exact SHA. Findings are advisory and the human must inspect the change.
-`machinist integrate T1` is explicit, requires the clean expected base and
-candidate on the originally selected named base branch, and permits only
-fast-forward integration. It records intent and
-observed completion for recovery; it does not authorize automatic or remote merge.
+Plain `machinist integrate T1` fast-forwards the clean expected base branch to
+the reviewed candidate. If the base moved, `--rebase` and `--queue` can replay
+the change in a disposable clone. The controller checks the Spec text, runs
+Verification again, and reevaluates risk before advancing the base. The new
+commit can differ from the reviewed SHA. Integration records both commits
+and does not run another model Review. Publication still targets the original
+reviewed candidate. The controller never merges remotely.
+
+With opt-in [rework](operator-runbook.md#fresh-session-rework-needs_human-recovery),
+eligible failures can start fresh implementation sessions under the same
+Approval. A Task escalated to `needs_human` cannot be integrated or published
+until you recover it explicitly.
 
 [`machinist issue new`](local-workflow.md#create-an-issue-for-later)
 defaults to local storage and never invokes a Harness. A local issue records
@@ -132,7 +134,8 @@ verification, Task Run persistence, and read-only Review apply to both paths.
   explicit integration or optional publication becomes eligible.
 - When `risk_policy.require_elevated_ack: true` is configured, local
   `machinist integrate T1` refuses an `ELEVATED` candidate until the operator
-  passes `--ack-elevated` or confirms interactively in a terminal.
+  passes `--ack-elevated` or confirms interactively in a terminal. The queue
+  skips candidates already marked elevated unless you pass `--ack-elevated`.
 
 “Enforced” here means AgentMachinist or the selected CLI checks it. It does not
 mean a hostile process with the same OS identity cannot work around it.

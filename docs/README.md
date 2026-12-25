@@ -20,7 +20,9 @@ for version details.
 
 | Question | Reference |
 | --- | --- |
-| How can I save an idea locally or open a GitHub or GitLab issue without starting work? | [Create an issue for later](local-workflow.md#create-an-issue-for-later) |
+| How do I create a local, GitHub, or GitLab issue without a model call? | [Try the interactive prompts](first-run-guide.html#save-an-issue) or [use flags and JSON](local-workflow.md#create-an-issue-with-flags) |
+| How do I plan a saved issue or import a remote one? | [Continue a saved Task](local-workflow.md#create-an-issue-for-later) or [import the issue URL](local-workflow.md#provide-existing-context) |
+| Can I approve a plan and inspect the result in one terminal? | [Guided start](local-workflow.md#complete-one-task) |
 | Which state is my Task in, and which command moves it? | [Task lifecycle](task-lifecycle.html) |
 | How do local settings, context, amendments, and publication work? | [Local workflow](local-workflow.md) |
 | How do I configure Gates, repair, profiles, notifications, or GitHub automation? | [Configuration and GitHub reference](getting-started.md) |

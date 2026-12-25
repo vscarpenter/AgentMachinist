@@ -63,11 +63,14 @@ Security-sensitive behavior should preserve these properties:
   requires an explicit report endpoint and omits repository identity; legacy
   endpoint configuration alone cannot export local metrics.
 - Repair stays within one active Execute attempt and its persisted budget and
-  deadline. Failed Task Runs still require explicit retry; configured
-  Verification and existing independent Review requirements remain unchanged.
+  deadline. Optional rework can start bounded fresh sessions under the same
+  approved Spec. The two modes are mutually exclusive. A `needs_human` Task
+  blocks delivery until explicit recovery.
 - Local integration requires an explicit human command, a clean expected base,
-  and a fast-forward to the exact verified, independently reviewed candidate.
-  AgentMachinist never merges a remote PR or MR.
+  and a fast-forward. The default target is the verified, independently reviewed
+  candidate. On a moved base, explicit rebase or queue integration checks the
+  Spec text, reruns Gates, and reevaluates risk on the rebased commit. Review
+  stays bound to the original candidate. AgentMachinist never merges a remote PR or MR.
 
 ## Reportable Findings
 

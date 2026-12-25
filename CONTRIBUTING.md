@@ -32,7 +32,15 @@ never replaces explicit retry of a failed Task Run.
 
 Test `issue new` against disposable Git repositories and fake `gh` and `glab`
 runners. Cover local capture before setup, planning from the saved commit,
-and remote destination and receipt checks without opening live issues.
+and remote destination and receipt checks without opening live issues. Test
+terminal prompts separately from scripts, JSON output, and stdin descriptions.
+Declining a remote confirmation must leave no draft and make no forge call.
+
+Run `uv run pytest tests/test_docs.py` after changing a guide. Keep the
+copyable commands in the illustrated guide consistent with the CLI. The
+landing page lives in the separate `agentmachinist.com` repository. Its build
+copies the tracked contents of `docs/` from the latest GitHub release and
+checks the quick start against the first shell block in `docs/tldr.md`.
 
 Keep aggregate reporting in `reporting.py`, preserving separate local and legacy
 Task identities and treating missing usage as unknown. All telemetry network

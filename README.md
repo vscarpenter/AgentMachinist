@@ -6,8 +6,9 @@ AgentMachinist helps your coding agent make a change you can check before
 accepting it. You read its plan, authorize the work, then inspect the changes,
 test results, and a separate review before adding them to your project.
 
-It works with Claude Code, Codex, OpenCode, Pi, or Goose. GitHub and GitLab
-are optional inputs and places to share the result.
+It works with Claude Code, Codex, OpenCode, Pi, or Goose. You can save issues
+locally, open or import GitHub and GitLab issues, and share reviewed changes
+as pull requests or merge requests.
 
 New here? Follow [Start here](docs/tldr.md): try the workflow free, check your
 project, then make one small real change.
@@ -75,8 +76,8 @@ machinist doctor --local --fresh-workshop
 machinist start "Reject unknown timezone names in parse_timezone with a ValueError" --test-cmd "uv run pytest"
 ```
 
-Run `machinist start` with no arguments in a terminal to be prompted for your
-objective and (if none was auto-detected) test command. Read the saved plan
+Alternatively, run `machinist start` with no arguments in a terminal. It asks
+for your objective and a test command if it cannot find one. Read the saved plan
 (Spec). If it needs a correction, keep the same Task and ask for a new plan
 before approving:
 
@@ -95,12 +96,15 @@ machinist approve --task T1 --spec-sha <full-spec-commit-sha>
 Approval continues implementation, verification, and independent Review. Use
 `inspect` to read a decision summary first, followed by the plan, change, checks,
 and Review. The summary covers accumulated Task files, including amendments;
-the detailed diff covers the latest Execute. Then accept the reviewed change
-with `integrate`:
+the detailed diff covers the latest Execute.
 
 ```sh
 machinist inspect T1
-# After reading the change, checks, and Review:
+```
+
+After reading the diff and Review, accept the change with a separate command.
+
+```sh
 machinist integrate T1
 ```
 
@@ -141,8 +145,12 @@ machinist issue new
 
 Press Enter at the destination prompt to save locally. For GitHub or GitLab,
 check the project shown and answer `y` to submit. Press Enter to cancel.
-Supplying `--title` skips prompts. Add `-i` or `--interactive` to answer
-only the remaining questions.
+Supplying `--title` skips prompts, including remote confirmation. Add `-i` or
+`--interactive` to answer only the remaining questions.
+
+```sh
+machinist issue new -i --title "Explain invalid timezones"
+```
 
 On a named Git branch with at least one commit, save an idea without model work.
 You can do this before setup and while you have uncommitted edits.
@@ -158,6 +166,8 @@ When you're ready to plan, run `machinist setup --local` if needed, then
 from the saved commit and waits for your Approval.
 
 To open a plain issue on the project at Git `origin`, choose **one** provider.
+These commands submit immediately. For scripts, `--json`, or `--body-file -`,
+supply `--title` and omit `-i`.
 
 **GitHub**
 
@@ -190,8 +200,9 @@ machinist doctor --run-gates && machinist watch
 
 The [GitHub setup guide](docs/getting-started.md#github-setup-and-automation)
 covers which setup files to stage, local and CI Spec generation, SHA-bound
-Approval, Review, and recovery. Managed workflows pin the installed controller
-version, so run `machinist sync-workflows` after each upgrade.
+Approval, Review, and recovery. Managed workflows using the default PyPI
+installation pin the controller version. Run `machinist sync-workflows` after
+each upgrade.
 
 ## Commands
 
@@ -208,11 +219,13 @@ version, so run `machinist sync-workflows` after each upgrade.
 | `machinist status <Tn> [--json]` | Inspect one local Task, its Risk banner, Review criteria checklist, and next action without forge access (`--json` includes `review`, `risk`, `onto_base_sha`, and `source`). |
 | `machinist status [-v] [--include-abandoned]` | List local Tasks and next steps. Use `-v` for detailed receipts. |
 | `machinist inspect <Tn> [--json]` | Read the local plan, candidate diff, Risk banner, Verification, Review verdict/criteria (including invalid-parse incomplete reviews), rework, visual evidence, integration, publication, rounds, and next action together. |
-| `machinist integrate <Tn> [--rebase] [--ack-elevated] [--json]` | Explicitly fast-forward (or rebase-and-reverify) a clean local base to the exact reviewed candidate (`--ack-elevated` acknowledges elevated `risk_policy` tripwires when `require_elevated_ack: true`). |
+| `machinist integrate <Tn> [--rebase] [--ack-elevated] [--json]` | Fast-forward a clean base to the reviewed candidate. If the base moved, `--rebase` replays the change and reruns Gates before integrating the new commit. |
 | `machinist integrate --queue [--keep-going] [--ack-elevated] [--json]` | Drain ready-to-integrate Tasks FIFO under `integration.lock`, skipping elevated-risk Tasks unless `--ack-elevated` is passed. |
 | `machinist publish <Tn> [--provider github\|gitlab] [--host <host>]` | Publish the reviewed local candidate as a PR or MR (`github.com` and `gitlab.com` origins infer `--provider`). |
 | `machinist retry [--task] <Tn> [--phase spec\|execute\|review] [--fresh]` | Explicitly retry a failed local Phase in the foreground (infers the latest recorded Phase when `--phase` is omitted). |
 | `machinist retry [--task] <Tn> [--phase execute] --fresh --harness <name> [--model <id>]` | Retry once with another installed Harness or model; the choice is not saved. |
+| `machinist retry <Tn> --phase execute --onto-head` | Replay the approved Spec against current HEAD and run Execute again after a rebase conflict or failed post-rebase checks. |
+| `machinist cancel <Tn> [--reason <text>\|--clear]` | Request a cooperative stop or clear a pending request. Pending cancellation blocks Approval. |
 | `machinist amend [--task] <Tn> --feedback <text>\|--feedback-file <path\|->` | Turn feedback on a reviewed candidate (inline, UTF-8 file, or `-` stdin) into a new Spec that needs fresh Approval. |
 | `machinist amend <Tn> --withdraw` | Withdraw a pending amendment before Approval and restore the previous reviewed candidate. |
 | `machinist abandon <Tn> [--reason <text>] [--clean] [--json]` | Retire a local Task and keep its history. Omit `--clean` before setup. |
@@ -222,7 +235,7 @@ version, so run `machinist sync-workflows` after each upgrade.
 | `machinist init [--yes]` | Create config, spec storage, labels, managed issue form, and workflows; asks setup questions in a terminal (`--yes` hands-free, `--no-input` skips without auto-enabling test command). |
 | `machinist onboard [--setup-pr] [--yes]` | Run guided setup in place or deliver only managed setup files on a draft PR; `--yes` accepts defaults + detected test command. |
 | `machinist rehearse [--guided] [--harness]` | Try the local workflow free with a fake Harness; guided mode pauses for your decisions. Paid Harness use is opt-in. |
-| `machinist doctor [--run-gates]` | Run read-only setup and workflow-drift diagnostics; single health check that prints the exact fix for any `FAIL` (only run individual `--check` commands if doctor asks). Without `machinist.yaml`, plain `doctor` runs the local readiness checks. |
+| `machinist doctor [--run-gates]` | Check GitHub setup and workflow drift when `machinist.yaml` exists, or local readiness otherwise. Adding `--run-gates` executes project commands in your checkout. |
 | `machinist doctor --local [--run-gates\|--fresh-workshop] [--json]` | Check local readiness (`--json` includes `fix_hint` and `detected`); explicitly run Gates in the current checkout or a disposable committed checkout. |
 | `machinist harnesses [--json]` | List built-in and plugin Harnesses, PATH availability, phases, `spec_custody`, CI Spec support, and plugin load failures without executing any binary. |
 | `machinist update-check [--json] [--timeout <seconds>]` | Compare the installed release against PyPI, print how to upgrade, and report managed-workflow drift. |
@@ -260,8 +273,9 @@ Upgrade an existing tool installation with `uv tool upgrade agentmachinist`.
 
 `machinist update-check` compares the installed release against PyPI and
 prints the upgrade command for how this copy was installed (`uv tool`, `pipx`,
-`pip`, or a source checkout). `machinist doctor` reports the same result as a
-diagnostic row. Set `MACHINIST_NO_UPDATE_CHECK=1` to suppress both probes on
+`pip`, or a source checkout). In repositories with a root `machinist.yaml`,
+the GitHub setup check in `machinist doctor` also checks for updates.
+Local readiness skips this probe. Set `MACHINIST_NO_UPDATE_CHECK=1` to suppress both probes on
 offline or CI machines.
 
 Upgrading the package is not always the whole upgrade. Managed workflows are
@@ -303,7 +317,9 @@ distributions, smoke-tests the installed wheel and sdist through a generated
 first-run project, and records SHA-256 hashes. A minimal job
 then publishes those verified artifacts. Only after publication do separate
 jobs attach the distributions and checksum file to the GitHub Release and
-verify that the exact version is visible and installable from PyPI.
+verify that PyPI lists the exact version. Follow the
+[release checklist](docs/operator-runbook.md#release-checklist) to compare
+published hashes and test an isolated installation.
 
 ## License
 
