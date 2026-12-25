@@ -130,6 +130,23 @@ To pick up earlier work, run `machinist status` for one line per Task,
 `machinist status -v` for detailed receipts, or `machinist status T1` for
 the saved plan. Use `-h` on any command for help.
 
+## Save an issue for later
+
+In an **unreleased source checkout**, choose one of these commands in your
+Git repository. Each saves an issue without starting a model or applying a
+dispatch label.
+
+```sh
+machinist issue new --title "Explain invalid timezones"
+machinist issue new --provider github --title "Explain invalid timezones" --body "Show the rejected name."
+machinist issue new --provider gitlab --title "Explain invalid timezones" --body-file details.md
+```
+
+The default saves a local Task such as `T1`. Read it with `machinist inspect T1`.
+Remote commands use the project at Git `origin` and print the new issue URL.
+See [creating and planning issues](docs/local-workflow.md#create-an-issue-for-later)
+for setup, self-hosted forges, and the next steps.
+
 ## GitHub automation
 
 GitHub issue intake, trusted workflow Approval, draft PRs, independent Review,
@@ -151,6 +168,7 @@ version, so run `machinist sync-workflows` after each upgrade.
 
 | Command | Purpose |
 | --- | --- |
+| `machinist issue new --title <title> [--provider local\|github\|gitlab] [--body <text>\|--body-file <path\|->] [--host <host>] [--json]` | Save a local Task or open a remote issue without generating a Spec (unreleased, source checkout only). |
 | `machinist start [<objective>] [--body-file <path>] [--from-issue <url>]` | Save a local Task, generate its Spec, and stop for exact human Approval (prompts in a terminal if omitted). |
 | `machinist start --guided [<objective>]` | Prompt for Approval and show the checked result in a terminal. Integration stays separate (unreleased, source checkout only). |
 | `machinist revise <Tn> --feedback <text>` | Correct an initial local Spec before implementation; read and approve its new exact SHA. |

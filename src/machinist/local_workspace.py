@@ -699,7 +699,7 @@ class LocalWorkspace:
         return output.strip("\n") if output.strip() else ""
 
     def origin_url(self) -> str:
-        """Read one unambiguous publishing origin without contacting it."""
+        """Read one unambiguous forge origin without contacting it."""
         self._controller_custody()
         for pattern, reason in (
             (r"^remote\.origin\.pushurl$", "a separate pushurl"),
@@ -709,17 +709,19 @@ class LocalWorkspace:
                 self.repo_root, "config", "--get-regexp", pattern
             )
             if result.returncode == 0 and result.stdout.strip():
-                raise WorkspaceError(f"publication does not accept {reason}")
+                raise WorkspaceError(f"Git origin cannot use {reason}")
             if result.returncode not in (0, 1):
                 raise WorkspaceError(
-                    "could not verify publishing transport configuration"
+                    "could not verify Git origin transport configuration"
                 )
         result = self._workspace._run(
             self.repo_root, "config", "--get-all", "remote.origin.url"
         )
         urls = result.stdout.splitlines()
         if result.returncode != 0 or len(urls) != 1:
-            raise WorkspaceError("publication requires exactly one origin URL")
+            raise WorkspaceError(
+                "configure exactly one Git origin URL for this repository"
+            )
         origin = urls[0]
         self._validate_transport(origin)
         return origin

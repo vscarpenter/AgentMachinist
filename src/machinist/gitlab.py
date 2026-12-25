@@ -17,6 +17,7 @@ from machinist.forge import (
     normalize_host,
     normalize_repository,
     positive_number,
+    validate_created_issue_url,
     validate_ref,
     validate_sha,
     validate_url,
@@ -42,18 +43,33 @@ class GitLabClient:
 
     def get_issue(self, number: int) -> ExternalTask:
         positive_number(number)
-        project = self._get_project()
-        issue = self._api(f"/issues/{number}")
-        if (
-            positive_number(issue.get("iid")) != number
-            or positive_number(issue.get("project_id")) != project["id"]
-        ):
+        self._get_project()
+        issue = self._issue(self._api(f"/issues/{number}"))
+        if issue.number != number:
             raise ForgeError("GitLab issue does not match bound repository or Task")
-        url = validate_url(
+        return issue
+
+    def create_issue(self, *, title: str, body: str) -> ExternalTask:
+        self._get_project()
+        return self._issue(
+            self._api(
+                "/issues", method="POST", payload={"title": title, "description": body}
+            ),
+            created=True,
+        )
+
+    def _issue(self, issue: dict[str, Any], *, created: bool = False) -> ExternalTask:
+        number = positive_number(issue.get("iid"))
+        if positive_number(issue.get("project_id")) != self._get_project()["id"]:
+            raise ForgeError("GitLab issue does not match bound repository or Task")
+        check_url = validate_created_issue_url if created else validate_url
+        url = check_url(
             issue.get("web_url"), self.host, f"/{self.repository}/-/issues/{number}"
         )
         title = self._text(issue, "title")
-        body = issue.get("description") or ""
+        body = issue.get("description")
+        if body is None:
+            body = ""
         if not isinstance(body, str):
             raise ForgeError("invalid GitLab issue description")
         return ExternalTask(

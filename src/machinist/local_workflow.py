@@ -17,7 +17,11 @@ from typing import Any
 from machinist.cancellation import CancellationStore
 from machinist.config import MachinistConfig
 from machinist.criteria import check_spec_criteria
-from machinist.diagnostics import hidden_characters, sanitize_diagnostic
+from machinist.diagnostics import (
+    describe_hidden_characters,
+    hidden_characters,
+    sanitize_diagnostic,
+)
 from machinist.dispatch import TaskDispatcher
 from machinist.evidence import TaskEvidence
 from machinist.integration_queue import (
@@ -159,21 +163,8 @@ class LocalWorkflow:
         self, title: str, body: str = "", *, source: dict[str, Any] | None = None
     ) -> LocalTask:
         """Record a local Task and produce its Spec; stop for exact-SHA Approval."""
-        if not title.strip():
-            raise LocalWorkflowError("a Task objective is required")
-        if not any(gate.required for gate in self.config.resolved_verification_gates()):
-            raise LocalWorkflowError(
-                "configure a verification command before starting a local Task"
-            )
-        base_branch = self.require_clean_base()
-        task = self.store.create(
-            title.strip(),
-            body.strip() or title.strip(),
-            base_branch,
-            self.workspace.resolve_commit(),
-            self.config.workspace.branch_prefix,
-            source=source,
-        )
+        self._require_verification()
+        task = self.create_task(title, body.strip(), source=source, require_clean=True)
         if self._progress is not None:
             self._progress(
                 f"Created {task.id}. Recover with machinist status {task.id}."
@@ -183,19 +174,55 @@ class LocalWorkflow:
             self._sync_task_ledger(delivered)
             return delivered
 
+    def create_task(
+        self,
+        title: str,
+        body: str = "",
+        *,
+        source: dict[str, Any] | None = None,
+        require_clean: bool = False,
+    ) -> LocalTask:
+        """Save the objective against committed HEAD without starting a Phase."""
+        if not title.strip():
+            raise LocalWorkflowError("a Task objective is required")
+        base_branch = self._base_branch(require_clean=require_clean)
+        try:
+            base_sha = self.workspace.resolve_commit()
+        except WorkspaceError as exc:
+            raise LocalWorkflowError(
+                f"A local Task needs a branch with an initial commit. {exc}"
+            ) from exc
+        return self.store.create(
+            title.strip(),
+            body or title.strip(),
+            base_branch,
+            base_sha,
+            self.config.workspace.branch_prefix,
+            source=source,
+        )
+
+    def _require_verification(self) -> None:
+        if not any(gate.required for gate in self.config.resolved_verification_gates()):
+            raise LocalWorkflowError(
+                "configure a verification command before starting a local Task"
+            )
+
     def require_clean_base(self) -> str:
         """Refuse a dirty or detached checkout before any local state is saved."""
+        return self._base_branch(require_clean=True)
+
+    def _base_branch(self, *, require_clean: bool) -> str:
         self.workspace.ensure_runtime_ignored()
-        changed = self.workspace.changed_files(self.repo_root)
+        changed = self.workspace.changed_files(self.repo_root) if require_clean else []
         if changed:
             listed = ", ".join(changed[:5])
             more = f" and {len(changed) - 5} more" if len(changed) > 5 else ""
             raise LocalWorkflowError(
-                f"start needs a clean committed checkout; commit or stash: {listed}{more}"
+                f"Planning needs a clean committed checkout. Commit or stash changes in {listed}{more}."
             )
         base_branch = self.workspace.current_branch()
         if not base_branch:
-            raise LocalWorkflowError("start needs a checked-out base branch")
+            raise LocalWorkflowError("a local Task needs a checked-out base branch")
         return base_branch
 
     def approve(
@@ -258,6 +285,18 @@ class LocalWorkflow:
     ) -> LocalTask:
         self._refuse_abandoned(task)
         spec = self.lifecycle.record(task.number, Phase.SPEC)
+        if task.spec_sha is None and spec is None:
+            self._require_verification()
+            self.require_clean_base()
+            if self._progress is not None:
+                self._progress(
+                    f"Planning {task.id} from saved commit {task.base_sha[:12]} using your Harness."
+                )
+                hidden = hidden_characters(f"{task.title}\n{task.body}")
+                if hidden:
+                    self._progress(
+                        f"The Harness reads hidden text as written. Found {describe_hidden_characters(hidden)}."
+                    )
         if (
             task.spec_sha is None
             or spec is None
@@ -1583,7 +1622,12 @@ class LocalWorkflow:
     ) -> dict[str, Any]:
         records = {phase: self.lifecycle.record(task.number, phase) for phase in Phase}
         claim_held = self.lifecycle.claim_held(task.number)
-        decision = classify_local_task(task, records=records, claim_held=claim_held)
+        decision = classify_local_task(
+            task,
+            records=records,
+            claim_held=claim_held,
+            configured=bool(task.spec_sha or self.config.resolved_verification_gates()),
+        )
         failure = self._failed_record(records)
         pending_cancel = self.cancellation.get(task.number)
         decision = with_pending_cancellation(

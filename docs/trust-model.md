@@ -52,6 +52,15 @@ candidate on the originally selected named base branch, and permits only
 fast-forward integration. It records intent and
 observed completion for recovery; it does not authorize automatic or remote merge.
 
+In the **unreleased source checkout**, `issue new` defaults to local storage
+and never invokes a Harness. A local issue records the checked-out branch and
+committed HEAD even if edits are in progress. Planning still requires local
+setup and a clean checkout. Selecting GitHub or GitLab explicitly sends the
+title and description to the project at the single validated Git origin.
+Self-hosted forges require matching `--host`. Remote creation keeps a local
+copy of any description in `.machinist/runs/intake/`. It neither applies
+trigger labels nor grants Approval. The forge can run its own issue automation.
+
 Optional publication binds the authenticated forge client to the Git origin's
 host and repository, with exactly one origin URL and no separate push URL or
 Git URL rewrites. It refuses unowned existing branches, persists its push

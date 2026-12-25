@@ -14,8 +14,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from machinist.config import MachinistConfig
 from machinist.lifecycle import TaskLifecycle
-from machinist.local_setup import load_local_config
+from machinist.local_setup import load_local_config, local_setup_pending
 from machinist.local_workflow import LocalWorkflow
 from machinist.observability import RunReport, build_run_report
 
@@ -303,7 +304,10 @@ def collect_local_status(
         )
         local_tasks: tuple[dict[str, Any], ...] = ()
         local_error: str | None = None
-        if local_configured:
+        if (
+            local_configured
+            or (path / ".machinist/runs/local/tasks/index.json").is_file()
+        ):
             try:
                 local_tasks = _load_local_tasks(path)
             except Exception as exc:  # noqa: BLE001 - one repo must not hide the others
@@ -332,7 +336,7 @@ def _load_local_status(path: Path) -> RunReport:
 
 
 def _load_local_tasks(path: Path) -> tuple[dict[str, Any], ...]:
-    config = load_local_config(path)
+    config = MachinistConfig() if local_setup_pending(path) else load_local_config(path)
     workflow = LocalWorkflow(config, repo_root=path, progress=None)
     summaries: list[dict[str, Any]] = []
     for snap in workflow.statuses(summary=True):

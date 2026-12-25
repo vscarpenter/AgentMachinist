@@ -4,6 +4,12 @@
 
 ### Local CLI usability and performance
 
+- `machinist issue new --title "…"` saves a local Task before setup or model
+  work. Use `--provider github` or `--provider gitlab` to open an issue at
+  Git origin. The command accepts inline Markdown, a file, or stdin, and
+  supports `--json`. Local issues appear in `status` and `inspect` and can
+  be planned later with `continue T1`. The structured GitHub `task new`
+  command retains its existing lint and dispatch behavior.
 - `machinist start --guided` prompts in a terminal for Approval of the displayed
   Spec commit. Enter pauses. An explicit yes runs Execute, Verification, and
   independent Review, then shows the inspection. Integration and publication

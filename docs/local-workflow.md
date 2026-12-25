@@ -213,7 +213,9 @@ on one line for each change. Press Ctrl-C to stop watching.
 `machinist status --json` (and `machinist status --local --json` in a checkout
 with neither `machinist.yaml`, saved local settings, nor legacy
 `.machinist/runs/` artifacts) prints `{"configured": false, "tasks": []}`
-before the first `start`, and a configured list carries `"configured": true`.
+when there are no local Tasks or settings. In the unreleased source checkout,
+issues captured before setup appear in `tasks` with `"configured": false`.
+A configured list carries `"configured": true`.
 Local status does not query the forge.
 
 The candidate is retained on `<branch_prefix>task-1` (`agent/task-1` by
@@ -440,6 +442,58 @@ the isolated Workshop baseline, which `start` still checks before Spec work.
 Resolve reported readiness failures before running Gates. Plain `doctor` runs
 these same checks when no root `machinist.yaml` exists and checks the existing
 GitHub setup otherwise.
+
+## Create an issue for later
+
+**Unreleased, source checkout only.** Use `issue new` from anywhere in the
+Git working tree to record an idea without running a Harness, starting
+Verification, or applying a dispatch label. Only the title is required.
+
+```sh
+machinist issue new --title "Explain invalid timezones" --body "Include the rejected name."
+machinist status
+machinist inspect T1
+```
+
+The default `--provider local` saves a Task under
+`.machinist/runs/local/tasks/` with an ID such as `T1` and state
+`awaiting spec`. It needs a named branch with an initial commit. You can
+capture the issue with unfinished edits and before installing a Harness.
+The Task records the branch and committed HEAD at creation. Uncommitted
+edits and later commits stay outside that base. No Task branch is created yet.
+
+When you're ready to plan, commit or stash any changes. Run
+`machinist setup --local` if you haven't configured local work, then
+`machinist continue T1` with the printed ID. Planning uses model quota
+and stops for Approval of the exact Spec commit. To retire an idea without
+planning it, use `machinist abandon T1`.
+
+To open a remote issue, select the provider matching the repository's
+Git `origin`. Choose one of the following examples for your project.
+
+```sh
+machinist issue new --provider github --title "Explain invalid timezones" --body-file details.md
+machinist issue new --provider gitlab --title "Explain invalid timezones" --json
+machinist issue new --provider gitlab --host gitlab.example.com --title "Explain invalid timezones"
+```
+
+Authenticate `gh` for GitHub or `glab` for GitLab. Nested GitLab projects
+are supported. For a self-hosted forge, confirm the exact origin host with
+`--host`. The receipt gives the issue URL and a `machinist start --from-issue`
+command to import it as a local Task later. Creating a remote issue does
+not allocate a local Task ID. Use `task new` for the structured GitHub
+template and optional dispatch.
+
+Use a one-line title of up to 500 characters. Supply one optional Markdown
+description with `--body`, `--body-file PATH`, or `--body-file -` for stdin.
+Descriptions must be nonempty UTF-8 text without NUL bytes, up to 50,000
+bytes by default. Local capture uses the configured `limits.max_issue_body_chars`
+as its byte limit. Remote descriptions are saved under
+`.machinist/runs/intake/` before submission. If submission fails, check the
+project for a matching issue before retrying with the printed draft path.
+Add `--json` for a receipt with `provider`, `title`, `next_action`, and
+either the local `task_id` and base or the remote host, repository, number,
+and URL.
 
 ## Provide existing context
 

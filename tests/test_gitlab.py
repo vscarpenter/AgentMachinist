@@ -279,3 +279,69 @@ def test_invalid_targets_fail_before_invocation(repository, host):
     with pytest.raises(ForgeError):
         GitLabClient(repository, host=host, runner=runner)
     assert not runner.calls
+
+
+def test_create_issue_binds_nested_project_before_one_json_post():
+    body = "See @file and :fullpath.\nKeep café intact.\n"
+    url = f"https://{HOST}/{REPO}/-/issues/12"
+    runner = Runner(
+        PROJECT,
+        {
+            "id": 900,
+            "iid": 12,
+            "project_id": 123,
+            "title": "Fix",
+            "description": body,
+            "web_url": url,
+        },
+    )
+    issue = client(runner).create_issue(title="Fix", body=body)
+    assert (issue.number, issue.url, issue.body) == (12, url, body)
+    assert len(runner.calls) == 2
+    assert runner.calls[0][0][-1] == "GET"
+    argv, kwargs = runner.calls[1]
+    assert argv == [
+        "glab",
+        "api",
+        "projects/team%2Fsubgroup%2Fdemo/issues",
+        "--hostname",
+        HOST,
+        "--method",
+        "POST",
+        "--input",
+        "-",
+    ]
+    assert json.loads(kwargs["input"]) == {"title": "Fix", "description": body}
+
+
+def test_create_issue_refuses_redirected_gitlab_project_before_post():
+    runner = Runner({**PROJECT, "path_with_namespace": "other/repo"})
+    with pytest.raises(ForgeError, match="repository"):
+        client(runner).create_issue(title="Idea", body="")
+    assert len(runner.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"project_id": 222},
+        {"iid": False},
+        {"web_url": f"https://{HOST}/{REPO}/-/issues/13"},
+        {"web_url": f"http://{HOST}/{REPO}/-/issues/12"},
+        {"description": ["wrong"]},
+    ],
+)
+def test_create_gitlab_issue_validates_returned_identity(changes):
+    runner = Runner(
+        PROJECT,
+        {
+            "iid": 12,
+            "project_id": 123,
+            "title": "Fix",
+            "web_url": f"https://{HOST}/{REPO}/-/issues/12",
+            **changes,
+        },
+    )
+    with pytest.raises(ForgeError):
+        client(runner).create_issue(title="Fix", body="")
+    assert len(runner.calls) == 2

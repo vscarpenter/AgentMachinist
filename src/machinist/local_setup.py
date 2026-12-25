@@ -86,6 +86,33 @@ def load_local_config(repo_root: Path) -> MachinistConfig:
         raise ConfigError(f"cannot safely read local configuration: {exc}") from exc
 
 
+def issue_capture_config(repo_root: Path) -> tuple[MachinistConfig, bool]:
+    """Read branch and input settings without discovering or installing a Harness."""
+    if regular_file_exists(_runtime(repo_root).path / "config.yaml"):
+        return load_local_config(repo_root), True
+    source = repo_root / CONFIG_FILENAME
+    if regular_file_exists(source):
+        return load_config(source), False
+    return MachinistConfig(), False
+
+
+def local_setup_pending(repo_root: Path, task_id: str | None = None) -> bool:
+    """Allow pre-Spec records to be read or retired before first setup."""
+    local = repo_root / ".machinist/runs/local"
+    settings = local / "config.yaml"
+    if (
+        settings.exists()
+        or settings.is_symlink()
+        or not (local / "tasks/index.json").is_file()
+    ):
+        return False
+    store = LocalTaskStore(repo_root)
+    tasks = (store.get(task_id),) if task_id else store.list()
+    return bool(tasks) and all(
+        task.spec_sha is None and task.candidate_sha is None for task in tasks
+    )
+
+
 def setup_local_config(
     repo_root: Path,
     *,

@@ -13,6 +13,7 @@ _COMMAND_GROUPS = [
         "Local Tasks — plan, check, and accept",
         {
             "start": "Save a plan for a new Task and wait for Approval.",
+            "issue": "Create a local, GitHub, or GitLab issue without planning.",
             "status": "List Tasks or show one Task's progress and next step.",
             "revise": "Correct an initial plan before Approval.",
             "approve": "Approve an exact Spec commit and run the work.",

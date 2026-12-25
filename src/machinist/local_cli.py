@@ -19,6 +19,7 @@ from machinist.config import (
     ConfigError,
     MachinistConfig,
     NotificationEvent,
+    WorkspaceConfig,
     harness_identifier,
 )
 from machinist.criteria import format_criteria_checklist
@@ -29,6 +30,8 @@ from machinist.diagnostics import (
     sanitize_diagnostic,
 )
 from machinist.forge import (
+    ExternalTask,
+    ForgeClient,
     ForgeError,
     GitHubForgeClient,
     normalize_host,
@@ -57,13 +60,16 @@ from machinist.local_setup import (
     apply_model_override,
     ensure_local_config,
     find_repository_root,
+    issue_capture_config,
     load_local_config,
+    local_setup_pending,
     resolve_local_config,
     retry_local_config,
     setup_local_config,
 )
 from machinist.local_tasks import LocalTaskError, LocalTaskStore
 from machinist.local_workflow import LocalWorkflow, LocalWorkflowError
+from machinist.local_workspace import LocalWorkspace
 from machinist.managed_paths import ManagedPathError
 from machinist.notify import notify_event
 from machinist.phases.execute import ExecutePhaseError
@@ -80,6 +86,8 @@ from machinist.stats import (
     load_run_ledgers,
     render_stats_report,
 )
+from machinist.task_drafts import save_task_draft
+from machinist.transitions import initial_spec_action
 from machinist.verification import VerificationError
 from machinist.visual_evidence import VisualEvidenceError
 from machinist.workspace import WorkspaceError
@@ -190,6 +198,10 @@ def read_body_file(value: str, *, max_bytes: int = _MAX_BODY_BYTES) -> str:
             text = read_text_file(Path(value).expanduser(), max_bytes=max_bytes)
     except (OSError, UnicodeError, RuntimePathError) as exc:
         raise click.ClickException(f"cannot read task body: {exc}") from exc
+    return _checked_body(text, max_bytes=max_bytes)
+
+
+def _checked_body(text: str, *, max_bytes: int) -> str:
     if len(text.encode("utf-8")) > max_bytes:
         raise click.ClickException(f"task body exceeds {max_bytes} bytes")
     if not text.strip() or "\x00" in text:
@@ -686,13 +698,16 @@ def cancel_local(task_id: str, reason: str, *, clear: bool) -> None:
             )
 
 
-def has_local_configuration() -> bool:
-    """Route default status only when this checkout has adopted the local flow."""
+def has_local_configuration(*, include_tasks: bool = False) -> bool:
+    """Status also needs to find Tasks captured before setup."""
     try:
         root = find_repository_root(Path.cwd())
     except (ConfigError, OSError, RuntimeError, ValueError):
         return False
-    return (root / ".machinist/runs/local/config.yaml").is_file()
+    local = root / ".machinist/runs/local"
+    return (local / "config.yaml").is_file() or (
+        include_tasks and (local / "tasks/index.json").is_file()
+    )
 
 
 def local_status(
@@ -708,16 +723,23 @@ def local_status(
         validate_task_id(task_id)
     with local_errors():
         root = find_repository_root(Path.cwd())
-        config = load_local_config(root)
+        setup_pending = local_setup_pending(root, task_id)
+        config = MachinistConfig() if setup_pending else load_local_config(root)
         previous: dict[str, Any] | None = None
         try:
             while True:
+                if (
+                    setup_pending
+                    and (root / ".machinist/runs/local/config.yaml").is_file()
+                ):
+                    config = load_local_config(root)
+                    setup_pending = False
                 workflow = _workflow(config, root, progress=False)
                 payload: dict[str, Any] = (
                     workflow.status(task_id)
                     if task_id
                     else {
-                        "configured": True,
+                        "configured": not setup_pending,
                         "tasks": workflow.statuses(summary=not (as_json or verbose)),
                     }
                 )
@@ -782,10 +804,139 @@ def _render_status_list(
         )
 
 
-def _forge_client(provider: str, repository: str, host: str):
+def _forge_client(provider: str, repository: str, host: str) -> ForgeClient:
     if provider == "github":
         return GitHubForgeClient(repository, host=host)
     return GitLabClient(repository, host=host)
+
+
+@click.group("issue")
+def issue_group() -> None:
+    """Create issues locally or on the GitHub or GitLab project at origin."""
+
+
+@issue_group.command("new")
+@click.option("--title", required=True, help="One-line issue title.")
+@click.option(
+    "--provider",
+    type=click.Choice(["local", "github", "gitlab"]),
+    default="local",
+    show_default=True,
+    help="Save a local Task or open an issue on the selected forge.",
+)
+@click.option("--body", help="Optional Markdown description.")
+@click.option(
+    "--body-file", help="Read the description from a UTF-8 file or '-' for stdin."
+)
+@click.option(
+    "--host", help="Confirm the origin host. Required for self-hosted forges."
+)
+@click.option("--json", "as_json", is_flag=True, help="Print a JSON receipt.")
+def issue_new(
+    title: str,
+    provider: str,
+    body: str | None,
+    body_file: str | None,
+    host: str | None,
+    as_json: bool,
+) -> None:
+    """Save an issue for later without running a Harness or applying labels.
+
+    Local issues use Task IDs such as T1. Remote issues use the repository's
+    Git origin and require an authenticated gh or glab CLI.
+    """
+    title = title.strip()
+    if not title or len(title) > 500 or any(ord(c) < 32 for c in title):
+        raise click.UsageError(
+            "--title must be one nonempty line of at most 500 characters"
+        )
+    if body is not None and body_file is not None:
+        raise click.UsageError("--body and --body-file are mutually exclusive")
+    if provider == "local" and host is not None:
+        raise click.UsageError("--host requires --provider github or --provider gitlab")
+    with local_errors():
+        root = find_repository_root(Path.cwd())
+        receipt: dict[str, Any] = {
+            "schema_version": 1,
+            "provider": provider,
+            "title": title,
+        }
+        if provider == "local":
+            config, configured = issue_capture_config(root)
+            limit = config.limits.max_issue_body_chars
+            description = _issue_body(body, body_file, limit)
+            if not description and len(title) > limit:
+                raise click.UsageError(f"local Task body exceeds {limit} characters")
+            task = _workflow(config, root, progress=False).create_task(
+                title, description
+            )
+            action = initial_spec_action(task.id, configured=configured)
+            receipt.update(
+                task_id=task.id, base_branch=task.base_branch, base_sha=task.base_sha
+            )
+            message = (
+                f"Saved local Task {task.id} on {_one_line(task.base_branch)} "
+                f"at {task.base_sha[:12]}."
+            )
+        else:
+            issue = _create_remote_issue(root, provider, host, title, body, body_file)
+            receipt.update(
+                host=issue.host,
+                repository=issue.repository,
+                number=issue.number,
+                url=issue.url,
+            )
+            message = f"Created issue #{issue.number} at {issue.url}"
+            action = f"machinist start --from-issue {issue.url}"
+        if as_json:
+            click.echo(
+                json.dumps({**receipt, "next_action": action}, indent=2, sort_keys=True)
+            )
+        else:
+            click.echo(message)
+            click.echo(f"To plan this issue later, run {action}")
+
+
+def _issue_body(body: str | None, body_file: str | None, limit: int) -> str:
+    if body_file is not None:
+        return read_body_file(body_file, max_bytes=limit)
+    return _checked_body(body, max_bytes=limit) if body is not None else ""
+
+
+def _create_remote_issue(
+    root: Path,
+    provider: str,
+    host: str | None,
+    title: str,
+    body: str | None,
+    body_file: str | None,
+) -> ExternalTask:
+    workspace = LocalWorkspace(root, WorkspaceConfig())
+    origin_host, repository = origin_target(workspace.origin_url())
+    expected = _KNOWN_FORGE_HOSTS.get(origin_host.split(":")[0])
+    if expected and expected != provider:
+        raise ForgeError(
+            f"Git origin uses {expected}. Check origin or pass --provider {expected}."
+        )
+    if host is not None and normalize_host(host) != origin_host:
+        raise ForgeError("--host does not match the Git origin host")
+    if host is None and origin_host not in _KNOWN_FORGE_HOSTS:
+        raise ForgeError(
+            f"Confirm the self-hosted destination with --host {origin_host}"
+        )
+    forge = _forge_client(provider, repository, origin_host)
+    description = _issue_body(body, body_file, _MAX_BODY_BYTES)
+    draft = None
+    if description:
+        workspace.ensure_runtime_ignored()
+        draft = save_task_draft(root, description)
+    try:
+        return forge.create_issue(title=title, body=description)
+    except (ForgeError, OSError, ValueError) as exc:
+        recovery = f"\nDraft saved at {draft}" if draft else ""
+        raise click.ClickException(
+            f"{exc}{recovery}\nCheck {origin_host}/{repository} for the issue before retrying."
+        ) from exc
 
 
 def parse_issue_url(
@@ -1532,7 +1683,12 @@ def abandon_command(
         raise click.UsageError("--force requires --clean")
     with local_errors():
         root = find_repository_root(Path.cwd())
-        workflow = _workflow(load_local_config(root), root, progress=not as_json)
+        config = (
+            MachinistConfig()
+            if not clean and local_setup_pending(root, resolved)
+            else load_local_config(root)
+        )
+        workflow = _workflow(config, root, progress=not as_json)
         receipt = workflow.abandon(resolved, reason=reason, clean=clean, force=force)
         if as_json:
             click.echo(json.dumps(receipt, indent=2, sort_keys=True))
@@ -1553,6 +1709,7 @@ def abandon_command(
 def register_local_commands(group: click.Group) -> None:
     for command in (
         setup_command,
+        issue_group,
         start_command,
         revise_command,
         continue_command,

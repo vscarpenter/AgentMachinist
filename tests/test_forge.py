@@ -242,3 +242,49 @@ def test_github_task_intake_and_default_branch_keep_host_binding():
     assert forge.get_issue(2).body == "Acceptance"
     assert forge.default_branch() == "trunk"
     assert all("github.example/team/demo" in argv for argv in calls)
+
+
+def test_create_github_issue_uses_bound_host_and_does_not_dispatch():
+    calls = []
+    url = "https://github.example/Team/Demo/issues/42"
+
+    def runner(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, url + "\n", "")
+
+    forge = GitHubForgeClient("team/demo", host="github.example", runner=runner)
+    issue = forge.create_issue(title="Keep drafts", body="Use UTF-8.\n")
+    assert (issue.number, issue.url, issue.provider) == (42, url, "github")
+    assert calls == [
+        [
+            "gh",
+            "issue",
+            "create",
+            "--title",
+            "Keep drafts",
+            "--body",
+            "Use UTF-8.\n",
+            "--repo",
+            "github.example/team/demo",
+        ]
+    ]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/other/demo/issues/42",
+        "https://github.com/team/demo/pull/42",
+        "https://github.com/team/demo/issues/0",
+        "https://other.example/team/demo/issues/42",
+        "http://github.com/team/demo/issues/42",
+    ],
+)
+def test_create_github_issue_rejects_unusable_receipts(url):
+    def runner(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, url, "")
+
+    with pytest.raises(ForgeError):
+        GitHubForgeClient("team/demo", runner=runner).create_issue(
+            title="Idea", body=""
+        )

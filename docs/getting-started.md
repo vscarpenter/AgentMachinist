@@ -196,6 +196,15 @@ root configuration. See the [command and storage
 boundaries](local-workflow.md#command-and-storage-boundaries) before operating
 both workflows in one checkout.
 
+### Save an issue before planning
+
+In the **unreleased source checkout**, `machinist issue new --title "Explain invalid timezones"`
+saves a local Task without using a model. Add `--provider github` or
+`--provider gitlab` to create an issue at your Git origin instead. You can
+provide a Markdown description and request a JSON receipt. The
+[issue creation guide](local-workflow.md#create-an-issue-for-later)
+explains how to return to the issue later.
+
 ### GitHub setup and automation
 
 The remaining setup instructions configure the existing GitHub issue/watcher
