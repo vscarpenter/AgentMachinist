@@ -285,7 +285,7 @@
         </div>
         <figcaption>The whole loop in 90 seconds: describe a Task, approve its exact Spec, and integrate the reviewed change. Nothing loads from YouTube until you press play. <a href="https://www.youtube.com/watch?v=XfLDEiakdkw">Watch on YouTube</a>.</figcaption>
       </figure>
-      <p data-release="released">This documentation covers <strong>AgentMachinist 0.25.0</strong>. The guided rehearsal uses a fake coding agent and makes no model API calls. After practicing, check your own project and make one small real change. <a href="getting-started.md#github-setup-and-automation">GitHub automation</a> and optional GitHub or GitLab publication are available when you are ready to share work.</p>
+      <p data-release="released">This documentation covers <strong>AgentMachinist 0.26.0</strong>. The guided rehearsal uses a fake coding agent and makes no model API calls. To record an idea without running a model, <a href="first-run-guide.html#save-an-issue">create an issue</a> locally, on GitHub, or on GitLab. <a href="getting-started.md#github-setup-and-automation">GitHub automation</a> and optional GitHub or GitLab publication are available when you are ready to share work.</p>
       <div class="legend">
         <span class="chip you"><i></i>ORANGE = YOU ACT</span>
         <span class="chip mach"><i></i>BLUE = MACHINE WORKS</span>
@@ -362,11 +362,9 @@
       <header class="section-head">
         <h2>A clear handoff at each decision.</h2>
         <p>The foreground command shows progress and a next action. Your original branch stays unchanged until you explicitly integrate the reviewed candidate.</p>
-        <p>Completion prompts suggest the next activity and a sample command after issue creation, Spec generation, Approval requests, and Review. They guide GitHub workflow waits, human review, and optional publication after local integration.</p>
-        <p data-release="released">Since 0.22.0, <code>machinist start</code> also prompts in a terminal for a missing objective or test command, <code>approve</code>/<code>retry</code>/<code>amend</code>/<code>cancel</code>/<code>clean</code> accept positional <code>T1</code>, <code>retry T1</code> infers the stopped Phase, and <code>publish T1</code> infers <code>github</code> or <code>gitlab</code> for standard origins.</p>
-        <p data-release="released">Since 0.23.0, Specs can declare <code>AC-n</code> acceptance criteria with <code>(verify: unit|e2e|command|screenshot|inspection)</code> tags, local Review validates structured <code>review.json</code> verdicts with deterministic controller overrides, optional <code>risk_policy</code> flags protected paths and diff-size ceilings with <code>integrate T1 --ack-elevated</code> when <code>require_elevated_ack: true</code>, and per-Task <code>run.json</code>/<code>review.json</code>/<code>risk.json</code> artifacts are projected under <code>.machinist/runs/local/&lt;task&gt;/</code>.</p>
-        <p data-release="released">Since 0.24.0, <code>machinist publish</code> emits a deterministic five-section evidence PR/MR body with optional before/after visual captures (<code>evidence.screenshot_cmd</code> / <code>--capture-evidence</code>), opt-in fresh-session <code>rework</code> bounds retries with auditable per-round branches and hard <code>needs_human</code> caps, local integration is serialized under <code>integration.lock</code> with <code>integrate T1 --rebase</code>, <code>integrate --queue</code>, and <code>retry --onto-head</code>, and <code>machinist stats</code> plus <code>machinist kaizen</code> track yield, failure causes, and improvements.</p>
-        <p data-release="released">In 0.25.0, <a href="local-workflow.md#create-an-issue-for-later"><code>machinist issue new</code></a> saves an idea locally or opens a GitHub or GitLab issue without calling a model. Use <code>machinist continue T1</code> after local setup to plan a saved Task. For a new Task, <code>machinist start --guided</code> lets you approve the exact Spec and inspect the result in one terminal.</p>
+        <p><strong>Save an idea.</strong> Run <a href="local-workflow.md#create-an-issue-for-later"><code>machinist issue new</code></a> in a terminal. Press Enter to save locally or choose GitHub or GitLab and confirm the project. Supplying <code>--title</code> skips prompts unless you add <code>-i</code> or <code>--interactive</code>.</p>
+        <p><strong>Plan a saved issue.</strong> For a local Task, run <code>machinist setup --local</code> if needed, then <code>machinist continue T1</code> from a clean checkout. To import a remote issue as a new Task, use <code>machinist start --from-issue &lt;url&gt;</code>.</p>
+        <p><strong>Start a new Task.</strong> Follow the steps below, or use <code>machinist start --guided</code> to read the plan, approve its exact commit, and inspect the result in one terminal. Integration stays separate.</p>
         <p><a href="how-it-works.html">See the full loop in one diagram</a>, including who owns each step.</p>
       </header>
       <div class="loop-grid">
@@ -404,7 +402,7 @@
           <article class="step you" data-step="5">
             <span class="who">STATION 06 · YOU</span>
             <h3>Inspect the diff. Choose its destination.</h3>
-            <p>Keep the candidate local, or explicitly fast-forward the clean expected base with <code>integrate</code>. To share it, choose <code>publish T1 --provider github</code> or <code>gitlab</code>. Publication needs a matching origin and authenticated forge CLI; it never reruns successful local Phases or merges a remote change.</p>
+            <p>Keep the candidate local, or explicitly fast-forward the clean expected base with <code>integrate</code>. To share it, use <code>machinist publish T1</code> with an authenticated forge CLI. The provider is inferred for github.com and gitlab.com. For other hosts, pass <code>--provider</code>.</p>
             <span class="cmd">machinist integrate T1</span>
           </article>
         </div>
@@ -464,7 +462,8 @@
               <p class="tline ok" data-at="6">Required verification completed; candidate retained locally.</p>
               <p class="tline" data-at="7">Independent Review completed; findings are advisory.</p>
               <p class="tline ok" data-at="7">State: ready to integrate</p>
-              <p class="tline c" data-at="8"># Inspect the report and candidate diff before accepting.</p>
+              <p class="tline p" data-at="8"><b>$ </b>machinist inspect T1</p>
+              <p class="tline c" data-at="8"># Read the report and candidate diff. Integrate only if you accept.</p>
               <p class="tline p" data-at="8"><b>$ </b>machinist integrate T1</p>
               <p class="tline ok" data-at="8">State: integrated</p>
               <p class="tline c" data-at="9"># Optional: origin + authenticated glab required.</p>
@@ -517,8 +516,8 @@
           <code>machinist cancel --task T1 --reason "Requirements changed"</code>
         </div>
       </div>
-      <p class="recover-more">Integration refuses dirty checkouts, a moved base, or a changed candidate. See the <a href="local-workflow.md">local workflow</a>, <a href="first-run-guide.html#troubleshoot">field guide</a>, and <a href="operator-runbook.md">operator runbook</a> for recovery actions.</p>
-      <p class="recover-more"><strong>Added in 0.18.0:</strong> optional <a href="operator-runbook.md#bounded-repair-recovery">bounded repair</a> can make one additional Harness call for an eligible required Gate failure inside active Execute, then rerun all Gates. It defaults off; failed or interrupted repair needs explicit <code>retry --fresh</code>. Aggregate <code>report --source all</code> also includes local Task history.</p>
+      <p class="recover-more">Plain integration stops if your checkout is dirty, the base moved, or the candidate changed. With a moved base, <code>machinist integrate T1 --rebase</code> can replay the change and rerun the Gates in a disposable clone. See the <a href="local-workflow.md">local workflow</a>, <a href="first-run-guide.html#troubleshoot">field guide</a>, and <a href="operator-runbook.md">operator runbook</a> for recovery actions.</p>
+      <p class="recover-more">The <a href="local-workflow.md">local workflow reference</a> covers acceptance criteria, risk checks, screenshots, optional repair and rework, and the integration queue. Use <code>machinist stats</code> to find recurring failures and <code>machinist kaizen</code> to track improvements.</p>
     </section>
     <section class="start" id="start">
       <div class="start-grid shell">
@@ -526,7 +525,7 @@
           <h2>A repository, a Harness, and a real test command.</h2>
           <p style="font-size:1.05rem;margin-bottom:1.5rem">Install AgentMachinist from PyPI, then change into your project. First start saves local settings without overwriting your existing configuration.</p>
           <div class="prereqs">
-            <div class="prereq"><strong>Clean Git checkout with an initial commit and repository-local author</strong><code>git status --short</code></div>
+            <div class="prereq"><strong>Clean named Git branch with an initial commit</strong><code>git status --short</code></div>
             <div class="prereq"><strong>Python 3.12 or newer (tested on 3.12 to 3.14) and uv</strong><code>uv --version</code></div>
             <div class="prereq"><strong>One installed Harness</strong><code>Claude Code · Codex · OpenCode · Pi · Goose</code></div>
             <div class="prereq"><strong>Verification works in an isolated checkout</strong><code>uv run pytest</code></div>
@@ -565,7 +564,7 @@
   </main>
   <footer class="site-footer shell">
     <div class="footer-row">
-      <span>AgentMachinist 0.25.0 · local Task → exact Approval → verified candidate → your decision</span>
+      <span>AgentMachinist 0.26.0 · local Task → exact Approval → verified candidate → your decision</span>
       <nav aria-label="Documentation">
         <a href="#documentation">All documentation</a>
         <a href="first-run-guide.html">Try the workflow free</a>

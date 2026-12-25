@@ -1,6 +1,6 @@
 # Harness support matrix
 
-AgentMachinist 0.25.0 includes five built-in adapters, including Goose, and
+AgentMachinist 0.26.0 includes five built-in adapters, including Goose, and
 discovers installed v1 plugins. Run `machinist harnesses` (or
 `machinist harnesses --json`) to list built-in adapters in canonical order and
 healthy `agentmachinist.harnesses.v1` plugins sorted alphabetically — including
@@ -13,9 +13,11 @@ describes adapter arguments; the controller also checks repository custody and
 rejects changes from these read-only Phases.
 
 [Creating an issue](local-workflow.md#create-an-issue-for-later) requires no
-Harness. Install and authenticate one before planning with `start` or
-`continue T1`. Remote issue creation uses `gh` or `glab` independently of the
-selected adapter.
+Harness. Run `machinist issue new` in a terminal and press Enter to save
+locally. For GitHub or GitLab, authenticate `gh` or `glab` for the project
+at Git origin. Install and authenticate a Harness before planning. For a
+saved local issue, run `machinist setup --local` if needed and then
+`machinist continue T1`. For a remote issue use `machinist start --from-issue <url>`.
 
 The CI column covers GitHub Actions Spec generation. See [Goose](#goose)
 for its advisory read-only profile.
@@ -50,7 +52,8 @@ runs only.
 
 First-run discovery never picks Goose from PATH, because pressly/goose, a Go
 database migration tool, installs the same `goose` executable. Choose it with
-`machinist start --harness goose` or `harness.name: goose`. Goose model names
+`machinist setup --local --harness goose`, `machinist start --harness goose`,
+or `harness.name: goose`. Goose model names
 depend on the provider, so pass the provider through `extra_args` when your
 Goose configuration does not already set one:
 

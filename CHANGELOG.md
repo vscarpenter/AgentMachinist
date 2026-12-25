@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.0 — 2026-12-25
+
+- Run `machinist issue new` in a terminal to choose local, GitHub, or GitLab,
+  enter a title, and optionally add a description. Interactive remote creation
+  shows the destination and asks before submitting. Use `-i` or `--interactive`
+  with `--title` to prompt for the remaining fields. Existing commands with
+  `--title` stay noninteractive by default.
+
 ## 0.25.0 — 2026-12-24
 
 ### Local CLI usability and performance

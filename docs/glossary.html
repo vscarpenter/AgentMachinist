@@ -110,10 +110,10 @@
       <dd>The written implementation plan for a Task. AgentMachinist commits it to the Task branch, and its exact commit SHA identifies it. Approval names that SHA.</dd>
 
       <dt id="task">Task</dt>
-      <dd>One bounded objective, such as adding CSV export for filtered rows. A local Task gets its own ID, such as <code>T1</code>, even when you save it before planning. Opening a remote issue creates no local Task. Importing the issue creates one and records the source URL. Legacy GitHub Tasks keep their numeric issue IDs.</dd>
+      <dd>One bounded objective, such as adding CSV export for filtered rows. A local Task gets its own ID, such as <code>T1</code>, even when you <a href="first-run-guide.html#save-an-issue">save it before planning</a> with <code>machinist issue new</code>. Opening a remote issue creates no local Task. Importing the issue creates one and records the source URL. Legacy GitHub Tasks keep their numeric issue IDs.</dd>
 
       <dt id="task-run">Task Run</dt>
-      <dd>The durable record of one Phase attempt for a Task: its <a href="#claim">Claim</a>, result, Evidence, and any failure. A failed Task Run stays failed until you retry it explicitly, and earlier attempts stay on record.</dd>
+      <dd>The durable record of one Phase attempt for a Task: its <a href="#claim">Claim</a>, result, Evidence, and any failure. Earlier attempts stay on record. Configured rework can start a fresh attempt. Once the workflow stops, recovery requires explicit action.</dd>
 
       <dt id="workshop">Workshop</dt>
       <dd>The isolated Git worktree or clone where the Harness reads and edits files for a Task. Your own checkout stays unchanged until you integrate. Code and configuration call it a workspace, as in <code>workspace.strategy</code>.</dd>

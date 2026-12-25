@@ -29,7 +29,7 @@ Task bodies, imported issues, PR/MR branches, and Verification failure output
 are untrusted input. The repository owner, default branch, local configuration
 and Verification commands, installed Harness, and the local user account
 launching AgentMachinist are trusted inputs. This policy describes
-AgentMachinist 0.25.0. The Goose adapter, added in 0.19.0, has advisory
+AgentMachinist 0.26.0. The Goose adapter, added in 0.19.0, has advisory
 read-only control.
 
 ## Security Invariants
@@ -47,9 +47,10 @@ Security-sensitive behavior should preserve these properties:
   credentials that AgentMachinist claims to remove.
 - Concurrent remote changes must not be overwritten; pushes remain lease-bound.
 - `machinist issue new` defaults to local storage. Remote creation requires
-  an explicit provider, a single validated Git origin, and a matching `--host`
-  for self-hosted forges. The returned URL must identify the expected project
-  and issue. Issue creation never grants Approval.
+  an explicit provider, a single validated Git origin, and exact host confirmation
+  for self-hosted forges. Interactive creation requires confirmation before
+  writing a remote draft or contacting the forge. The returned URL must
+  identify the expected project and issue. Issue creation never grants Approval.
 - Optional publication must bind the origin to the intended forge host and
   repository and verify the exact PR/MR identity and reviewed candidate SHA.
 - Untrusted issue and repository data must not escape configured workspace,
@@ -62,11 +63,14 @@ Security-sensitive behavior should preserve these properties:
   requires an explicit report endpoint and omits repository identity; legacy
   endpoint configuration alone cannot export local metrics.
 - Repair stays within one active Execute attempt and its persisted budget and
-  deadline. Failed Task Runs still require explicit retry; configured
-  Verification and existing independent Review requirements remain unchanged.
+  deadline. Optional rework can start bounded fresh sessions under the same
+  approved Spec. The two modes are mutually exclusive. A `needs_human` Task
+  blocks delivery until explicit recovery.
 - Local integration requires an explicit human command, a clean expected base,
-  and a fast-forward to the exact verified, independently reviewed candidate.
-  AgentMachinist never merges a remote PR or MR.
+  and a fast-forward. The default target is the verified, independently reviewed
+  candidate. On a moved base, explicit rebase or queue integration checks the
+  Spec text, reruns Gates, and reevaluates risk on the rebased commit. Review
+  stays bound to the original candidate. AgentMachinist never merges a remote PR or MR.
 
 ## Reportable Findings
 

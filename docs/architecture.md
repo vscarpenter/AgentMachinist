@@ -5,11 +5,7 @@ verification commands. A reviewed local candidate is the primary result.
 GitHub and GitLab issue creation, import, and publication are optional.
 Integration requires an explicit human command and a clean fast-forward.
 Remote merge and production deployment remain outside the controller.
-This reference covers
-AgentMachinist 0.25.0. A built-in Goose adapter was added in 0.19.0. The 0.18.0
-release added bounded Execute repair and combined local/legacy reporting. The 0.14.0 release added the local
-workflow and GitLab collaboration; 0.15.0 added local readiness, exact
-remote-base validation, and bounded diagnostics.
+This reference covers AgentMachinist 0.26.0.
 
 ## Ownership
 
@@ -29,6 +25,9 @@ Phases make no remote-head query before optional publication.
 ## Local lifecycle and optional publication
 
 `machinist issue new` separates recording an objective from running a Phase.
+`local_cli.py` prompts for missing fields when `--title` is absent or `-i`
+is set. This requires terminal input and output. JSON receipts and stdin
+descriptions use noninteractive mode. Both modes validate the same inputs.
 For local capture, `LocalWorkflow.create_task` writes the current branch,
 committed HEAD, and objective through `LocalTaskStore`. The Task waits in
 `awaiting spec` without a Task branch, Workshop, or Task Run. After local setup,
@@ -36,8 +35,9 @@ committed HEAD, and objective through `LocalTaskStore`. The Task waits in
 through `dispatch.py` using the saved commit. `start` creates and plans a new
 Task in one operation.
 
-For an explicit remote provider, `local_cli.py` validates the Git origin,
-saves any description through `task_drafts.py`, and calls `ForgeClient.create_issue`.
+For an explicit remote provider, `local_cli.py` validates the Git origin.
+Interactive mode requires confirmation of the destination before the controller
+saves any description through `task_drafts.py` and calls `ForgeClient.create_issue`.
 The adapter checks the returned issue URL against the bound host, project,
 and issue number. The receipt supplies the URL for optional later import.
 Only import creates a local Task for that issue.
@@ -82,11 +82,18 @@ a forge and retains controller-owned candidate refs before cleanup. Worktree
 Workshops share their parent repository's configuration and remotes; isolated
 clones have their copy-source `origin` removed. Explicit integration records
 intent, checks the clean base/candidate identities and ancestry, and advances
-only by fast-forward. The operation is complete only after the observed base
-and checkout match the exact candidate; saved intent alone is not success.
-An interrupted operation reconciles that recorded result. The starting named
-branch and commit define the integration base; dirty, changed-base,
-changed-candidate, and non-fast-forward states fail. A local amendment requires
+only by fast-forward. The observed base and checkout must match the target
+commit. An interrupted operation reconciles that recorded result.
+
+The default target is the reviewed candidate. If the base moved, plain
+integration stops. Explicit `--rebase` or `--queue` can replay the change on
+the new base in a disposable clone. The controller checks the Spec text and
+reruns Verification and risk checks. Integration records `candidate_sha`,
+`reverified_base_sha`, `rebased_sha`, and the observed `integrated_sha`.
+The original candidate retains its independent Review and remains the
+publication target. Integration does not start another Review.
+
+A local amendment requires
 and starts from the previous completed reviewed candidate, invalidates Approval,
 and creates a new Spec. It is disallowed once integration has moved the base
 branch. A refused integration that left the base untouched clears its saved
@@ -374,10 +381,10 @@ Managed ownership markers also prevent synchronization from replacing or
 removing modified or unrecognized workflow files. Review and preserve such
 edits before restoring a recognized projection and synchronizing.
 
-**Available since 0.16.0:** expanded command completion guidance lives in
-`cli.py` and `local_cli.py`. It names the
-next action for the completed operation: local Spec generation or hosted
-dispatch after issue creation, exact human Approval after Spec, independent
+Command completion guidance lives in `cli.py` and `local_cli.py`. After
+`issue new`, the receipt offers `continue` for a saved Task (with setup when
+needed) or `start --from-issue` for a remote issue. Legacy `task new` supplies
+GitHub workflow guidance. Later steps include exact human Approval after Spec, independent
 Review after Execute when enabled, and human inspection after Review. A
 foreground `watch --once` prints the same Phase receipts. Local status adds
 optional forge publication commands after local integration.

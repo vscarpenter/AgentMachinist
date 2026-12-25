@@ -378,17 +378,17 @@
         <section class="card">
           <p class="eyebrow">Your two decisions</p>
           <div class="card-header"><span class="card-dot coral"></span><h2>Approve one plan, then accept or amend one candidate</h2></div>
-          <p>Use <a href="local-workflow.md#create-an-issue-for-later"><code>machinist issue new --title "Add CSV export"</code></a> to save the objective and current commit. The Task waits in <code>awaiting spec</code>. Run <code>machinist setup --local</code> if needed, then <code>machinist continue T1</code> from a clean checkout. You can also retire it with <code>machinist abandon T1</code>.</p>
+          <p>Run <a href="first-run-guide.html#save-an-issue"><code>machinist issue new</code></a> and press Enter for local storage. The Task waits in <code>awaiting spec</code> at the saved commit. Run <code>machinist setup --local</code> if needed, then <code>machinist continue T1</code> from a clean checkout. A GitHub or GitLab issue enters this lifecycle only when you import it with <code>machinist start --from-issue &lt;url&gt;</code>.</p>
           <p>Approval names one exact Spec commit. Before you approve, revision replaces the plan with a new commit, and that commit needs its own Approval.</p>
 <pre><code>machinist approve --task T1 --spec-sha &lt;sha&gt;
-<span class="comment"># Or replace the plan first:</span>
-machinist revise T1 --feedback '…'</code></pre>
+<span class="comment"># To change the plan, run this before Approval instead:</span>
+<span class="comment"># machinist revise T1 --feedback '…'</span></code></pre>
           <p>At <code>ready to integrate</code>, inspection shows the plan, the diff, the Gates, and the Review.</p>
 <pre><code>machinist inspect T1
-<span class="comment"># Then accept, amend, or share it:</span>
-machinist integrate T1
-machinist amend --task T1 --feedback '…'
-machinist publish T1 --provider github</code></pre>
+<span class="comment"># Read the diff and choose what to do next.</span>
+<span class="comment"># machinist integrate T1</span>
+<span class="comment"># machinist amend T1 --feedback '…'</span>
+<span class="comment"># machinist publish T1</span></code></pre>
         </section>
 
         <section class="card">
@@ -398,11 +398,11 @@ machinist publish T1 --provider github</code></pre>
             <li>A failed, cancelled, or interrupted Phase keeps its Evidence and blocks the Task until you retry it.</li>
             <li>Retry reruns the Phase that stopped. Execute resumes retained edits unless you add <code>--fresh</code>.</li>
             <li>A failing baseline means your own checks fail before any change. Fix them, then retry with <code>--phase spec</code>.</li>
-            <li><code>machinist status</code> always prints the next command.</li>
+            <li><code>machinist status T1</code> shows the saved state and recovery guidance. If rework stops at <code>needs_human</code>, inspect the findings and run <code>machinist retry T1 --phase execute --fresh</code> when ready.</li>
           </ul>
-<pre><code>machinist retry --task T1 --phase execute
-<span class="comment"># Ask a running Phase to stop:</span>
-machinist cancel --task T1</code></pre>
+<pre><code>machinist status T1
+<span class="comment"># Stop a running Phase: machinist cancel T1</span>
+<span class="comment"># Retry a stopped Phase: machinist retry T1</span></code></pre>
         </section>
 
         <section class="card">
@@ -410,8 +410,8 @@ machinist cancel --task T1</code></pre>
           <div class="card-header"><span class="card-dot muted"></span><h2>Where the lifecycle refuses</h2></div>
           <ul>
             <li>After Approval, the plan stays fixed until a reviewed candidate exists. Revise is refused, and amend needs that candidate.</li>
-            <li>Integration needs a clean checkout of your base branch and fast-forwards only.</li>
-            <li>Integration ends the Task. Amend and revise are refused afterward, while publication stays available and reruns no Phase.</li>
+            <li>Integration needs a clean base branch. If it moved, <code>machinist integrate T1 --rebase</code> can replay and recheck the change. See the <a href="operator-runbook.md#rebase-and-reverify-needs_rebase--integration_gate_failed-recovery">recovery steps</a> for conflicts or failed checks.</li>
+            <li>After integration, publication stays available. To retire an unwanted Task before integration, run <code>machinist abandon T1</code>. Use <code>machinist status --include-abandoned</code> to see retired Tasks.</li>
           </ul>
         </section>
       </div>

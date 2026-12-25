@@ -9,8 +9,8 @@ AgentMachinist takes a Task through an exact human-approved Spec, isolated
 implementation, verification, and independent Review. You can integrate the
 reviewed candidate locally and optionally publish it to GitHub or GitLab.
 
-This guide covers AgentMachinist 0.25.0, including issue creation, guided
-Approval, saved local settings, and readiness checks in a fresh Workshop.
+This guide covers AgentMachinist 0.26.0, including interactive issue creation,
+guided Approval, saved local settings, and readiness checks in a fresh Workshop.
 
 ## What is AgentMachinist?
 
@@ -59,8 +59,9 @@ uv tool upgrade agentmachinist
 machinist --version
 ```
 
-Confirm that `machinist --version` reports 0.20.0 or newer for the onboarding
-commands described here.
+For interactive issue creation, use 0.26.0 or newer. Run
+`machinist issue new --help` and look for `-i, --interactive`.
+Version 0.25.0 requires a title on the command line.
 
 Begin with `machinist rehearse --guided`: a fake Harness runs the real local
 machinery in a disposable project, with no model or API calls. It pauses for you
@@ -72,8 +73,8 @@ Contributors can optionally install from an AgentMachinist source checkout with
 `uv tool install --editable .`. That installation tracks the checkout; use its
 Git and `uv sync` workflow to update it.
 
-Managed GitHub workflows pin the installed controller version; this repository's
-own development workflows use `github.spec_install: checkout`.
+Managed GitHub workflows using `github.spec_install: pypi` pin the controller
+version. This repository's development workflows use `github.spec_install: checkout`.
 
 To find out whether an upgrade is waiting, run:
 
@@ -88,8 +89,8 @@ that matches how this copy was installed (`uv tool upgrade`, `pipx upgrade`,
 command runs without a repository or a `machinist.yaml`, exits non-zero when
 the update result is unknown (for example, a network or version-parsing error),
 and supports `--json` for scripts.
-`machinist doctor` runs the same check and reports an available release as a
-warning.
+The GitHub setup path of `machinist doctor` runs the same check and reports
+an available release as a warning. Local readiness skips the update probe.
 
 Run inside a configured repository, it adds one more line: whether the managed
 GitHub workflows still match this installation. Managed workflows are projected
@@ -106,8 +107,8 @@ registries; this setting does not make the workflow offline.
 ## Set up your repository
 
 To plan a new Task immediately, start on a named branch in a clean repository
-with an initial commit and repository-local Git author. This branch and commit become
-the Task's integration base:
+with an initial commit. Set `user.name` and `user.email` in this repository to
+use your own Git identity. The branch and commit become the integration base.
 
 ```sh
 machinist start "Handle an invalid timezone without crashing" --test-cmd "uv run pytest"
@@ -115,13 +116,14 @@ machinist start "Handle an invalid timezone without crashing" --test-cmd "uv run
 machinist approve --task T1 --spec-sha <full-spec-commit-sha>
 # Approval continues Execute, verification, and independent Review.
 machinist inspect T1
-# Inspect the candidate diff and report, then:
-machinist integrate T1
 ```
 
-`machinist start --guided` combines the
-first three commands in an interactive terminal. Read the plan, confirm its
-exact SHA, and inspect the result before running `integrate` separately.
+After you read the candidate diff and Review report, run `machinist integrate T1`
+if you accept the change.
+
+For a new Task, `machinist start --guided` combines the three commands above
+in an interactive terminal. Read the plan, confirm its exact SHA, and inspect
+the result before running `integrate` separately.
 Press Enter at the Approval prompt to pause. See the
 [local workflow guide](local-workflow.md#complete-one-task) for details.
 
@@ -156,10 +158,10 @@ required Gate in `.machinist/runs/local/config.yaml` and retry with
 start a new Task. See the local workflow guide for prepared-interpreter and
 changed-baseline cases.
 
-Integration is explicitly requested and requires the clean expected base and
-exact reviewed candidate to permit a fast-forward. It does not push or merge
-remotely. Use `machinist publish T1` (or pass `--provider github` / `--provider gitlab`
-for custom hosts) when you choose to share that candidate.
+By default, integration fast-forwards the clean, expected base to the reviewed
+candidate. If the base moved, `machinist integrate T1 --rebase` can replay the
+change and rerun the Gates before updating the branch. It makes no remote
+changes. Use `machinist publish T1` to share the reviewed candidate.
 See the [local workflow guide](local-workflow.md) for issue import, file/stdin
 input, amendments, exact-SHA Approval, and publication recovery.
 
@@ -176,10 +178,12 @@ machinist amend T1 --feedback "Also name the rejected timezone value."
 ```
 
 Local amendment requires a completed, verified and reviewed candidate and
-creates a new Spec requiring fresh Approval and Review. Use retry to recover a
-failed Phase first. To correct an initial Spec before a candidate exists, use
+creates a new Spec requiring fresh Approval and Review. Before approving the
+amendment, `machinist amend T1 --withdraw` restores the previous candidate
+when eligible. Retire an unwanted Task with `machinist abandon T1`.
+Use retry to recover a failed Phase first. To correct an initial Spec before Approval, use
 `machinist revise T1 --feedback "Keep the public API unchanged."` and read its
-new Spec before fresh Approval. Local amendment is for a completed candidate.
+new Spec before fresh Approval.
 Once integration begins, start a new Task from the updated base instead.
 
 Local setup and the existing GitHub setup use separate configuration and run
@@ -201,14 +205,21 @@ both workflows in one checkout.
 
 ### Save an issue before planning
 
+Run `machinist issue new` in a terminal for
+[interactive prompts](local-workflow.md#create-an-issue-for-later).
+Press Enter to choose local storage, or select GitHub or GitLab and confirm
+the project before submitting. To supply the title and answer the other questions, use
+`machinist issue new --interactive --title "Explain invalid timezones"`.
+For scripts, `--json`, or `--body-file -`, provide `--title` and omit `-i`.
+
 `machinist issue new --title "Explain invalid timezones"` records the current
 branch and commit, even with unfinished edits. Read the saved Task with
 `machinist inspect T1`. When ready, run `machinist setup --local` if needed
 and `machinist continue T1` from a clean checkout. Use the printed ID to plan
 the saved Task. Running `start` would create a second Task.
 
-To open a plain issue at Git `origin`, add `--provider github` or
-`--provider gitlab`. Use the returned URL with `machinist start --from-issue`
+To submit directly at Git `origin`, add `--provider github` or
+`--provider gitlab` to the title-only command. Use the returned URL with `machinist start --from-issue`
 if you later choose to plan it locally. See the
 [issue creation guide](local-workflow.md#create-an-issue-for-later) for Markdown
 input, JSON receipts, and self-hosted forges.

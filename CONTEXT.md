@@ -44,8 +44,9 @@ _Avoid_: Checkpoint
 
 **Task Run**:
 The durable local record of one Phase attempt for a Task, including claim, result, evidence, and failure state.
-An optional bounded repair happens inside the active Execute Task Run; it is
-neither a new Phase nor an automatic retry of a failed Task Run.
+Optional bounded repair stays inside the active Execute Task Run. Optional
+rework starts fresh attempts under the same approved Spec. Enable at most
+one of these recovery modes.
 _Avoid_: Session, execution
 
 **Claim**:
@@ -78,9 +79,9 @@ _Avoid_: Sandbox, isolation
 
 **Forge**:
 A code-hosting service such as GitHub or GitLab. Local Tasks need none.
-An explicit provider lets you open an issue at Git `origin` without creating
-a local Task. Publication opens a PR or MR, and a human performs any remote
-merge.
+Choose a provider at the `issue new` prompt or pass `--provider` to open an
+issue at Git `origin` without creating a local Task. Importing its URL creates
+a Task. Publication opens a PR or MR, and a human performs any remote merge.
 _Avoid_: Remote
 
 ## Flagged ambiguities

@@ -10,8 +10,8 @@ verification, independent Review, and explicit local integration. GitHub or
 GitLab can supply the initial issue and receive the completed change whenever
 you choose to publish it.
 
-This guide covers AgentMachinist 0.25.0, including issue creation, guided
-Approval, local inspection, and readiness in a fresh Workshop.
+This guide covers AgentMachinist 0.26.0, including interactive issue creation,
+guided Approval, local inspection, and readiness in a fresh Workshop.
 Use the [package installation](getting-started.md#install) and run local commands
 in the repository you want to change. The existing
 [GitHub issue workflow](getting-started.md#github-setup-and-automation)
@@ -28,10 +28,9 @@ Harnesses. Declining either decision retains the printed project path, where
 there would use your configured Harness, because the fake one exists only
 inside the rehearsal.
 
-Start on a named branch in a clean Git repository with an initial commit, a
-repository-local Git author, an installed and authenticated Harness, and a
-verification command appropriate to the project. This checked-out branch and
-commit become the Task's integration base:
+Start on a named branch in a clean Git repository with an initial commit,
+an installed and authenticated Harness, and a verification command appropriate
+to the project. This branch and commit become the Task's integration base.
 
 ```sh
 machinist start "Reject unknown timezone names in parse_timezone with a ValueError" --test-cmd "uv run pytest"
@@ -57,10 +56,11 @@ when present. Otherwise it discovers an installed Harness that supports the
 three Phases and detects a verification command from the project manifest. Use
 `--harness codex` or another installed adapter to select it explicitly. Missing
 Harness executables or a required Gate produce configuration guidance before
-model work. Setup does not probe provider login or model access; authenticate
-the Harness and set a repository-local Git author yourself before starting. Supply
-`--test-cmd` when detection cannot find a required verification command. Local Review always runs, even if an existing GitHub configuration
-disabled its optional Review Phase.
+model work. Authenticate the Harness yourself. Setup does not probe provider
+login or model access. Set a repository-local Git author to use your identity.
+Without a local email, the controller uses its fallback identity. Supply
+`--test-cmd` when detection cannot find a required verification command. Local
+Review always runs, even if the GitHub configuration disabled optional Review.
 
 Local settings are stored in `.machinist/runs/local/config.yaml`. The first
 `setup --local` or `start` copies applicable settings from an existing
@@ -76,7 +76,8 @@ choose one command below. Neither creates a Task or spends model quota.
 
 ```sh
 machinist setup --local
-machinist setup --local --harness codex --test-cmd "uv run pytest" --json
+# Or choose settings explicitly and print a JSON receipt
+# machinist setup --local --harness codex --test-cmd "uv run pytest" --json
 ```
 
 To inspect or change saved local settings, use the explicit `--local` selector:
@@ -98,7 +99,7 @@ be combined. When migrating with `config set --local`, setting
 `verification.gates` to a non-empty list clears legacy `tests.command` before
 validation, and setting `tests.command` to a non-empty command clears an empty
 or sole `legacy-tests` Gate list; custom named Gates are never silently
-cleared. Local commands require at least one required Gate,
+cleared. Saved local settings for planning require at least one required Gate,
 `review.enabled: true`, `github.spec_source: local`,
 `github.manage_workflows: false`, `telemetry.otlp_endpoint: null`, and an
 absolute Workshop root outside the repository. `config validate --local` checks
@@ -106,9 +107,10 @@ both the shared schema and these local constraints (returning the shared `ok`,
 `path`, and `error` JSON shape under `--json`, including `not_found`, `yaml`,
 `validation`, and `io` error kinds). Generic `config validate` without
 `--local` checks only the shared schema.
-Until the first Task is recorded, `start --harness` and `--test-cmd` replace the
-saved settings. Afterwards they must agree with the saved values; change the
-local file to change them. Changes to root `machinist.yaml`, including
+Before the first Task, `--harness` and `--test-cmd` on `start` or `setup --local`
+can replace saved settings. Once a Task exists, including a saved issue, those
+flags must agree with any saved settings. Use `config set --local` to change
+them. Changes to root `machinist.yaml`, including
 this repository's workflow, format, lint, type, and coverage Gates, do not update
 an already saved local configuration.
 
@@ -281,10 +283,11 @@ in a terminal) before fast-forwarding the local base branch.
 When `evidence.screenshot_cmd` is configured and
 at least one Spec criterion declares `(verify: screenshot)` — or when you pass
 `--capture-evidence` to `machinist approve` or `machinist continue` — the
-controller captures before (`base_sha`) and after (`candidate_sha`) visual
-artifacts in disposable isolated Workshops under
-`.machinist/runs/local/T1/evidence/{before,after}/` and exposes both
-directories read-only to the Review Harness.
+controller captures the effective base (`onto_base_sha` when set, otherwise
+`base_sha`) and the candidate (`candidate_sha`) in separate disposable
+Workshops. It stores the results in
+`.machinist/runs/local/T1/evidence/{before,after}/` and checks their integrity
+after Review.
 
 When `rework.max_rounds` is set to `1`–`3` (mutually exclusive with
 `verification.repair.max_attempts > 0`), eligible
@@ -311,12 +314,6 @@ accepted candidate locally:
 
 ```sh
 machinist integrate T1
-machinist integrate T1 --json
-# When the base branch moved:
-machinist integrate T1 --rebase
-# Drain all ready-to-integrate Tasks FIFO under integration.lock:
-machinist integrate --queue
-machinist integrate --queue --json
 ```
 
 Integration is serialized under `.machinist/runs/local/integration.lock`
@@ -330,7 +327,11 @@ refusal that leaves the base untouched clears that intent, so `amend` stays
 available. When the base branch moved since the Task started, run
 `machinist integrate T1 --rebase` to replay commits onto current base `HEAD` in
 an ephemeral clone Workshop, re-run all Verification gates, and re-evaluate
-`risk_policy` before fast-forwarding. If rebasing escalates risk to `elevated`
+`risk_policy` before fast-forwarding. The original candidate keeps its Review.
+The new commit gets Verification without a second model Review. Compare
+`integration.candidate_sha` with `integration.integrated_sha` in
+`machinist inspect T1 --json`.
+If rebasing escalates risk to `elevated`
 while `require_elevated_ack` is enabled, interactive terminals prompt for
 confirmation (non-interactive and `--json` runs still require
 `--ack-elevated`). Merge conflicts abort cleanly
@@ -412,8 +413,9 @@ failed) and the top-level report includes a `detected` block with
 `test_command`, `gates`, and `screenshot_cmd`. Run `machinist harnesses --json`
 to inspect all built-in and installed plugin Harnesses without executing them.
 
-The identity check reads only repository-local `user.name` and `user.email`;
-without them it warns that commits use the AgentMachinist identity. An
+Git ignores global identity settings in the controller. Without a repository
+`user.email`, readiness warns that commits use the AgentMachinist identity.
+With an email set, Git must resolve a valid author and committer. An
 unsafe runtime-exclusion path fails readiness. If exclusion is not established,
 the check warns that `start` must still apply and verify it against your ignore
 rules; it does not modify those rules to test them.
@@ -445,9 +447,43 @@ GitHub setup otherwise.
 
 ## Create an issue for later
 
-Use `machinist issue new` from anywhere in the Git working tree to
-record an idea without running a Harness, starting
-Verification, or applying a dispatch label. Only the title is required.
+Use `machinist issue new` from anywhere in the Git working tree to record an
+idea without running a Harness, starting Verification, or applying a dispatch
+label.
+
+### Interactive prompts
+
+Run `machinist issue new` in a terminal. Press Enter for the default
+local destination or type `github` or `gitlab`. For example, on a GitHub project
+you'll see the following prompts.
+
+```text
+Destination (local, github, gitlab) [local]: github
+Title: Explain invalid timezones
+Description (optional, Enter to skip): Show the rejected name.
+Title: Explain invalid timezones
+Create GitHub issue at github.com/team/demo? [y/N]: y
+```
+
+For a self-hosted forge, type the exact origin hostname when asked or pass
+`--host`. Check the destination before submitting. Enter at the final remote
+prompt cancels without contacting the forge or writing a draft. Local issues
+save as soon as you finish the description.
+
+Flags fill in answers. For example, `machinist issue new --provider local`
+asks only for a title and description. Use `--body-file details.md` for
+multiline Markdown. Supply a title and keep prompts for the remaining
+fields with `-i` or `--interactive`.
+
+```sh
+machinist issue new --interactive --title "Explain invalid timezones"
+```
+
+Supplying `--title` alone skips prompts, including remote confirmation.
+Scripts, redirected input or output, `--json`, and `--body-file -` require
+`--title` and cannot use `-i`.
+
+### Create an issue with flags
 
 ```sh
 machinist issue new --title "Explain invalid timezones" --body "Include the rejected name."
@@ -460,7 +496,8 @@ The default `--provider local` saves a Task under
 `awaiting spec`. It needs a named branch with an initial commit. You can
 capture the issue with unfinished edits and before installing a Harness.
 The Task records the branch and committed HEAD at creation. Uncommitted
-edits and later commits stay outside that base. No Task branch is created yet.
+edits and later commits stay outside that base. If you skip the description,
+the title also becomes the Task body. No Task branch is created yet.
 
 When you're ready to plan, commit or stash any changes. Run
 `machinist setup --local` if you haven't configured local work, then
@@ -469,7 +506,7 @@ and stops for Approval of the exact Spec commit. To retire an idea without
 planning it, use `machinist abandon T1`.
 
 To open a remote issue, select the provider matching the repository's
-Git `origin`. Choose the example for your project.
+Git `origin`. Each example below submits immediately. Choose one.
 
 **GitHub with a Markdown file**
 
@@ -510,8 +547,10 @@ Remote receipts include `host`, `repository`, `number`, and `url`.
 
 ## Provide existing context
 
-A committed `AGENTS.md` becomes instructions for every Phase when the first
-`start` saves local settings; the receipt says "Using AGENTS.md". See
+A nonempty, size-bounded `AGENTS.md` committed at the repository root becomes
+instructions for every Phase on first local setup (`setup --local` or `start`)
+unless the root configuration already specifies `instructions`. Check the
+saved paths with `machinist config show --local`. See
 [instruction overlays](getting-started.md#phase-harnesses-and-instruction-overlays) to change it.
 
 A Markdown file, inline text, or stdin can provide a richer Task body, and
@@ -520,8 +559,9 @@ A Markdown file, inline text, or stdin can provide a richer Task body, and
 
 ```sh
 machinist start "Handle an invalid timezone without crashing" --body "Reject unknown names with ValueError."
-machinist start "Handle an invalid timezone without crashing" --body-file ../task.md
-machinist start "Handle an invalid timezone without crashing" --model claude-opus-5-5
+# Or choose one of these alternatives
+# machinist start "Handle an invalid timezone without crashing" --body-file ../task.md
+# machinist start "Handle an invalid timezone without crashing" --model MODEL
 # Or read stdin instead:
 # cat ../task.md | machinist start "Handle an invalid timezone without crashing" --body-file -
 ```
@@ -547,8 +587,8 @@ GitHub uses `gh`; GitLab uses `glab`. Authenticate for the selected host before
 importing, for example `gh auth login --hostname github.com` or
 `glab auth login --hostname gitlab.example.com`. Import accepts HTTPS issue URLs
 without credentials, query strings, or fragments. `--host`, when supplied,
-must match the URL. `--from-issue` cannot be combined with an objective or body
-file. Local
+must match the URL. `--from-issue` cannot be combined with an objective,
+`--body`, or `--body-file`. Local
 Task IDs remain independent of issue numbers: imported issue 42 can become
 `T1`. The external source is saved as provenance. Importing an issue does not
 install automation or turn remote labels/reviews into local Approval.
@@ -682,7 +722,8 @@ or history:
 
 ```sh
 machinist abandon T1 --reason "Superseded by T2"
-machinist abandon T1 --clean --json
+# Or, after setup, also remove the retained Workshops:
+# machinist abandon T1 --clean --json
 ```
 
 `abandon` marks the Task itself terminal (`abandoned`), hiding it from default
@@ -741,8 +782,9 @@ Git URL; separate `remote.origin.pushurl` settings, Git URL rewrites, and
 ambiguous origin URLs are rejected. For HTTPS GitLab publication the controller
 uses host-bound `glab` credentials for its Git subprocesses. SSH transport needs
 your configured SSH authentication as well as forge API authentication.
-`--host` confirms the origin host; it does not redirect publication to a
-different repository. Issue provenance does not select the publication target.
+The CLI infers the provider on `github.com` and `gitlab.com`. On other hosts,
+supply `--provider`. The optional `--host` checks the origin host. It cannot
+redirect publication. Issue provenance does not select the publication target.
 
 Each command is an explicit publication decision. The controller checks the
 approved Spec, successful Execute and Review Evidence, exact candidate branch,
@@ -775,7 +817,7 @@ Local Tasks and legacy issue numbers have separate records and recovery paths:
 | Plan | `continue T1` for a saved issue, or `start` with text or an issue URL for a new Task | Local Spec source uses `spec` directly or the trigger label plus `watch`. Hosted Spec source uses the trigger label to start GitHub Actions. |
 | Approve | `approve [--task] T1 --spec-sha <sha>` continues in foreground | `approve --issue 42` or `--pr 8` requests trusted workflow Evidence; wait for `explain 42` to report `approved` before the first Execute |
 | Revise initial plan | `revise T1 --feedback "text"` generates a new Spec before a candidate exists | `spec 42 --revise` revises a draft Spec |
-| Resume | `retry [--task] T1` infers the stopped Phase and reuses retained Execute edits; add `--fresh` to start over. `continue T1` only advances work that has not started | `retry 42 --phase execute --run --resume` explicitly reuses edits |
+| Resume | `retry T1` infers the stopped Phase and resumes retained Execute edits. Add `--fresh` to start over. `continue T1` advances eligible work without granting Approval or retrying a failed run. | `retry 42 --phase execute --run --resume` explicitly reuses edits |
 | Inspect | `inspect T1`, `inspect T1 --json` for plan/diff/checks/Review; `status T1` for state | `explain 42` for live state/next action; `inspect 42`, `runs --issue 42` for Evidence |
 | Aggregate | `report --source local` | `report --source legacy`; the default `report` combines both namespaces |
 | Configure | `setup --local`, `config validate --local`, `config show --local`, and `config set <key> <value> --local`; explicit `--path` remains available | `config validate` and `config show` read `machinist.yaml` when present |
