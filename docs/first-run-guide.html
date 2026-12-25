@@ -138,6 +138,7 @@
       font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
     }
     code { font-size: 0.9em; }
+    p code { overflow-wrap: anywhere; }
     h1, h2, h3, p { margin-top: 0; }
     figure { margin: 0; }
     h1, h2, h3 { text-wrap: balance; }
@@ -480,6 +481,8 @@
     .walk-step:nth-child(even) .walk-visual { order: 1; }
     .walk-index { display: inline-block; margin-bottom: var(--space-4); color: var(--signal); font: 750 0.8rem ui-monospace, monospace; }
     .walk-copy p { font-size: 1.05rem; }
+    .walk-copy .terminal + p { margin-top: var(--space-4); }
+    .walk-copy .terminal pre { min-height: 0; }
     .walk-command {
       overflow-wrap: anywhere;
       display: inline-flex;
@@ -670,7 +673,15 @@
     .tip-box h3, .tip-box h4 { margin: 0 0 var(--space-2); color: var(--blueprint); }
     .tip-box h4 { font-size: 0.95rem; }
     .tip-box p { margin: 0; color: var(--ink-1); }
+    .tip-box p + p { margin-top: var(--space-3); }
     .tip-box code { color: var(--ink-0); font-weight: 600; }
+    #save-an-issue {
+      max-width: 46rem;
+      margin-bottom: var(--space-7);
+      scroll-margin-top: 4.5rem;
+    }
+    #save-an-issue .terminal { max-width: 34rem; margin-block: var(--space-4); box-shadow: none; }
+    #save-an-issue .terminal pre { min-height: 0; }
 
     .cmd-table-shell {
       overflow-x: auto;
@@ -915,8 +926,8 @@ telemetry:
         <p>Run this in your Git repository. It asks for a destination, title, and optional one-line description. No coding agent, model call, or project tests are needed.</p>
         <div class="terminal" aria-label="create an issue"><div class="terminal-bar"><span>terminal / create an issue</span><button class="copy-button" type="button" aria-label="Copy issue creation command" data-copy="machinist issue new">Copy</button></div><pre>machinist issue new</pre></div>
         <p><strong>Local</strong> · Press Enter at the destination prompt. On a named branch with an initial commit, the CLI saves a Task such as <code>T1</code> against the current commit. You can have unfinished edits. They stay outside the saved base.</p>
-        <p>Read it with <code>machinist inspect T1</code>. When ready, run <code>machinist setup --local</code> if needed, then <code>machinist continue T1</code> from a clean checkout. Read the resulting Spec in step 2. Running <code>start</code> would create another Task.</p>
-        <p><strong>GitHub or GitLab</strong> · Choose the provider for Git <code>origin</code>. Check the project and answer <code>y</code> to submit. Enter cancels at this prompt. The receipt gives you an issue URL. <a href="#publication">Import it for planning</a> only when you want a local Task.</p>
+        <p>Use <code>machinist inspect T1</code> to read the issue. To plan it, run <code>machinist setup --local</code> if needed, then <code>machinist continue T1</code> from a clean checkout. Skip to step 2 below. Running <code>start</code> would create another Task.</p>
+        <p><strong>GitHub or GitLab</strong> · Sign in with <code>gh</code> or <code>glab</code> for your Git <code>origin</code>. Check the project, then type <code>y</code> to submit or press Enter to cancel. <a href="#publication">Import the issue URL</a> when you want a local Task.</p>
         <p>Supplying <code>--title</code> skips prompts. To prefill a title and still confirm a remote submission, use <code>machinist issue new -i --title "Add CSV export"</code>. For scripts, <code>--json</code>, or <code>--body-file -</code>, provide <code>--title</code> and omit <code>-i</code>.</p>
       </aside>
       <div class="walkthrough"><article class="walk-step"><div class="walk-copy"><span class="walk-index">01 / GIVE THE TASK CONTEXT</span><h3>Describe one outcome.</h3><p>An objective is enough to begin. Use <code>--body-file ../task.md</code> for acceptance criteria and constraints, or <code>--body-file -</code> to read stdin. Save the body outside the checkout or commit it first, so the repository stays clean. To create a Task from an external issue, use <code>start --from-issue</code>; the new Task receives its own local ID.</p><div class="terminal" aria-label="start one Task"><div class="terminal-bar"><span>terminal / start one Task</span><button class="copy-button" type="button" data-copy="machinist start &quot;Add CSV export for filtered transaction rows&quot; --body-file ../task.md --test-cmd &quot;uv run pytest&quot;">Copy commands</button></div><pre>machinist start &quot;Add CSV export for filtered transaction rows&quot; --body-file ../task.md --test-cmd &quot;uv run pytest&quot;</pre></div><div class="template-card"><h3>A useful Task body</h3><p>Save this as <code>../task.md</code> before running the command above.</p><pre class="mono" style="white-space:pre-wrap;font-size:.85rem">## Objective
