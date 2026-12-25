@@ -1,6 +1,6 @@
 # Harness support matrix
 
-AgentMachinist 0.24.0 includes five built-in adapters, including Goose, and
+AgentMachinist 0.25.0 includes five built-in adapters, including Goose, and
 discovers installed v1 plugins. Run `machinist harnesses` (or
 `machinist harnesses --json`) to list built-in adapters in canonical order and
 healthy `agentmachinist.harnesses.v1` plugins sorted alphabetically — including
@@ -12,10 +12,13 @@ may subsequently select different supported adapters. “Spec and Review control
 describes adapter arguments; the controller also checks repository custody and
 rejects changes from these read-only Phases.
 
-This matrix describes the adapters in AgentMachinist 0.24.0. It covers the local
-workflow, GitLab publication, and local readiness.
-The CI column below describes the existing GitHub Actions Spec workflow, not
-GitLab CI. See [Goose](#goose) for its advisory read-only profile.
+[Creating an issue](local-workflow.md#create-an-issue-for-later) requires no
+Harness. Install and authenticate one before planning with `start` or
+`continue T1`. Remote issue creation uses `gh` or `glab` independently of the
+selected adapter.
+
+The CI column covers GitHub Actions Spec generation. See [Goose](#goose)
+for its advisory read-only profile.
 
 | Config value | Executable | Spec and Review control | Implementation control | Managed Spec CI secret |
 | --- | --- | --- | --- | --- |
@@ -131,8 +134,8 @@ version declared in its descriptor and binds only the descriptor's secret.
 its value. A third-party adapter without `ci_spec` metadata cannot run managed
 GitHub Spec CI; workflow projection fails with a recovery choice instead of
 guessing. It can still support foreground local Tasks or the local GitHub
-watcher if its declared Phases are sufficient. GitLab issue import/publication
-uses `glab` independently and does not install a hosted Spec workflow.
+watcher if its declared Phases are sufficient. GitLab issue creation, import,
+and publication use `glab` without installing a hosted Spec workflow.
 
 ## Credential environment
 

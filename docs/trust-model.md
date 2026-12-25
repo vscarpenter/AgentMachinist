@@ -4,7 +4,7 @@ AgentMachinist is designed for repositories and harness installations you
 already trust. It improves custody and failure visibility; it is not an OS
 sandbox, container boundary, malware scanner, or policy engine.
 
-This reference covers AgentMachinist 0.24.0. The built-in Goose adapter was
+This reference covers AgentMachinist 0.25.0. The built-in Goose adapter was
 added in 0.19.0. Bounded Execute repair and combined local/legacy reporting arrived in
 0.18.0.
 Local readiness and bounded diagnostic rendering were introduced in 0.15.0.
@@ -37,7 +37,7 @@ guidance only. A Spec receipt asks the operator
 to inspect the Spec before approving; an Approval request in the GitHub
 workflow still needs the trusted workflow marker and label before Execute.
 
-In the **unreleased source checkout**, `machinist start --guided` presents
+`machinist start --guided` presents
 the saved Spec and its full SHA in a terminal. Approval requires an explicit
 yes. Pressing Enter leaves the plan pending. The controller checks the SHA,
 Spec Evidence, branch head, and pending cancellation under the Task Claim
@@ -52,14 +52,17 @@ candidate on the originally selected named base branch, and permits only
 fast-forward integration. It records intent and
 observed completion for recovery; it does not authorize automatic or remote merge.
 
-In the **unreleased source checkout**, `issue new` defaults to local storage
-and never invokes a Harness. A local issue records the checked-out branch and
+[`machinist issue new`](local-workflow.md#create-an-issue-for-later)
+defaults to local storage and never invokes a Harness. A local issue records the checked-out branch and
 committed HEAD even if edits are in progress. Planning still requires local
 setup and a clean checkout. Selecting GitHub or GitLab explicitly sends the
 title and description to the project at the single validated Git origin.
 Self-hosted forges require matching `--host`. Remote creation keeps a local
-copy of any description in `.machinist/runs/intake/`. It neither applies
-trigger labels nor grants Approval. The forge can run its own issue automation.
+copy of any description in `.machinist/runs/intake/`. The controller checks
+the returned HTTPS URL against the expected project and issue number. If it
+cannot confirm the response, check the project before resubmitting. Creation
+applies no trigger label and grants no Approval. The forge can run its own
+issue automation.
 
 Optional publication binds the authenticated forge client to the Git origin's
 host and repository, with exactly one origin URL and no separate push URL or
@@ -68,17 +71,17 @@ intent and expected remote SHA, leases the push, and verifies exact open PR/MR
 identity afterward. Publication retries use the saved candidate and do not
 repeat model work or successful verification. Local Tasks need no forge, but
 the Harness can still contact a cloud provider; no offline-model guarantee is
-implied. GitLab issue import and publication use `glab` bound to the selected
+implied. GitLab issue creation, import, and publication use `glab` bound to the selected
 host, including nested project paths and self-managed instances. GitLab CI and
 remote Approval are not part of this contract. An imported issue's source is
 provenance; it cannot redirect the later publication target.
 
 Local Task records are tied to the canonical controller repository and live in
-`.machinist/runs/local/`, separate from legacy issue runs. Local setup writes
-Git's local runtime exclusion and a saved configuration; it does not grant the
-Harness authority over these files. Backups of this runtime state contain
-Task bodies, Approval, and detailed Evidence and deserve the same treatment as
-the repository's source.
+`.machinist/runs/local/`, separate from legacy issue runs. Saving a local issue
+or a remote description can add a runtime exclusion to Git's local exclude
+file before setup. Setup also writes the local configuration. The Harness
+has no authority over these files. Protect backups of drafts, Task bodies,
+Approval, and detailed Evidence as you would the repository's source.
 
 ## Enforced controls
 

@@ -285,7 +285,7 @@
         </div>
         <figcaption>The whole loop in 90 seconds: describe a Task, approve its exact Spec, and integrate the reviewed change. Nothing loads from YouTube until you press play. <a href="https://www.youtube.com/watch?v=XfLDEiakdkw">Watch on YouTube</a>.</figcaption>
       </figure>
-      <p data-release="released">This documentation covers <strong>AgentMachinist 0.24.0</strong>. The guided rehearsal uses a fake coding agent and makes no model API calls. After practicing, check your own project and make one small real change. <a href="getting-started.md#github-setup-and-automation">GitHub automation</a> and optional GitHub or GitLab publication are available when you are ready to share work.</p>
+      <p data-release="released">This documentation covers <strong>AgentMachinist 0.25.0</strong>. The guided rehearsal uses a fake coding agent and makes no model API calls. After practicing, check your own project and make one small real change. <a href="getting-started.md#github-setup-and-automation">GitHub automation</a> and optional GitHub or GitLab publication are available when you are ready to share work.</p>
       <div class="legend">
         <span class="chip you"><i></i>ORANGE = YOU ACT</span>
         <span class="chip mach"><i></i>BLUE = MACHINE WORKS</span>
@@ -301,6 +301,7 @@
         <section class="doc-group" aria-labelledby="reference-title">
           <h3 id="reference-title">Operating references</h3>
           <ul class="doc-list">
+            <li><a href="local-workflow.md#create-an-issue-for-later">Create an issue for later</a> locally, on GitHub, or on GitLab.</li>
             <li><a href="local-workflow.md">Local workflow</a>: commands, Task lifecycle, integration, and optional publication.</li>
             <li><a href="task-lifecycle.html">Task lifecycle diagram</a>: each local Task state, the command that moves it, and where recovery re-enters.</li>
             <li><a href="getting-started.md">Configuration and GitHub reference</a>: installation choices, settings, and GitHub automation.</li>
@@ -365,6 +366,7 @@
         <p data-release="released">Since 0.22.0, <code>machinist start</code> also prompts in a terminal for a missing objective or test command, <code>approve</code>/<code>retry</code>/<code>amend</code>/<code>cancel</code>/<code>clean</code> accept positional <code>T1</code>, <code>retry T1</code> infers the stopped Phase, and <code>publish T1</code> infers <code>github</code> or <code>gitlab</code> for standard origins.</p>
         <p data-release="released">Since 0.23.0, Specs can declare <code>AC-n</code> acceptance criteria with <code>(verify: unit|e2e|command|screenshot|inspection)</code> tags, local Review validates structured <code>review.json</code> verdicts with deterministic controller overrides, optional <code>risk_policy</code> flags protected paths and diff-size ceilings with <code>integrate T1 --ack-elevated</code> when <code>require_elevated_ack: true</code>, and per-Task <code>run.json</code>/<code>review.json</code>/<code>risk.json</code> artifacts are projected under <code>.machinist/runs/local/&lt;task&gt;/</code>.</p>
         <p data-release="released">Since 0.24.0, <code>machinist publish</code> emits a deterministic five-section evidence PR/MR body with optional before/after visual captures (<code>evidence.screenshot_cmd</code> / <code>--capture-evidence</code>), opt-in fresh-session <code>rework</code> bounds retries with auditable per-round branches and hard <code>needs_human</code> caps, local integration is serialized under <code>integration.lock</code> with <code>integrate T1 --rebase</code>, <code>integrate --queue</code>, and <code>retry --onto-head</code>, and <code>machinist stats</code> plus <code>machinist kaizen</code> track yield, failure causes, and improvements.</p>
+        <p data-release="released">In 0.25.0, <a href="local-workflow.md#create-an-issue-for-later"><code>machinist issue new</code></a> saves an idea locally or opens a GitHub or GitLab issue without calling a model. Use <code>machinist continue T1</code> after local setup to plan a saved Task. For a new Task, <code>machinist start --guided</code> lets you approve the exact Spec and inspect the result in one terminal.</p>
         <p><a href="how-it-works.html">See the full loop in one diagram</a>, including who owns each step.</p>
       </header>
       <div class="loop-grid">
@@ -557,13 +559,13 @@
       </div>
       <div class="shell" style="padding-bottom:3rem">
         <p><strong>Local orchestration does not guarantee offline inference.</strong> Your Harness may use a cloud model. Offline operation requires a local provider, downloaded models, prepared dependencies, and separate network-denied validation. Reduced credentials limit what the agent can reach. Post-run Git checks catch violations. Neither is an OS sandbox.</p>
-        <p>GitLab supports issue import, nested projects, explicit self-managed hosts, and MR publication through <code>glab</code>. Hosted GitLab Spec CI and remote GitLab Approval are outside this workflow. Existing <a href="getting-started.md#github-setup-and-automation">GitHub Actions setup and watcher commands</a> remain supported.</p>
+        <p>GitLab supports issue creation and import, nested projects, explicit self-managed hosts, and MR publication through <code>glab</code>. Hosted GitLab Spec CI and remote GitLab Approval are outside this workflow. Existing <a href="getting-started.md#github-setup-and-automation">GitHub Actions setup and watcher commands</a> remain supported.</p>
       </div>
     </section>
   </main>
   <footer class="site-footer shell">
     <div class="footer-row">
-      <span>AgentMachinist 0.24.0 · local Task → exact Approval → verified candidate → your decision</span>
+      <span>AgentMachinist 0.25.0 · local Task → exact Approval → verified candidate → your decision</span>
       <nav aria-label="Documentation">
         <a href="#documentation">All documentation</a>
         <a href="first-run-guide.html">Try the workflow free</a>

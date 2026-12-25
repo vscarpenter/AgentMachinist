@@ -30,6 +30,10 @@ execution in `verification.py`. Optional bounded Execute repair belongs in
 process. Repair defaults off, consumes its single extra attempt durably, and
 never replaces explicit retry of a failed Task Run.
 
+Test `issue new` against disposable Git repositories and fake `gh` and `glab`
+runners. Cover local capture before setup, planning from the saved commit,
+and remote destination and receipt checks without opening live issues.
+
 Keep aggregate reporting in `reporting.py`, preserving separate local and legacy
 Task identities and treating missing usage as unknown. All telemetry network
 export belongs in `telemetry.py`; OTLP attributes are an allowlist, not a

@@ -1,7 +1,8 @@
 # Local workflow and optional publication
 
-For a first Task, follow [Start here](tldr.md). This reference covers local
-settings, context, recovery, and optional publication in detail.
+For a first Task, follow [Start here](tldr.md). This reference covers
+[saving issues](#create-an-issue-for-later), local settings, context, recovery, and
+optional publication in detail.
 See the [documentation index](README.md) for other topics.
 
 The local workflow takes a Task through Spec, human Approval, implementation,
@@ -9,8 +10,8 @@ verification, independent Review, and explicit local integration. GitHub or
 GitLab can supply the initial issue and receive the completed change whenever
 you choose to publish it.
 
-This guide covers AgentMachinist 0.24.0: guided rehearsal, initial Spec revision,
-local inspection/settings selectors, and readiness in a fresh Workshop.
+This guide covers AgentMachinist 0.25.0, including issue creation, guided
+Approval, local inspection, and readiness in a fresh Workshop.
 Use the [package installation](getting-started.md#install) and run local commands
 in the repository you want to change. The existing
 [GitHub issue workflow](getting-started.md#github-setup-and-automation)
@@ -36,7 +37,7 @@ commit become the Task's integration base:
 machinist start "Reject unknown timezone names in parse_timezone with a ValueError" --test-cmd "uv run pytest"
 ```
 
-**Guided start (unreleased, source checkout only).** To stay in the terminal
+**Guided start.** To stay in the terminal
 through inspection, use `machinist start --guided "Handle invalid timezones"`
 when creating the Task. This uses real model quota. Read the plan and its
 commit SHA. At the Approval prompt, press Enter or answer `n` to save the plan
@@ -61,16 +62,17 @@ the Harness and set a repository-local Git author yourself before starting. Supp
 `--test-cmd` when detection cannot find a required verification command. Local Review always runs, even if an existing GitHub configuration
 disabled its optional Review Phase.
 
-Local settings are stored in `.machinist/runs/local/config.yaml`. First start
-copies applicable settings from a pre-existing `machinist.yaml`, then sets
-local Spec dispatch, disables managed workflows and telemetry export, and
+Local settings are stored in `.machinist/runs/local/config.yaml`. The first
+`setup --local` or `start` copies applicable settings from an existing
+`machinist.yaml`, then sets local Spec dispatch, disables managed workflows
+and telemetry export, and
 enables Review. Subsequent local commands read the saved local configuration;
 changes to the root file do not automatically propagate. Runtime files are
 excluded through Git's local exclude file. Setup preserves the root config and
 does not generate GitHub workflows, labels, or issue forms.
 
-To configure local settings before starting the first Task (without creating a
-Task or spending model quota), run:
+To prepare for a saved issue or configure settings before your first `start`,
+choose one command below. Neither creates a Task or spends model quota.
 
 ```sh
 machinist setup --local
@@ -152,7 +154,7 @@ the same count. Tag characters have no ordinary use in a plan. A zero-width
 joiner inside an emoji is harmless, so the line is advisory and Approval stays
 available. `start`, `revise`, and `amend` print a similar line when an
 objective, Task body, imported issue, or feedback carries hidden characters,
-before the Phase starts. In the unreleased source checkout, the terminal
+before the Phase starts. The terminal
 shows these characters as escapes such as `\u200b` in plans and revision
 diffs. The committed Spec and the `spec` field in status JSON keep the
 original characters.
@@ -197,11 +199,12 @@ text also prints a one-line `Visual evidence:` summary when captured artifacts
 are present. `progress` names the Phase, the current stage, the latest Harness
 heartbeat, and its time. It is `null` when nothing runs.
 
-Without an ID, `machinist status` lists local Tasks once the checkout has
-local configuration. Use `--include-abandoned` to show retired Tasks. JSON
-always includes every Task. Use `status --all` for registered repositories.
+Without an ID, `machinist status` lists local Tasks once you have saved a
+local issue or configured local work. Use `--include-abandoned` to show retired
+Tasks. JSON always includes every Task. Use `status --all` for registered
+repositories.
 
-**Compact status (unreleased, source checkout only).** Each local Task gets
+**Compact status.** Each local Task gets
 one line. Follow `machinist status T1` to read a plan before Approval or
 `machinist inspect T1` to examine a candidate before integration.
 `machinist status -v` shows detailed receipts for the list.
@@ -210,13 +213,10 @@ one line. Follow `machinist status T1` to read a plan before Approval or
 when only the heartbeat changes. Add `--json` to stream a complete snapshot
 on one line for each change. Press Ctrl-C to stop watching.
 
-`machinist status --json` (and `machinist status --local --json` in a checkout
-with neither `machinist.yaml`, saved local settings, nor legacy
-`.machinist/runs/` artifacts) prints `{"configured": false, "tasks": []}`
-when there are no local Tasks or settings. In the unreleased source checkout,
-issues captured before setup appear in `tasks` with `"configured": false`.
-A configured list carries `"configured": true`.
-Local status does not query the forge.
+In an empty repository, `machinist status --json` and `machinist status --local --json`
+print `{"configured": false, "tasks": []}`. Issues captured before setup appear
+in `tasks` with `"configured": false`. The flag changes to `true` when you save
+local settings. Local status does not query the forge.
 
 The candidate is retained on `<branch_prefix>task-1` (`agent/task-1` by
 default). `machinist inspect T1` brings together the plan, candidate diff,
@@ -445,8 +445,8 @@ GitHub setup otherwise.
 
 ## Create an issue for later
 
-**Unreleased, source checkout only.** Use `issue new` from anywhere in the
-Git working tree to record an idea without running a Harness, starting
+Use `machinist issue new` from anywhere in the Git working tree to
+record an idea without running a Harness, starting
 Verification, or applying a dispatch label. Only the title is required.
 
 ```sh
@@ -469,11 +469,23 @@ and stops for Approval of the exact Spec commit. To retire an idea without
 planning it, use `machinist abandon T1`.
 
 To open a remote issue, select the provider matching the repository's
-Git `origin`. Choose one of the following examples for your project.
+Git `origin`. Choose the example for your project.
+
+**GitHub with a Markdown file**
 
 ```sh
 machinist issue new --provider github --title "Explain invalid timezones" --body-file details.md
+```
+
+**GitLab.com with a JSON receipt**
+
+```sh
 machinist issue new --provider gitlab --title "Explain invalid timezones" --json
+```
+
+**Self-managed GitLab**
+
+```sh
 machinist issue new --provider gitlab --host gitlab.example.com --title "Explain invalid timezones"
 ```
 
@@ -491,9 +503,10 @@ bytes by default. Local capture uses the configured `limits.max_issue_body_chars
 as its byte limit. Remote descriptions are saved under
 `.machinist/runs/intake/` before submission. If submission fails, check the
 project for a matching issue before retrying with the printed draft path.
-Add `--json` for a receipt with `provider`, `title`, `next_action`, and
-either the local `task_id` and base or the remote host, repository, number,
-and URL.
+
+Add `--json` for a receipt with `schema_version`, `provider`, `title`, and
+`next_action`. Local receipts include `task_id`, `base_branch`, and `base_sha`.
+Remote receipts include `host`, `repository`, `number`, and `url`.
 
 ## Provide existing context
 
@@ -689,7 +702,7 @@ which describes a single stopped Phase attempt recorded in the lifecycle journal
 
 | State | Meaning | Typical next action |
 | --- | --- | --- |
-| `awaiting spec` | Task saved without a completed Spec commit | `machinist continue T1` |
+| `awaiting spec` | Saved issue or Task waiting for its initial plan | Run `machinist setup --local` if needed, then `machinist continue T1` from a clean checkout. Use `machinist abandon T1` to retire it. |
 | `baseline failed` | Baseline Verification failed before Spec Harness work | Fix Gate and `machinist retry T1 --phase spec`, or start a new Task |
 | `awaiting approval` | Saved Spec waits for exact-SHA human Approval | `machinist approve T1 --spec-sha <sha>` or `machinist revise T1 --feedback ...` |
 | `approved` | Spec approved; Execute has not produced a matching candidate | `machinist continue T1` |
@@ -747,7 +760,7 @@ Harness or Verification Gates. An amended candidate may update the same change
 only against the last published SHA owned by that Task. Resolve a pending
 publication before replacing its candidate.
 
-GitLab support covers issue intake and MR publication through `glab`, including
+GitLab supports issue creation, import, and MR publication through `glab`, including
 nested project paths and explicitly selected self-managed hosts. Native GitLab
 CI Spec dispatch and remote GitLab Approval are not part of this workflow.
 Existing GitHub Actions Approval and watcher commands continue separately.
@@ -758,7 +771,8 @@ Local Tasks and legacy issue numbers have separate records and recovery paths:
 
 | Operation | Local Task workflow | Existing GitHub issue workflow |
 | --- | --- | --- |
-| Create | `start` with text or explicit issue import | `task new`; local Spec source: `spec` directly or trigger label plus `watch`; hosted Spec source: trigger label starts GitHub Actions |
+| Save an issue | `issue new --title "…"` saves an unplanned Task | `issue new --provider github --title "…"` opens a plain issue. `task new` validates structured input and allows `--dispatch`. |
+| Plan | `continue T1` for a saved issue, or `start` with text or an issue URL for a new Task | Local Spec source uses `spec` directly or the trigger label plus `watch`. Hosted Spec source uses the trigger label to start GitHub Actions. |
 | Approve | `approve [--task] T1 --spec-sha <sha>` continues in foreground | `approve --issue 42` or `--pr 8` requests trusted workflow Evidence; wait for `explain 42` to report `approved` before the first Execute |
 | Revise initial plan | `revise T1 --feedback "text"` generates a new Spec before a candidate exists | `spec 42 --revise` revises a draft Spec |
 | Resume | `retry [--task] T1` infers the stopped Phase and reuses retained Execute edits; add `--fresh` to start over. `continue T1` only advances work that has not started | `retry 42 --phase execute --run --resume` explicitly reuses edits |
@@ -785,12 +799,12 @@ legacy runs and also attaches read-only local Task summaries (`local_configured`
 namespaces by default; use
 `machinist report --source local --since 30d --json`
 for foreground Tasks only, without root configuration or forge access.
-`status --local` is an offline view of legacy issue runs when `machinist.yaml`
-or legacy `.machinist/runs/` artifacts exist; in an empty repository with no
-local configuration, `status --local --json` returns
-`{"configured": false, "tasks": []}`. In a mixed checkout, default status
-selects local Tasks; use `runs`/`inspect 42` for legacy Evidence. `inspect T1`
-always reads a local Task.
+
+Saved local Tasks or settings take precedence for both `status` and
+`status --local`, including in mixed checkouts. Without them, `status --local`
+reads legacy issue runs offline when `machinist.yaml` or legacy run records
+exist. Use `runs` or `inspect 42` for legacy Evidence in a mixed checkout.
+`inspect T1` always reads a local Task.
 
 Report `success_rate` measures terminal Phase attempts. `first_pass_execute`
 measures terminal first Execute attempts that succeeded without repair. Phase

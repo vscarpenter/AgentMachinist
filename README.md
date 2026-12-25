@@ -23,9 +23,9 @@ The controller owns commits, Task records, and optional publication. Local
 integration is an explicit fast-forward operation into your clean base checkout.
 AgentMachinist never merges remotely or automatically.
 
-This guide covers **AgentMachinist 0.24.0**.
+This guide covers **AgentMachinist 0.25.0**.
 Package reference:
-[AgentMachinist 0.24.0 on PyPI](https://pypi.org/project/agentmachinist/0.24.0/).
+[AgentMachinist 0.25.0 on PyPI](https://pypi.org/project/agentmachinist/0.25.0/).
 
 ## Install
 
@@ -36,10 +36,10 @@ uv tool install agentmachinist
 machinist --version
 ```
 
-Use AgentMachinist 0.20.0 or newer for the onboarding commands below.
-
-You also need `git` and one supported Harness executable (`claude`, `codex`,
-`opencode`, `pi`, or `goose`). GitHub operations require authenticated [`gh`](https://cli.github.com);
+With Git and AgentMachinist 0.25.0, you can [save an issue](#save-an-issue-for-later)
+before installing a coding agent. Planning a real Task requires a supported
+Harness (`claude`, `codex`, `opencode`, `pi`, or `goose`).
+GitHub operations require authenticated [`gh`](https://cli.github.com).
 GitLab operations require authenticated [`glab`](https://docs.gitlab.com/cli/).
 The core CLI runs on macOS and Linux with Python 3.12 or newer (tested on 3.12
 to 3.14). Managed background service commands are macOS-only; on Linux,
@@ -113,7 +113,7 @@ disposable first, copy [examples/first-task](examples/first-task/README.md).
 
 ### Work through a Task in one terminal
 
-**Unreleased, source checkout only.** For a real Task, you can read the plan,
+With AgentMachinist 0.25.0, you can read the plan for a real Task,
 approve its exact commit, and inspect the result in one command. This uses your
 Harness and provider quota. Start on a clean branch with the prerequisites above.
 
@@ -132,20 +132,37 @@ the saved plan. Use `-h` on any command for help.
 
 ## Save an issue for later
 
-In an **unreleased source checkout**, choose one of these commands in your
-Git repository. Each saves an issue without starting a model or applying a
-dispatch label.
+On a named Git branch with at least one commit, save an idea without model work.
+You can do this before setup and while you have uncommitted edits.
 
 ```sh
 machinist issue new --title "Explain invalid timezones"
+machinist inspect T1
+```
+
+Use the ID printed by the first command. The Task records the current commit.
+When you're ready to plan, run `machinist setup --local` if needed, then
+`machinist continue T1` from a clean checkout. The Harness generates a Spec
+from the saved commit and waits for your Approval.
+
+To open a plain issue on the project at Git `origin`, choose **one** provider.
+
+**GitHub**
+
+```sh
 machinist issue new --provider github --title "Explain invalid timezones" --body "Show the rejected name."
+```
+
+**GitLab**
+
+```sh
 machinist issue new --provider gitlab --title "Explain invalid timezones" --body-file details.md
 ```
 
-The default saves a local Task such as `T1`. Read it with `machinist inspect T1`.
-Remote commands use the project at Git `origin` and print the new issue URL.
-See [creating and planning issues](docs/local-workflow.md#create-an-issue-for-later)
-for setup, self-hosted forges, and the next steps.
+Remote creation prints the issue URL and leaves dispatch and local Task creation
+to you. Use `machinist start --from-issue <url>` to plan it later. See the
+[issue guide](docs/local-workflow.md#create-an-issue-for-later) for self-hosted
+forges, Markdown input, and JSON receipts.
 
 ## GitHub automation
 
@@ -168,14 +185,15 @@ version, so run `machinist sync-workflows` after each upgrade.
 
 | Command | Purpose |
 | --- | --- |
-| `machinist issue new --title <title> [--provider local\|github\|gitlab] [--body <text>\|--body-file <path\|->] [--host <host>] [--json]` | Save a local Task or open a remote issue without generating a Spec (unreleased, source checkout only). |
+| `machinist issue new --title <title> [--provider local\|github\|gitlab] [--body <text>\|--body-file <path\|->] [--host <host>] [--json]` | Save a local Task or open a remote issue without generating a Spec. |
+| `machinist setup --local [--harness <name>] [--test-cmd <command>] [--json]` | Save or validate local settings without starting a Task. |
 | `machinist start [<objective>] [--body-file <path>] [--from-issue <url>]` | Save a local Task, generate its Spec, and stop for exact human Approval (prompts in a terminal if omitted). |
-| `machinist start --guided [<objective>]` | Prompt for Approval and show the checked result in a terminal. Integration stays separate (unreleased, source checkout only). |
+| `machinist start --guided [<objective>]` | Prompt for Approval and show the checked result in a terminal. Integration stays separate. |
 | `machinist revise <Tn> --feedback <text>` | Correct an initial local Spec before implementation; read and approve its new exact SHA. |
 | `machinist approve [--task] <Tn> --spec-sha <sha>` | Approve one local Spec and continue Execute, verification, and Review in the foreground. |
-| `machinist continue <Tn>` | Continue eligible local work or show the next required human action. |
+| `machinist continue <Tn>` | Plan a saved issue or continue eligible local work. Stops for required human decisions. |
 | `machinist status <Tn> [--json]` | Inspect one local Task, its Risk banner, Review criteria checklist, and next action without forge access (`--json` includes `review`, `risk`, `onto_base_sha`, and `source`). |
-| `machinist status [-v] [--include-abandoned]` | List local Tasks and next steps. Use `-v` for detailed receipts (unreleased, source checkout only). |
+| `machinist status [-v] [--include-abandoned]` | List local Tasks and next steps. Use `-v` for detailed receipts. |
 | `machinist inspect <Tn> [--json]` | Read the local plan, candidate diff, Risk banner, Verification, Review verdict/criteria (including invalid-parse incomplete reviews), rework, visual evidence, integration, publication, rounds, and next action together. |
 | `machinist integrate <Tn> [--rebase] [--ack-elevated] [--json]` | Explicitly fast-forward (or rebase-and-reverify) a clean local base to the exact reviewed candidate (`--ack-elevated` acknowledges elevated `risk_policy` tripwires when `require_elevated_ack: true`). |
 | `machinist integrate --queue [--keep-going] [--ack-elevated] [--json]` | Drain ready-to-integrate Tasks FIFO under `integration.lock`, skipping elevated-risk Tasks unless `--ack-elevated` is passed. |
@@ -183,6 +201,9 @@ version, so run `machinist sync-workflows` after each upgrade.
 | `machinist retry [--task] <Tn> [--phase spec\|execute\|review] [--fresh]` | Explicitly retry a failed local Phase in the foreground (infers the latest recorded Phase when `--phase` is omitted). |
 | `machinist retry [--task] <Tn> [--phase execute] --fresh --harness <name> [--model <id>]` | Retry once with another installed Harness or model; the choice is not saved. |
 | `machinist amend [--task] <Tn> --feedback <text>\|--feedback-file <path\|->` | Turn feedback on a reviewed candidate (inline, UTF-8 file, or `-` stdin) into a new Spec that needs fresh Approval. |
+| `machinist amend <Tn> --withdraw` | Withdraw a pending amendment before Approval and restore the previous reviewed candidate. |
+| `machinist abandon <Tn> [--reason <text>] [--clean] [--json]` | Retire a local Task and keep its history. Omit `--clean` before setup. |
+| `machinist clean <Tn> --prune-rounds` | Remove eligible rework branches after integration or abandonment. |
 | `machinist stats [--since <window>] [--harness <name>] [--json]` | Aggregate local `run.json` analytics: first-pass yield, rework recovery, failure causes, risk distribution, latency, and matching open Kaizen items. |
 | `machinist kaizen add\|list\|close` | Append, list (with stable 1-based `#<index>`), or close entries in `.machinist/kaizen.md` without staging or committing (`--json` supported). |
 | `machinist init [--yes]` | Create config, spec storage, labels, managed issue form, and workflows; asks setup questions in a terminal (`--yes` hands-free, `--no-input` skips without auto-enabling test command). |
@@ -210,7 +231,7 @@ version, so run `machinist sync-workflows` after each upgrade.
 | `machinist queue pause\|resume\|defer\|allow\|show` | Persist operator controls over new watcher dispatches. |
 | `machinist service install\|start\|restart\|stop\|status\|logs\|uninstall` | Manage the repository's macOS launchd watcher; destructive lifecycle actions refuse active Claims unless forced. |
 | `machinist explain <issue> [--json]` | Show effective policy, resolved profiles, attempts, and the exact next action without secrets. |
-| `machinist status [--local\|--all] [--json]` | With local configuration, default status and `--local` show local Tasks. Otherwise, default status shows the GitHub board and `--local` reads legacy Run Evidence (or `configured: false` in an empty repo). `--all` shows the registered portfolio including read-only local Task summaries. |
+| `machinist status [--local\|--all] [--json]` | Saved Tasks or local settings select the local list, even before setup. In a GitHub-only checkout, default status shows the board and `--local` reads legacy Run Evidence. `--all` includes local Task summaries across registered repositories. |
 | `machinist status --watch [--interval <seconds>] [--json]` | Emit changed-only live pipeline snapshots until Ctrl-C. |
 | `machinist runs [--issue <issue>] [--json]` | Read current, historical, orphaned, and corrupt local run records. |
 | `machinist report [--source all\|legacy\|local] [--since 30d] [--json] [--otlp-endpoint <url>]` | Aggregate both history namespaces by default; local/all export requires an explicit endpoint. |

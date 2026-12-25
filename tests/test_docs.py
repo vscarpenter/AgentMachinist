@@ -9,6 +9,7 @@ Guide conventions these tests rely on:
 """
 
 import re
+import shlex
 import tomllib
 from html import unescape
 from html.parser import HTMLParser
@@ -240,6 +241,27 @@ def test_documentation_indexes_cover_all_guides_and_history():
         )
 
 
+def test_issue_creation_examples_match_the_cli_without_submitting_issues():
+    group = main.commands["issue"]
+    assert isinstance(group, click.Group)
+    command = group.commands["new"]
+    guide = _REPO_ROOT / "docs/local-workflow.md"
+    for path, expected in (
+        (guide, {"local", "github", "gitlab"}),
+        (_README_PATH, {"local", "github", "gitlab"}),
+        (_REPO_ROOT / "examples/first-task/README.md", {"local"}),
+    ):
+        providers = set()
+        for args in re.findall(r"^machinist issue new (.+)$", path.read_text(), re.M):
+            with command.make_context("new", shlex.split(args)) as context:
+                providers.add(context.params["provider"])
+        assert providers == expected, path
+
+    assert "## Create an issue for later" in guide.read_text()
+    for index in (_DOCS_INDEX_PATH, _REPO_ROOT / "docs/index.html"):
+        assert "local-workflow.md#create-an-issue-for-later" in index.read_text()
+
+
 def test_visual_guides_link_back_to_complete_directory():
     for name in (
         "first-run-guide.html",
@@ -259,7 +281,12 @@ def test_task_lifecycle_diagram_names_real_local_states():
     # Local-only states are literals in classify_local_task, not PIPELINE_STATES.
     for state in states:
         assert state in PIPELINE_STATES or f'"{state}"' in transitions, state
-    for state in ("awaiting approval", "ready to integrate", "integrated"):
+    for state in (
+        "awaiting spec",
+        "awaiting approval",
+        "ready to integrate",
+        "integrated",
+    ):
         assert state in states, state
 
 

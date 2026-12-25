@@ -22,16 +22,34 @@ git add .
 git commit -m "Baseline for the first AgentMachinist Task"
 ```
 
-Then start one Task. The verification command is detected from
-`pyproject.toml`, so no flag is needed:
+Choose one way to create your first Task. Both detect the verification
+command from `pyproject.toml`. With an authenticated Harness, you can plan
+immediately.
 
 ```sh
 machinist start "Reject unknown timezone names in parse_timezone with a ValueError"
 ```
 
-Read the Spec and copy the printed Approval command. Approval runs
-implementation, verification, and independent Review. `machinist status T1`
-shows the report path and candidate commit, and `machinist integrate T1`
+To save the same idea for later, skip `start` and run these commands after
+the initial commit. They work before you install a Harness.
+
+```sh
+machinist issue new --title "Reject unknown timezone names in parse_timezone with a ValueError"
+machinist inspect T1
+```
+
+The Task waits in `awaiting spec`. When you're ready, install and authenticate
+your Harness, then plan from the saved commit in a clean checkout. Substitute
+your printed Task ID for `T1`.
+
+```sh
+machinist setup --local
+machinist continue T1
+```
+
+Either way, read the Spec and copy the printed Approval command. Approval runs
+implementation, verification, and independent Review. `machinist inspect T1`
+shows the diff, checks, and Review. `machinist integrate T1`
 fast-forwards `main` when you accept the change.
 
 To see the whole loop without spending model tokens first, run

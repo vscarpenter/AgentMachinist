@@ -2,10 +2,11 @@
 
 AgentMachinist coordinates Git, a coding Harness, and the repository's
 verification commands. A reviewed local candidate is the primary result.
-GitHub/GitLab intake and publication are optional; integration requires an
-explicit human command and a clean fast-forward. Remote merge and production
-deployment remain outside the controller. This reference covers
-AgentMachinist 0.24.0. A built-in Goose adapter was added in 0.19.0. The 0.18.0
+GitHub and GitLab issue creation, import, and publication are optional.
+Integration requires an explicit human command and a clean fast-forward.
+Remote merge and production deployment remain outside the controller.
+This reference covers
+AgentMachinist 0.25.0. A built-in Goose adapter was added in 0.19.0. The 0.18.0
 release added bounded Execute repair and combined local/legacy reporting. The 0.14.0 release added the local
 workflow and GitLab collaboration; 0.15.0 added local readiness, exact
 remote-base validation, and bounded diagnostics.
@@ -14,7 +15,7 @@ remote-base validation, and bounded diagnostics.
 
 | Owner | Responsibilities |
 | --- | --- |
-| GitHub/GitLab | Optional source issues and published PRs/MRs; GitHub additionally supports its legacy trusted Approval workflows. |
+| GitHub/GitLab | Host issues and published PRs/MRs. GitHub also supports its legacy trusted Approval workflows. |
 | AgentMachinist | Local Task identity, Approval, Claims, Task Runs, Workshops, commits, verified candidates, explicit local integration, leased publication. |
 | Harness | Read repository context, return a spec or working-tree edits, and independently review the delivered diff; may pre-run configured verification gates to iterate. |
 | Human | Task intent, exact Spec Approval, code review, explicit local integration or remote merge. |
@@ -26,6 +27,20 @@ legacy GitHub Phases check live remote-head postconditions. Foreground local
 Phases make no remote-head query before optional publication.
 
 ## Local lifecycle and optional publication
+
+`machinist issue new` separates recording an objective from running a Phase.
+For local capture, `LocalWorkflow.create_task` writes the current branch,
+committed HEAD, and objective through `LocalTaskStore`. The Task waits in
+`awaiting spec` without a Task branch, Workshop, or Task Run. After local setup,
+`continue T1` checks for a clean checkout and starts the normal Spec path
+through `dispatch.py` using the saved commit. `start` creates and plans a new
+Task in one operation.
+
+For an explicit remote provider, `local_cli.py` validates the Git origin,
+saves any description through `task_drafts.py`, and calls `ForgeClient.create_issue`.
+The adapter checks the returned issue URL against the bound host, project,
+and issue number. The receipt supplies the URL for optional later import.
+Only import creates a local Task for that issue.
 
 `local_tasks.py` stores monotonic local IDs (`T1`), revision-checked records,
 operation Claims, and reports under `.machinist/runs/local/`. `criteria.py`
@@ -46,8 +61,8 @@ drains ready Tasks FIFO. `stats.py` aggregates local `run.json` ledgers for
 `machinist stats`, and `kaizen.py` manages the optional committed
 `.machinist/kaizen.md` process-improvement ledger. Imported issues
 are provenance; they do not determine local identity or grant Approval.
-`local_setup.py` supplies minimal runtime settings without forge setup. First
-start copies applicable root configuration into
+`local_setup.py` supplies minimal runtime settings without forge setup. The
+first `setup --local` or `start` copies applicable root configuration into
 `.machinist/runs/local/config.yaml`, then enforces required verification and
 Review, local Spec source, managed workflows off, telemetry endpoint unset,
 and an absolute Workshop root outside the repository. Later local commands
@@ -377,12 +392,12 @@ govern foreground local Tasks. The
 without claiming or dispatching a Task.
 
 The optional repository registry contains canonical local roots only.
-`status --all` reads each repository's locally stored legacy issue-run Evidence
-independently; one missing or corrupt repository does not erase healthy
-repository results. It does not include foreground `T1` records. A checkout with
-local configuration routes default `status` to local Tasks; `runs`, `inspect`,
-and `explain` retain legacy scope, and `runs` points at `status` for local
-Tasks. `clean` lists issue and local Task Workshops together and removes one
+`status --all` reads each repository's legacy issue-run Evidence and local
+Task summaries independently, including Tasks captured before setup. One
+missing or corrupt repository does not erase healthy results. Local settings
+or saved Tasks route `status` and `status --local` to local Tasks. `inspect T1`
+reads one local Task. `runs`, numeric `inspect 42`, and `explain` retain legacy
+scope. `clean` lists issue and local Task Workshops together and removes one
 local Task's Workshops through `--task`. Aggregate `report` selects both
 history namespaces by default or one through `--source`. `doctor --local`
 selects readiness for the local workflow, and plain `doctor` does the same
@@ -469,7 +484,8 @@ Task Run for diagnosis.
 Optional local publication leases against its persisted remote expectation,
 refuses unowned branches, and binds exactly one origin URL without URL rewrites
 or a separate push URL. GitHub/`gh` and GitLab/`glab` provide credentials for
-explicit controller publication; a local Task before publication needs neither.
+remote issue creation, import, and PR/MR publication. Local capture and
+planning from a local objective need no forge credentials.
 
 Controller-provided forge credentials are scoped to its network subprocesses:
 clone, fetch, `ls-remote`, and push. Managed workflows check out with

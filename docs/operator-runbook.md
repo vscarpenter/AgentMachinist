@@ -1,8 +1,7 @@
 # Operator runbook
 
-This runbook describes AgentMachinist 0.24.0, including the foreground
-local workflow, optional GitLab intake/publication, and the readiness,
-remote-base, and diagnostic behavior introduced in 0.15.0.
+This runbook covers AgentMachinist 0.25.0, including local Tasks, GitHub
+and GitLab issues, optional publication, diagnostics, and recovery.
 See the [installation instructions](getting-started.md#install) for the
 package installation and optional contributor setup.
 
@@ -16,7 +15,7 @@ and settings selectors, and fresh-Workshop readiness.
 
 Use the [local workflow guide](local-workflow.md) for the complete no-forge
 journey. Optional `machinist setup --local [--harness NAME] [--test-cmd CMD] [--json]`
-creates or validates `.machinist/runs/local/config.yaml` before the first Task.
+creates or validates `.machinist/runs/local/config.yaml` before planning.
 `machinist start` saves a local Task (accepting `--body`, `--body-file`, and a
 one-shot `--model` override for the initial Spec run) and stops at exact-SHA
 Approval; `machinist approve T1 --spec-sha <sha>` continues Execute,
@@ -24,7 +23,13 @@ verification, and independent Review. `machinist inspect T1` presents the plan,
 candidate diff, Verification, Review, and next action without fetching forge
 state. Read it before `machinist integrate T1`.
 
-**Unreleased source checkout.** Use `machinist start --guided` in a terminal
+To [save an issue for later](local-workflow.md#create-an-issue-for-later),
+run `machinist issue new --title "Explain invalid timezones"`. This saves a
+local Task at the current commit. Use `--provider github` or `--provider gitlab`
+to open an issue at Git origin. See [issue recovery](#issue-recovery) for
+setup and submission errors.
+
+Use `machinist start --guided` in a terminal
 to approve the displayed Spec and inspect the result inline. Pressing Enter
 leaves the plan awaiting Approval. For scripts, keep using separate commands
 and the full Spec SHA. A pending cancellation blocks Approval until you clear
@@ -33,8 +38,7 @@ current state with `machinist status T1` before acting.
 
 Use `machinist status` to scan the local Task list, `machinist status -v`
 for the detailed receipts, and `machinist status T1 --watch` to follow one
-Task. In the unreleased source checkout, progress updates print without the
-unchanged plan. Automation can use `--watch --json` for complete snapshots,
+Task. Progress updates omit unchanged plans. Use `--watch --json` for complete snapshots,
 one JSON object per change.
 
 Start requires a clean named branch, initial commit, repository-local Git author,
@@ -82,6 +86,19 @@ GitLab supports nested namespaces and explicit self-managed hosts through
 CI Spec dispatch and remote Approval are not implemented. Local orchestration
 can use a cloud model; it does not establish offline inference.
 
+### Issue recovery
+
+| Symptom | What to do |
+| --- | --- |
+| A local issue shows `awaiting spec` and `configured` is `false` | Run `machinist setup --local` with an installed Harness and a required Gate. From a clean checkout, run `machinist continue T1` with the printed ID. Use `machinist abandon T1` to retire it without setup. |
+| The plan uses an older commit | Check `base_sha` in `machinist status T1 --json`. The Task keeps the commit from capture. To plan against newer code, create a new Task after committing the changes. |
+| The destination or host is rejected | Confirm that Git `origin` has exactly one URL, no separate push URL, and no URL rewrites. Choose the provider that matches the project. On a self-hosted forge, pass the exact hostname with `--host`. |
+| The forge rejects the request | Check the account and host with `gh auth status` or `glab auth status` and confirm permission to open issues in that project. |
+| Submission times out or returns an unexpected URL | Check the project for an existing issue before retrying to avoid duplicates. If you supplied a description, reuse the printed draft under `.machinist/runs/intake/` with `--body-file`. Title-only submissions have no draft. |
+
+A remote issue has no local Task ID until you import it. Run
+`machinist start --from-issue <url>` with its HTTPS URL to begin planning.
+
 ### Optional local readiness
 
 **New in 0.15.0:** these diagnostics are optional and need no forge setup or
@@ -127,7 +144,7 @@ has ignored dependencies; `start` still verifies the Task's own baseline.
 
 ### Local settings and Evidence
 
-First start saves applicable root settings once in
+The first `setup --local` or `start` saves applicable root settings once in
 `.machinist/runs/local/config.yaml`. Subsequent local commands use this copy:
 
 ```sh
@@ -274,8 +291,9 @@ legacy amendment also needs `--fresh` if a new repair would require that feedbac
 
 ### Command scope in mixed checkouts
 
-With local configuration present, `status` lists local Tasks; `status T1`
-selects one, and `--watch` follows local changes. It does not query GitHub.
+With local settings or a saved local Task, `status` and `status --local`
+list local Tasks. `status T1` selects one, and `--watch` follows local changes.
+This works before setup and does not query GitHub.
 `inspect T1` reads the local plan, diff, checks, and Review (including
 integrated Tasks after branch deletion/move and `needs_human` Tasks). Legacy
 `runs`, numeric `inspect 42`, and `explain` continue reading `.machinist/runs/`
@@ -283,9 +301,9 @@ issue records; portfolio `status --all` reads legacy runs and also includes
 read-only local Task summaries (`local_configured`, `local_tasks`,
 `local_error`). Aggregate `report` reads both local and
 legacy history by default; `--source local` or `--source legacy` selects one.
-`status --local` reads legacy records when `machinist.yaml` or legacy
-`.machinist/runs/` artifacts exist; in an empty repository with no local
-configuration, `status --local --json` returns
+Without local Tasks or settings, `status --local` reads legacy records when
+`machinist.yaml` or legacy run records exist. In an empty repository,
+`status --local --json` returns
 `{"configured": false, "tasks": []}`. Use `runs` and `inspect 42` for legacy
 Evidence in a mixed checkout.
 
@@ -370,9 +388,10 @@ Before a manual `run`, wait for the managed approval workflow to succeed and
 verify the PR has both the configured approval label and a
 `github-actions[bot]` approval marker matching its exact current head.
 `machinist inspect <issue> --json` exposes the full `head_sha` and trusted
-`approval_sha`; they must match. Without local configuration, `status --watch`
-can also show a draft PR become `approved`. A watcher waits for that state;
-a premature manual `run` can create a failed Execute that needs explicit retry.
+`approval_sha`. They must match. In a GitHub checkout without local Tasks
+or settings, `status --watch` can also show a draft PR become `approved`.
+A watcher waits for that state. A premature manual `run` can create a
+failed Execute that needs explicit retry.
 
 Run one local watcher per repository. The claim is local, not cross-host. If
 `github.spec_source` is `github-actions`, the local watcher handles approved
@@ -450,7 +469,8 @@ The canonical local Task states — including terminal whole-Task `abandoned`
 versus per-phase `spec abandoned`, `execute abandoned`, and `review abandoned`
 — are summarized in the [local Task states table](local-workflow.md#local-task-states).
 
-In a checkout without local configuration, `machinist status` shows `awaiting spec`, `awaiting approval`,
+In a GitHub checkout without local Tasks or settings, `machinist status`
+shows `awaiting spec`, `awaiting approval`,
 `approval pending`, `approval stale`, `approved`, `awaiting review`, and
 `in review`. Locally persisted issue-run
 outcomes add `spec running`, `spec interrupted`, `spec failed`,
@@ -470,8 +490,8 @@ should remain ignored by Git. `machinist init` idempotently adds
 is removed. Failed workspaces are retained by the default `cleanup: on_success`
 policy; the error prints their path.
 
-For scriptable legacy Evidence (and default/live status when no local
-configuration is present), use:
+Use `explain` and `runs` for scriptable legacy Evidence. The two `status`
+examples below apply to GitHub checkouts without local Tasks or settings.
 
 ```sh
 machinist explain 42 --json

@@ -9,8 +9,8 @@ AgentMachinist takes a Task through an exact human-approved Spec, isolated
 implementation, verification, and independent Review. You can integrate the
 reviewed candidate locally and optionally publish it to GitHub or GitLab.
 
-This guide covers AgentMachinist 0.24.0, including guided rehearsal, initial
-Spec revision, local inspection/settings selectors, and fresh-Workshop readiness.
+This guide covers AgentMachinist 0.25.0, including issue creation, guided
+Approval, saved local settings, and readiness checks in a fresh Workshop.
 
 ## What is AgentMachinist?
 
@@ -33,10 +33,11 @@ Install and verify:
 | --- | --- |
 | Git | `git --version` |
 | uv | `uv --version` |
-| One harness | for example, `claude --version` |
+| One Harness for planning and implementation | for example, `claude --version` |
 
-The local workflow requires no origin or forge account. Optional GitHub
-operations require authenticated `gh` and access to the target repository;
+You can [save an issue before planning](#save-an-issue-before-planning) without
+installing a Harness. Local work needs no origin or forge account. GitHub
+operations require authenticated `gh` and access to the target repository.
 GitLab operations require authenticated `glab` for the selected host.
 The core CLI runs on macOS and Linux with Python 3.12 or newer (tested on 3.12
 to 3.14). The managed LaunchAgent integration is macOS-only; Linux users can
@@ -104,7 +105,7 @@ registries; this setting does not make the workflow offline.
 
 ## Set up your repository
 
-For a local foreground Task, start on a named branch in a clean repository
+To plan a new Task immediately, start on a named branch in a clean repository
 with an initial commit and repository-local Git author. This branch and commit become
 the Task's integration base:
 
@@ -118,7 +119,7 @@ machinist inspect T1
 machinist integrate T1
 ```
 
-In an **unreleased source checkout**, `machinist start --guided` combines the
+`machinist start --guided` combines the
 first three commands in an interactive terminal. Read the plan, confirm its
 exact SHA, and inspect the result before running `integrate` separately.
 Press Enter at the Approval prompt to pause. See the
@@ -131,8 +132,9 @@ command, and inspect the candidate and Review report before integration.
 Successful integration reports completion and presents publication as optional
 (`machinist publish T1` infers `github` or `gitlab` from `github.com` / `gitlab.com` origins; pass `--provider` for self-hosted instances).
 
-First start uses configured Harness profiles and required Verification Gates
-when present, otherwise it discovers an installed Harness with support for
+`machinist setup --local` or your first `start` saves local settings. It uses
+configured Harness profiles and required Verification Gates when available.
+Otherwise it discovers an installed Harness with support for
 Spec, Execute, and Review and a manifest-backed verification command. It writes
 `.machinist/runs/local/config.yaml`. It copies applicable root configuration
 once, enables Review, disables managed workflows and telemetry export, and
@@ -161,8 +163,9 @@ for custom hosts) when you choose to share that candidate.
 See the [local workflow guide](local-workflow.md) for issue import, file/stdin
 input, amendments, exact-SHA Approval, and publication recovery.
 
-With local configuration present, `machinist status` lists local Tasks and
-`machinist status T1 --json` reads one Task without forge requests. `machinist continue T1`
+Once you save a local issue or configure local work, `machinist status` lists
+local Tasks. `machinist status T1 --json` reads one Task without forge requests.
+`machinist continue T1`
 advances eligible Phases but never grants Approval or silently retries a
 failure. Local `approve`, `retry`, `amend`, `cancel`, and `clean` also accept `T1` positionally (`--task T1` stays supported), and `retry T1` infers the stopped Phase automatically. Local retry runs immediately and resumes Execute by default:
 
@@ -198,12 +201,17 @@ both workflows in one checkout.
 
 ### Save an issue before planning
 
-In the **unreleased source checkout**, `machinist issue new --title "Explain invalid timezones"`
-saves a local Task without using a model. Add `--provider github` or
-`--provider gitlab` to create an issue at your Git origin instead. You can
-provide a Markdown description and request a JSON receipt. The
-[issue creation guide](local-workflow.md#create-an-issue-for-later)
-explains how to return to the issue later.
+`machinist issue new --title "Explain invalid timezones"` records the current
+branch and commit, even with unfinished edits. Read the saved Task with
+`machinist inspect T1`. When ready, run `machinist setup --local` if needed
+and `machinist continue T1` from a clean checkout. Use the printed ID to plan
+the saved Task. Running `start` would create a second Task.
+
+To open a plain issue at Git `origin`, add `--provider github` or
+`--provider gitlab`. Use the returned URL with `machinist start --from-issue`
+if you later choose to plan it locally. See the
+[issue creation guide](local-workflow.md#create-an-issue-for-later) for Markdown
+input, JSON receipts, and self-hosted forges.
 
 ### GitHub setup and automation
 
@@ -339,10 +347,10 @@ local alternative.
 
 ## Your first GitHub issue Task
 
-For the local journey, use `machinist start` as shown above. The following
-commands create Tasks for the existing GitHub integration.
-
-Create a focused Task; creation validates the body before opening the issue:
+Use `machinist issue new --provider github --title "Explain invalid timezones"`
+for a plain issue without a trigger label. For structured GitHub automation,
+`machinist task new` prompts for the fields below and validates the body
+before opening the issue.
 
 ```sh
 machinist task new --title "Make authentication recovery actionable"
@@ -1167,13 +1175,14 @@ currently supports macOS launchd only.
 
 For foreground local Tasks, use `machinist status T1 --json`,
 `machinist status T1 --watch`, and the printed report path under
-`.machinist/runs/local/tasks/`. With local configuration present, plain `status`
-lists these Tasks; its `--local` flag does not switch back to legacy records.
+`.machinist/runs/local/tasks/`. Both `status` and `status --local` list local
+Tasks as soon as you save a local issue or configure local work. Before setup,
+`status --json` can contain Tasks even when `configured` is `false`.
 
 The following read model and portfolio commands inspect the locally persisted
 **legacy GitHub issue runs** under `.machinist/runs/`. Aggregate `report` also
-includes nested `T1` history by default. In a checkout without local
-configuration, use:
+includes nested `T1` history by default. In a GitHub checkout without saved
+local Tasks or settings, use the following commands.
 
 ```sh
 machinist status --local --json
@@ -1296,8 +1305,9 @@ machinist explain 7
 machinist inspect 7
 ```
 
-`machinist status` also shows the legacy pipeline when the checkout has no
-local configuration; otherwise it lists local Tasks.
+In a GitHub checkout, `machinist status` shows the legacy pipeline until you
+save a local Task or configure the local workflow. Use `machinist explain 7`
+to check a GitHub issue in a mixed checkout.
 
 Common states and responses:
 
@@ -1325,7 +1335,7 @@ Common states and responses:
 | Remote base fetch fails | Confirm origin and the repository's current default branch; a new remote Task will not use a stale tracking ref for a deleted branch. |
 | Managed workflow drift | `watch` and `update-check` report it. Run `machinist sync-workflows`, inspect, commit, and push. |
 | Configuration is unclear | Run `machinist config validate` and `machinist config show`; neither starts a Task. |
-| GitHub is unavailable | Read legacy Evidence with `machinist runs` or `machinist inspect <issue> --offline`; `machinist status --local` also works when no local Task configuration is present. |
+| GitHub is unavailable | Read legacy Evidence with `machinist runs` or `machinist inspect <issue> --offline`; `machinist status --local` also works without saved local Tasks or settings. |
 | launchd watcher is quiet | Run `machinist service status` and `machinist service logs --lines 100`. |
 | Unsure whether the CLI is current | Run `machinist update-check`; it prints the upgrade command for this installation and flags managed-workflow drift. |
 | `doctor` warns that PyPI is unreachable | The update probe is advisory. Set `MACHINIST_NO_UPDATE_CHECK=1` on offline machines. |

@@ -7,7 +7,7 @@ Guidance for Claude Code when working in this repository.
 AgentMachinist is a local development workflow for solo developers and small
 teams. It coordinates a coding Harness (Claude Code, Codex, OpenCode, Pi, or
 Goose) around an exact human-approved Spec and a reviewed local candidate. GitHub and
-GitLab issue intake and PR/MR publication are optional:
+GitLab issue creation, import, and PR/MR publication are optional.
 
 ```text
 Task → Spec commit → human Approval → Execute → verification → Review
@@ -17,8 +17,8 @@ Task → Spec commit → human Approval → Execute → verification → Review
 
 Python 3.12 or newer (tested on 3.12 to 3.14), Click CLI (`machinist`),
 pydantic config, packaged with hatchling, packaged for PyPI as `agentmachinist`
-(current release: 0.24.0).
-This guide describes the 0.24.0 package and workflow.
+(current release: 0.25.0).
+This guide describes the 0.25.0 package and workflow.
 This repository dogfoods itself: the root `machinist.yaml` configures the
 pipeline for this repo (`spec_source: github-actions`, ordered workflow,
 format, lint, type, and coverage/test gates from `scripts/verify.sh`).
@@ -34,7 +34,7 @@ uv run machinist --help                  # run the CLI from source
 uv run machinist sync-workflows --check  # verify managed workflows match config
 ```
 
-Tests never touch the network: `gh` and harness subprocesses are faked via
+Tests never touch the network. `gh`, `glab`, and Harness subprocesses are faked via
 injected runners; git tests run against real repos in `tmp_path`.
 
 ## Architecture
@@ -52,7 +52,8 @@ never-merges rule only for that human-directed local operation.
 - `local_tasks.py` — controller-owned `T1` identities, safe atomic records,
   revision-checked updates, operation Claims, reports, external provenance, and
   `effective_base_sha(task)` (`onto_base_sha or base_sha`) under
-  `.machinist/runs/local/`. These IDs never alias legacy issue numbers.
+  `.machinist/runs/local/`. A saved issue can exist before setup and before
+  its first Task Run. These IDs never alias legacy issue numbers.
 - `criteria.py` — Spec `## Acceptance Criteria` (`AC-n` + `verify` tag) parser
   with legacy fallback, and deterministic structured Review verdict validator
   (`PASS`/`FAIL`/`NEEDS_HUMAN`) enforcing consistency (`met: false` -> `FAIL`),
@@ -83,7 +84,7 @@ never-merges rule only for that human-directed local operation.
   committed `.machinist/kaizen.md` log.
 - `local_setup.py` — minimal foreground configuration in local runtime storage,
   shared read-only resolution for start/readiness, installed Harness and
-  verification discovery, and local Git exclusion only during setup.
+  verification discovery, and local Git exclusion during setup and issue capture.
 - `local_doctor.py` — optional `doctor --local` checks Git, resolved local
   configuration, Harness probes, verification availability, and always-on
   read-only `screenshot_cmd` availability without forge setup, update checks,
@@ -128,13 +129,15 @@ never-merges rule only for that human-directed local operation.
 - `publication.py` — verifies local Approval and exact successful Phase
   Evidence, binds origin/forge identity, persists push intent, and reconciles
   optional publication independently from Harness and Verification work.
-- `forge.py`, `gitlab.py` — explicit GitHub/`gh` and GitLab/`glab` issue intake
+- `forge.py`, `gitlab.py` — explicit GitHub/`gh` and GitLab/`glab` issue creation, intake,
   and exact PR/MR publication. GitLab supports nested projects and explicit
   hosts; it does not provide hosted Spec CI or remote Approval.
 - `entrypoint.py` — lightweight Click root and grouped command help. Actual
   dispatch and shell completion load `cli.py` to register the commands.
-- `local_cli.py` — local command handlers and terminal output. In the unreleased
-  source checkout, `start --guided` prompts for exact-SHA Approval and prints
+- `local_cli.py` — local command handlers and terminal output. `issue new` saves
+  an unplanned local Task or explicitly opens a GitHub or GitLab issue at
+  origin. `task_drafts.py` preserves supplied remote descriptions under
+  `.machinist/runs/intake/`. `start --guided` prompts for exact-SHA Approval and prints
   inspection inline. Plain `start` still stops at the plan. Local `status`
   shows compact rows, `-v` restores detailed receipts, and JSON stays complete.
 - `cli.py` — Click entrypoints: `init [--harness --test-cmd]`, `doctor`,
@@ -397,10 +400,9 @@ for compatibility; docs say Workshop), **Harness**, **Evidence**.
   each linked to current operating references.
 - `docs/` — getting-started, architecture, operator-runbook, trust-model,
   approval-policy (the ask-vs-act boundary, wired into the Harness prompts
-  through `instructions:`),
-  harnesses matrix, local workflow, and five HTML pages: index, first-run
-  guide (local workflow only), legacy GitHub Actions setup, glossary, and the
-  how-it-works swimlane diagram. `docs/fonts/` self-hosts the how-it-works
+  through `instructions:`), harnesses matrix, local workflow, and six HTML pages
+  covering the index, first-run guide, legacy GitHub Actions setup, glossary,
+  Task lifecycle, and how-it-works swimlane diagram. `docs/fonts/` self-hosts the how-it-works
   heading font, and each page carries its agentmachinist.com canonical URL and
   share card. Link internal terms to the glossary on first use. The index hero
   holds the 90-second explainer video: a click-to-load YouTube player whose
@@ -423,10 +425,17 @@ a GitHub Release tagged `v<version>`. The release workflow enforces
 tag/version equality, reruns the suite, smoke-tests the installed wheel
 (including packaged templates), and publishes last.
 
-## Current checkout (2026-12-21)
+## Current checkout (2026-12-24)
 
-- **Unreleased (`feat/cli-parity-contracts`): CLI parity contracts and bug-fix
-  pass (Track 1).** Fixes 6 `v0.24.0` local workflow bugs (`B1`–`B6`: local
+- **0.25.0 adds issue creation, guided Approval, and local CLI improvements.**
+  Local issues use the existing Task store and pin the current commit even
+  before setup. Only `continue T1` starts planning a saved issue. It requires
+  local settings and a clean checkout. Remote creation preserves descriptions
+  as drafts and never applies a dispatch label. The release also adds
+  `setup --local`, `abandon`, `amend --withdraw`, and `clean --prune-rounds`,
+  along with faster status and inspection.
+- **0.25.0 also updates the CLI and JSON contracts.**
+  It fixes six `v0.24.0` local workflow bugs (`B1`–`B6`: local
   `tests.command` ↔ `verification.gates` migration deadlock in
   `local_config_cli.py`, `effective_base_sha` across all 6 `onto_base_sha`
   sites, `inspect T1` on deleted/moved integrated branches and `needs_human`
@@ -440,7 +449,7 @@ tag/version equality, reruns the suite, smoke-tests the installed wheel
   `screenshot_cmd` probe, `integrate [--queue] --json`, `clean --json`,
   `machinist harnesses [--json]`, `kaizen` 1-based `#<index>` + `add --json` +
   `close (--index | --task [--station]) [--json]`, `config validate --local`,
-  and `amend --feedback-file -`. See `CHANGELOG.md` (`## Unreleased`).
+  and `amend --feedback-file -`. See the 0.25.0 entry in `CHANGELOG.md`.
 - **0.24.0, merged in PR #94 / #95: Deterministic Factory Hardening Phases 3–6.**
   Phase 3 adds optional `evidence` config (`screenshot_cmd`, `timeout_seconds`),
   disposable before/after visual capture (`visual_evidence.py`) triggered by

@@ -16,7 +16,7 @@ commit is the candidate. See the [glossary](glossary.html) and
 
 ## Try the workflow free
 
-This guide covers **AgentMachinist 0.24.0**. You need Python 3.12 or newer (tested
+This guide covers **AgentMachinist 0.25.0**. You need Python 3.12 or newer (tested
 on 3.12 to 3.14), `uv`, and Git. Install the package, then try the workflow:
 
 ```sh
@@ -53,9 +53,9 @@ For a disposable real Task, use the [example project](https://github.com/vscarpe
 
 ## Start, read, and approve
 
-Real Tasks use your Harness's model quota and can take several minutes.
-In an **unreleased source checkout**, add `--guided` to `machinist start` to approve
-the displayed Spec and inspect the result inline. Enter pauses. Integration stays separate.
+To [plan later](local-workflow.md#create-an-issue-for-later), save an issue with
+`machinist issue new --title "Explain invalid timezones"`. After setup, use `machinist continue T1`.
+To plan a new Task now, use `start`. Planning uses model quota. Add `--guided` to approve and inspect inline.
 
 ```sh
 machinist start "Reject unknown timezone names in parse_timezone with a ValueError" --test-cmd "uv run pytest"

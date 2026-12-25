@@ -20,8 +20,8 @@ Older releases are not guaranteed to receive backports.
 
 AgentMachinist is a local Python controller for Tasks, coding Harnesses,
 isolated Git Workshops, Verification, and independent Review. It supports
-explicit local integration and optional GitHub/GitLab issue intake and PR/MR
-publication, alongside the legacy GitHub issue workflow. Reports may cover the
+explicit local integration, GitHub and GitLab issue creation and import,
+optional PR/MR publication, and the legacy GitHub workflow. Reports may cover the
 published Python package, controller source, bundled prompts and workflows,
 and release automation maintained in this repository.
 
@@ -29,7 +29,7 @@ Task bodies, imported issues, PR/MR branches, and Verification failure output
 are untrusted input. The repository owner, default branch, local configuration
 and Verification commands, installed Harness, and the local user account
 launching AgentMachinist are trusted inputs. This policy describes
-AgentMachinist 0.24.0. The Goose adapter, added in 0.19.0, has advisory
+AgentMachinist 0.25.0. The Goose adapter, added in 0.19.0, has advisory
 read-only control.
 
 ## Security Invariants
@@ -46,6 +46,10 @@ Security-sensitive behavior should preserve these properties:
 - Harness subprocesses must not receive controller GitHub or SSH-agent
   credentials that AgentMachinist claims to remove.
 - Concurrent remote changes must not be overwritten; pushes remain lease-bound.
+- `machinist issue new` defaults to local storage. Remote creation requires
+  an explicit provider, a single validated Git origin, and a matching `--host`
+  for self-hosted forges. The returned URL must identify the expected project
+  and issue. Issue creation never grants Approval.
 - Optional publication must bind the origin to the intended forge host and
   repository and verify the exact PR/MR identity and reviewed candidate SHA.
 - Untrusted issue and repository data must not escape configured workspace,
@@ -72,6 +76,10 @@ work, escape workspace boundaries, or compromise the release pipeline. Include
 the reachable impact and assumptions needed to reproduce the issue.
 
 ## Known Limitations
+
+Issue descriptions may contain sensitive project details. Remote creation saves
+a draft under `.machinist/runs/intake/` before submission, even when the request
+succeeds. Keep drafts and local Task records out of commits and public reports.
 
 AgentMachinist is not an operating-system sandbox. Harnesses, repository tests,
 hooks, and provider plugins execute with access available to the launching user.
