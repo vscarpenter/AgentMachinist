@@ -37,6 +37,13 @@ guidance only. A Spec receipt asks the operator
 to inspect the Spec before approving; an Approval request in the GitHub
 workflow still needs the trusted workflow marker and label before Execute.
 
+In the **unreleased source checkout**, `machinist start --guided` presents
+the saved Spec and its full SHA in a terminal. Approval requires an explicit
+yes. Pressing Enter leaves the plan pending. The controller checks the SHA,
+Spec Evidence, branch head, and pending cancellation under the Task Claim
+before recording Approval. A changed plan needs a new decision. Guided start
+can show the result inline but never integrates or publishes it.
+
 Every local candidate requires at least one configured required Verification
 Gate and completed independent Review
 of its exact SHA. Findings are advisory and the human must inspect the change.

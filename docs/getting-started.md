@@ -118,6 +118,12 @@ machinist inspect T1
 machinist integrate T1
 ```
 
+In an **unreleased source checkout**, `machinist start --guided` combines the
+first three commands in an interactive terminal. Read the plan, confirm its
+exact SHA, and inspect the result before running `integrate` separately.
+Press Enter at the Approval prompt to pause. See the
+[local workflow guide](local-workflow.md#complete-one-task) for details.
+
 Completion output supplies the next activity and a command
 using your saved Task ID (in interactive terminals, `machinist start` also prompts for a missing objective or test command).
 Read the Spec before copying its exact Approval

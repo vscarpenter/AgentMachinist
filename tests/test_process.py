@@ -120,6 +120,19 @@ def test_real_child_receives_reduced_environment_canary(tmp_path):
         assert child[secret] is None
 
 
+def test_supervised_stdin_is_closed_by_default_and_accepts_explicit_bytes():
+    command = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())",
+    ]
+    assert run_supervised(command, timeout=5).stdout == b""
+    payload = b"query\x00\r\n" * 20_000
+    assert run_supervised(command, input_bytes=payload, timeout=5).stdout == payload
+    with pytest.raises(ProcessOutputLimitError):
+        run_supervised(command, input_bytes=payload, max_output_bytes=256, timeout=5)
+
+
 def test_capture_is_memory_bounded_and_optional_logs_are_retained(tmp_path):
     stdout_log = tmp_path / "stdout.log"
     stderr_log = tmp_path / "stderr.log"

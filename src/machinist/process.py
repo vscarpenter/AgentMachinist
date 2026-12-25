@@ -280,6 +280,7 @@ def run_supervised(
     shell: bool = False,
     timeout: float | None = None,
     capture_output: bool = True,
+    input_bytes: bytes | None = None,
     text: bool = False,
     encoding: str | None = None,
     errors: str | None = None,
@@ -298,7 +299,9 @@ def run_supervised(
     Captured streams are written to files while the process runs, keeping
     memory bounded.  A stream larger than ``max_output_bytes`` fails loudly
     instead of silently truncating a Harness-generated specification.  Optional
-    log paths retain the captured streams after this call returns.
+    log paths retain the captured streams after this call returns. Stdin
+    defaults to the null device. Explicit input is staged in a temporary file
+    so even a child that never reads it cannot block the supervision loop.
 
     The accepted arguments intentionally cover the subset used by the Harness
     and implementation test gate, making this callable usable as their runner.
@@ -340,6 +343,13 @@ def run_supervised(
             tempfile.TemporaryDirectory(prefix="machinist-process-")
         )
         try:
+            stdin_handle = None
+            if input_bytes is not None:
+                stdin_handle = stack.enter_context(
+                    tempfile.TemporaryFile(dir=temporary)
+                )
+                stdin_handle.write(input_bytes)
+                stdin_handle.seek(0)
             stdout_path = _stream_path(stdout_log, Path(temporary) / "stdout.log")
             stderr_path = _stream_path(stderr_log, Path(temporary) / "stderr.log")
             stdout_handle = (
@@ -359,7 +369,7 @@ def run_supervised(
             "cwd": cwd,
             "env": child_environment,
             "shell": shell,
-            "stdin": subprocess.DEVNULL,
+            "stdin": stdin_handle if stdin_handle is not None else subprocess.DEVNULL,
             "stdout": stdout_handle,
             "stderr": stderr_handle,
         }

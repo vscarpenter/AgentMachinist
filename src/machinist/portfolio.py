@@ -16,7 +16,6 @@ from typing import Any
 
 from machinist.lifecycle import TaskLifecycle
 from machinist.local_setup import load_local_config
-from machinist.local_tasks import LocalTaskStore
 from machinist.local_workflow import LocalWorkflow
 from machinist.observability import RunReport, build_run_report
 
@@ -334,13 +333,9 @@ def _load_local_status(path: Path) -> RunReport:
 
 def _load_local_tasks(path: Path) -> tuple[dict[str, Any], ...]:
     config = load_local_config(path)
-    tasks = LocalTaskStore(path).list()
-    if not tasks:
-        return ()
     workflow = LocalWorkflow(config, repo_root=path, progress=None)
     summaries: list[dict[str, Any]] = []
-    for task in tasks:
-        snap = workflow.status(task.id)
+    for snap in workflow.statuses(summary=True):
         risk = snap.get("risk")
         summaries.append(
             {

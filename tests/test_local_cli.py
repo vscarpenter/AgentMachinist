@@ -1,5 +1,6 @@
 """The foreground journey keeps local work separate from explicit publication."""
 
+import errno
 import json
 import shlex
 import subprocess
@@ -58,7 +59,7 @@ def local_cli(monkeypatch, tmp_path):
             events.append(("start", title, body, kwargs))
             return task
 
-        def approve(self, task_id, *, expected_sha, actor):
+        def approve(self, task_id, *, expected_sha, actor, capture_evidence=False):
             events.append(("approve", task_id, expected_sha, actor))
             if expected_sha != SHA:
                 raise LocalTaskError(
@@ -92,6 +93,9 @@ def local_cli(monkeypatch, tmp_path):
 
         def open_candidates(self):
             return self.candidates
+
+        def statuses(self, *, summary=False):
+            return [self.status("T1")]
 
         running = False
         candidates: list[str] = []
@@ -238,10 +242,6 @@ def test_status_list_json_says_the_repository_is_configured(
     local_cli, monkeypatch, watch
 ):
     monkeypatch.setattr("machinist.cli.has_local_configuration", lambda: True)
-    monkeypatch.setattr(
-        "machinist.local_cli.LocalTaskStore",
-        lambda root: SimpleNamespace(list=lambda: [local_cli.task]),
-    )
     if watch:
         monkeypatch.setattr(
             "machinist.local_cli.time.sleep",
@@ -254,6 +254,162 @@ def test_status_list_json_says_the_repository_is_configured(
     payload = json.loads(result.output)
     assert payload["configured"] is True
     assert [task["id"] for task in payload["tasks"]] == ["T1"]
+    assert payload["tasks"][0] == local_cli.workflow.status("T1")
+
+
+def test_compact_status_routes_decisions_to_the_evidence(local_cli, monkeypatch):
+    monkeypatch.setattr("machinist.cli.has_local_configuration", lambda: True)
+    plan = local_cli.workflow.status("T1")
+    ready = {
+        **plan,
+        "id": "T2",
+        "state": "ready to integrate",
+        "title": "Check\noutput\x1b]52;c;payload\x07",
+        "risk": {"tier": "elevated"},
+        "review": {"verdict": "FAIL"},
+        "next_action": "machinist integrate T2",
+    }
+    held = {
+        **plan,
+        "id": "T3",
+        "risk": {"tripwires": []},
+        "cancellation": {"reason": "waiting"},
+        "next_action": "machinist cancel T3 --clear",
+    }
+    modes = []
+
+    def statuses(*, summary):
+        modes.append(summary)
+        return [plan, ready, held]
+
+    monkeypatch.setattr(local_cli.workflow, "statuses", statuses)
+    runner = CliRunner()
+    short = runner.invoke(main, ["status"])
+    assert short.exit_code == 0, short.output
+    assert len(short.output.splitlines()) == 3
+    assert "machinist status T1" in short.output
+    assert "Check output" in short.output and "payload" not in short.output
+    assert "ELEVATED" in short.output and "FAIL" in short.output
+    assert "machinist inspect T2" in short.output
+    assert "machinist integrate" not in short.output
+    assert "machinist cancel T3 --clear" in short.output
+    assert "Risk: UNKNOWN" in short.output
+    assert "--spec-sha" not in short.output
+    verbose = runner.invoke(main, ["status", "-v"])
+    assert verbose.exit_code == 0, verbose.output
+    assert f"approve T1 --spec-sha {SHA}" in verbose.output
+    assert modes == [True, False]
+
+
+def test_portfolio_points_to_the_plan_and_diff_and_keeps_json_actions(
+    local_cli, monkeypatch
+):
+    from machinist.portfolio import RepositoryStatus
+
+    plan = local_cli.workflow.status("T1")
+    waiting = {
+        "id": "T1",
+        "title": "Ship\nparity",
+        "state": plan["state"],
+        "next_action": plan["next_action"],
+        "risk_tier": None,
+    }
+    ready = {
+        **waiting,
+        "id": "T2",
+        "state": "ready to integrate",
+        "next_action": "machinist integrate T2",
+        "risk_tier": "elevated",
+    }
+    repository = RepositoryStatus(
+        path=local_cli.root,
+        report=None,
+        error=None,
+        error_type=None,
+        local_configured=True,
+        local_tasks=(waiting, ready),
+    )
+    monkeypatch.setattr(
+        "machinist.cli.collect_local_status", lambda registry: [repository]
+    )
+    runner = CliRunner()
+    view = runner.invoke(main, ["status", "--all"])
+    assert view.exit_code == 0, view.output
+    assert (
+        "machinist status T1" in view.output and "machinist inspect T2" in view.output
+    )
+    assert "Ship parity" in view.output and "ELEVATED" in view.output
+    assert "machinist integrate" not in view.output and "--spec-sha" not in view.output
+    payload = runner.invoke(main, ["status", "--all", "--json"])
+    assert json.loads(payload.output)["repositories"][0]["local_tasks"] == [
+        waiting,
+        ready,
+    ]
+
+
+def test_status_leaves_a_closed_pipe_to_click(local_cli, monkeypatch):
+    def closed(*args, **kwargs):
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    monkeypatch.setattr("machinist.local_cli._render_status", closed)
+    result = CliRunner().invoke(main, ["status", "T1"])
+    assert result.exit_code == 1
+    assert result.output == ""
+
+
+@pytest.mark.parametrize("target", [[], ["T1"]])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_status_watch_shows_changed_progress_without_repeating_the_plan(
+    local_cli, monkeypatch, target, as_json
+):
+    monkeypatch.setattr("machinist.cli.has_local_configuration", lambda: True)
+    plan = local_cli.workflow.status("T1")
+    updates = iter(["12:00", "12:00", "12:01"])
+    waits = iter([True, True, False])
+
+    def wait(seconds):
+        if not next(waits):
+            raise KeyboardInterrupt
+
+    def running(task_id):
+        at = next(updates)
+        return {
+            **plan,
+            "state": "execute running",
+            "next_action": "machinist cancel T1",
+            "progress": {
+                "stage": "run tests",
+                "detail": "pytest\ntoken=secret123",
+                "updated_at": at,
+            },
+        }
+
+    monkeypatch.setattr(local_cli.workflow, "status", running)
+    monkeypatch.setattr(
+        local_cli.workflow,
+        "statuses",
+        lambda **kwargs: [running("T1"), {**plan, "id": "T2", "title": "Stable"}],
+    )
+    monkeypatch.setattr("machinist.local_cli.time.sleep", wait)
+    args = ["status", *target, "--watch"]
+    if as_json:
+        args.append("--json")
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    if as_json:
+        first, second = map(json.loads, result.output.splitlines())
+        if not target:
+            assert first["tasks"][1] == second["tasks"][1]
+            first, second = first["tasks"][0], second["tasks"][0]
+        assert first["spec"] == second["spec"] == plan["spec"]
+        assert first["progress"]["updated_at"] == "12:00"
+        assert second["progress"]["updated_at"] == "12:01"
+        return
+    assert result.output.count("run tests") == 2
+    assert result.output.count("12:00") == result.output.count("12:01") == 1
+    assert "pytest" in result.output and "secret123" not in result.output
+    assert result.output.count("## Plan") == int(bool(target))
+    assert result.output.count("Stable") == int(not target)
 
 
 def test_single_task_status_json_has_no_configured_key(local_cli):
@@ -2308,3 +2464,168 @@ def test_start_body_and_model_override_non_persistent(tmp_path, monkeypatch):
         ("Add cache", "Use LRU", "gpt-5-mini", "gpt-5-mini", "saved-execute-model")
     ]
     assert config_file.read_bytes() == saved_bytes
+
+
+@pytest.mark.parametrize("tty, extra", [(False, []), (True, ["--body-file", "-"])])
+def test_guided_start_requires_a_dedicated_terminal_before_setup(
+    local_cli, monkeypatch, tty, extra
+):
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: tty)
+    monkeypatch.setattr(
+        "machinist.local_cli.ensure_local_config",
+        lambda *a, **k: pytest.fail("saved settings"),
+    )
+    result = CliRunner().invoke(
+        main, ["start", "Plan", "--guided", *extra], input="y\n"
+    )
+    assert result.exit_code == 2
+    assert "terminal" in result.output and "--guided" in result.output
+    assert local_cli.events == []
+
+
+@pytest.mark.parametrize("answer", ["n\n", "\n"])
+def test_guided_start_defaults_to_pause_at_the_displayed_spec(
+    local_cli, monkeypatch, answer
+):
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: True)
+    result = CliRunner().invoke(
+        main, ["start", "--guided", "Fix recovery"], input=answer
+    )
+    assert result.exit_code == 0, result.output
+    assert result.output.index("## Plan") < result.output.index(f"Approve T1 at {SHA}")
+    assert "[y/N]" in result.output
+    assert f"machinist approve T1 --spec-sha {SHA}" in result.output
+    assert local_cli.events == [("start", "Fix recovery", "", {})]
+
+
+def test_guided_start_aborts_on_terminal_eof(local_cli, monkeypatch):
+    # Click 8.1's CliRunner treats an empty input stream like pressing Enter.
+    def eof(prompt):
+        raise EOFError
+
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: True)
+    monkeypatch.setattr("click.termui.visible_prompt_func", eof)
+    with pytest.raises(SystemExit) as stopped:
+        main(args=["start", "--guided", "Fix recovery"], prog_name="machinist")
+    assert stopped.value.code == 1
+    assert local_cli.events == [("start", "Fix recovery", "", {})]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"state": "candidate changed"},
+        {"spec": ""},
+        {"cancellation": {"reason": "wait"}},
+        {"spec_sha": "f" * 40},
+    ],
+)
+def test_guided_start_skips_an_ineligible_plan(local_cli, monkeypatch, change):
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: True)
+    payload = {**local_cli.workflow.status("T1"), **change}
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: payload)
+    result = CliRunner().invoke(
+        main, ["start", "--guided", "Fix recovery"], input="y\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert "[y/N]" not in result.output
+    assert local_cli.events == [("start", "Fix recovery", "", {})]
+
+
+@pytest.mark.parametrize("while_reading", ["approve", "move", "cancel"])
+def test_guided_start_uses_exact_approval_then_inspects_without_integrating(
+    tmp_path, monkeypatch, local_notifications, while_reading
+):
+    from machinist.local_setup import save_local_config
+    from machinist.local_tasks import LocalTaskStore
+    from machinist.rehearsal import _FakeHarness, _git, _initialize_repo
+
+    root = tmp_path / "repository"
+    root.mkdir()
+    _initialize_repo(root)
+    base = _git(root, "rev-parse", "HEAD")
+    config = MachinistConfig.model_validate(
+        {
+            "workspace": {"root": str(tmp_path / "workshops")},
+            "github": {"spec_source": "local", "manage_workflows": False},
+            "tests": {
+                "command": f"{shlex.quote(sys.executable)} -m unittest discover -s tests"
+            },
+            "harness": {"model": "saved"},
+            "review": {"enabled": True},
+        }
+    )
+    save_local_config(root, config)
+    store = LocalTaskStore(root)
+    seen = []
+
+    def workflow(config, root, **kwargs):
+        def factory(phase, number):
+            seen.append((phase.value, config.harness_for(phase.value).model))
+            return _FakeHarness()
+
+        return LocalWorkflow(config, repo_root=root, harness_factory=factory)
+
+    def confirm(prompt, *, default):
+        task = store.get("T1")
+        assert task.approval is None and task.candidate_sha is None
+        assert f"Approve T1 at {task.spec_sha}" in prompt and default is False
+        if while_reading == "move":
+            _git(root, "branch", "-f", task.branch, "HEAD")
+        if while_reading == "cancel":
+            workflow(config, root).cancel(task.id, "wait")
+        return True
+
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(
+        "machinist.local_cli.resolve_local_config", lambda *a, **k: config
+    )
+    monkeypatch.setattr(
+        "machinist.local_cli.ensure_local_config", lambda *a, **k: config
+    )
+    monkeypatch.setattr("machinist.local_cli._workflow", workflow)
+    monkeypatch.setattr("machinist.local_cli.stdin_is_interactive", lambda: True)
+    monkeypatch.setattr("machinist.local_cli.click.confirm", confirm)
+    result = CliRunner().invoke(
+        main, ["start", "--guided", "Return two", "--model", "planner"]
+    )
+    task = store.get("T1")
+    assert _git(root, "rev-parse", "HEAD") == base and task.integration is None
+    assert task.publication is None and _git(root, "remote") == ""
+    if while_reading != "approve":
+        assert result.exit_code == 1, result.output
+        assert task.approval is None and task.candidate_sha is None
+        assert seen == [("spec", "planner")]
+        assert (
+            "stale Approval" if while_reading == "move" else "cancel T1 --clear"
+        ) in result.output
+        return
+    assert result.exit_code == 0, result.output
+    assert task.approval["spec_sha"] == task.spec_sha
+    assert seen == [("spec", "planner"), ("execute", "saved"), ("review", "saved")]
+    assert [event for event, *_ in local_notifications] == ["spec_ready", "pr_ready"]
+    assert result.output.count("# Rehearsal Spec") == 1
+    for text in (
+        "Decision summary",
+        "+    return 2",
+        "Check results",
+        "Independent Review",
+        task.candidate_sha,
+        "machinist integrate T1",
+    ):
+        assert text in result.output
+
+
+def test_terminal_spec_escapes_hidden_characters_and_keeps_json_exact(
+    local_cli, monkeypatch
+):
+    plan = "## Plan\nShow\x1b[8mhidden\u202e\u200b text\rhere\n"
+    payload = {**local_cli.workflow.status("T1"), "spec": plan}
+    monkeypatch.setattr(local_cli.workflow, "status", lambda task_id: payload)
+    runner = CliRunner()
+    view = runner.invoke(main, ["status", "T1"], color=True)
+    assert r"Show\x1b[8mhidden\u202e\u200b text\rhere" in view.output
+    assert (
+        json.loads(runner.invoke(main, ["status", "T1", "--json"]).stdout)["spec"]
+        == plan
+    )

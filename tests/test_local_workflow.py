@@ -757,6 +757,61 @@ def test_deleting_the_task_branch_after_integration_keeps_it_integrated(local):
     assert workflow.status(task.id)["state"] == "integrated"
 
 
+def test_status_list_batches_heads_without_losing_drift_or_cancellation(
+    local, monkeypatch
+):
+    root, workflow, _ = local
+    one = workflow.start("First plan")
+    two = workflow.start("Second plan")
+    workflow.cancel(two.id, "hold off")
+    expected = [workflow.status(t.id) for t in (one, two)]
+    reads = []
+    record = workflow.lifecycle.record
+
+    def counted(number, phase):
+        reads.append((number, phase))
+        return record(number, phase)
+
+    monkeypatch.setattr(workflow.lifecycle, "record", counted)
+    monkeypatch.setattr(
+        workflow.store, "get", lambda *_: pytest.fail("reread a listed Task")
+    )
+    monkeypatch.setattr(
+        workflow.workspace, "branch_sha", lambda *_: pytest.fail("queried a single ref")
+    )
+    assert workflow.statuses() == expected
+    assert len(reads) == len(set(reads)) == 2 * len(Phase)
+    git(root, "branch", "-D", one.branch)
+    git(root, "branch", f"{one.branch}/child", one.spec_sha)
+    rows = workflow.statuses(summary=True)
+    assert rows[0]["state"] == "candidate changed"
+    assert rows[1]["next_action"] == "machinist cancel T2 --clear"
+    assert rows[1]["cancellation"]["reason"] == "hold off"
+    assert all("spec" not in row for row in rows)
+
+
+def test_status_summary_and_waiting_candidates_skip_spec_and_artifact_reads(
+    local, monkeypatch
+):
+    root, workflow, _ = local
+    task = workflow.start("Return two")
+    task = workflow.approve(task.id, expected_sha=task.spec_sha)
+    full = workflow.status(task.id)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("read detailed Task contents for a summary")
+
+    monkeypatch.setattr(workflow.workspace, "read_at_commit", unexpected)
+    monkeypatch.setattr("machinist.local_workflow.load_visual_evidence", unexpected)
+    assert workflow.open_candidates() == [task.id]
+    (row,) = workflow.statuses(summary=True)
+    for key in ("id", "title", "state", "next_action", "risk", "review", "progress"):
+        assert row[key] == full[key]
+    git(root, "branch", "-f", task.branch, "HEAD")
+    assert workflow.open_candidates() == []
+    assert workflow.statuses(summary=True)[0]["state"] == "candidate changed"
+
+
 def test_a_pending_cancellation_leaves_a_failed_phase_retry_alone(local):
     root, workflow, harness = local
     task = workflow.start("Improve the answer with its regression test")

@@ -13,8 +13,9 @@ import re
 import shutil
 import subprocess
 from bisect import bisect_left
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from functools import partial
+from itertools import batched
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -26,13 +27,30 @@ from machinist.managed_paths import (
     read_managed_text,
     write_managed_text,
 )
-from machinist.process import credential_reduced_environment, run_supervised
+from machinist.process import (
+    DEFAULT_MAX_OUTPUT_BYTES,
+    credential_reduced_environment,
+    run_supervised,
+)
 from machinist.rework import rework_branch_pattern
 from machinist.workspace import (
     Workspace,
     WorkspaceError,
     _MetadataFingerprintBudget,
 )
+
+
+def _checked_blob(header: str, max_bytes: int) -> tuple[str, int]:
+    """Check the regular-file mode and size before reading any contents."""
+    match = re.fullmatch(
+        r"(?:100644|100755) blob ([0-9a-f]{40}|[0-9a-f]{64}) +([0-9]+)", header
+    )
+    if match is None:
+        raise WorkspaceError("Spec must name a regular file at the approved commit")
+    size = int(match[2])
+    if size > max_bytes:
+        raise WorkspaceError(f"Spec exceeds its {max_bytes}-byte limit")
+    return match[1], size
 
 
 class LocalWorkspace:
@@ -134,15 +152,15 @@ class LocalWorkspace:
         if max_bytes < 1:
             raise WorkspaceError("Spec byte limit must be positive")
         listing = self._workspace._git(
-            self.repo_root, "ls-tree", "-z", sha, "--", relative
+            self.repo_root, "ls-tree", "-lz", sha, "--", relative
         )
         rows = [entry for entry in listing.split("\0") if entry]
-        if len(rows) != 1 or not rows[0].startswith(("100644 blob ", "100755 blob ")):
+        header, _, filename = (
+            rows[0].partition("\t") if len(rows) == 1 else ("", "", "")
+        )
+        if filename != relative:
             raise WorkspaceError("Spec must name a regular file at the approved commit")
-        object_name = f"{sha}:{relative}"
-        size = int(self._workspace._git(self.repo_root, "cat-file", "-s", object_name))
-        if size > max_bytes:
-            raise WorkspaceError(f"Spec exceeds its {max_bytes}-byte limit")
+        oid, _ = _checked_blob(header, max_bytes)
         # subprocess text mode translates CR/CRLF to LF. The supervised runner
         # decodes the bounded raw stream directly, preserving the committed text
         # while Workspace retains safe Git options, environment, and errors.
@@ -155,7 +173,104 @@ class LocalWorkspace:
                 cancel_check=self.cancel_check,
             ),
         )
-        return reader._git(self.repo_root, "cat-file", "blob", object_name)
+        return reader._git(self.repo_root, "cat-file", "blob", oid)
+
+    def _cat_file_batch(
+        self, option: str, queries: Iterable[str], limit: int
+    ) -> subprocess.CompletedProcess[bytes]:
+        self._controller_custody()
+        reader = Workspace(
+            self.repo_root,
+            self.config,
+            runner=partial(
+                run_supervised,
+                input_bytes="".join(f"{query}\n" for query in queries).encode("ascii"),
+                max_output_bytes=limit,
+                cancel_check=self.cancel_check,
+            ),
+        )
+        return reader._run(self.repo_root, "cat-file", option, text=False)
+
+    def read_task_specs(
+        self, commits: Mapping[int, str], *, max_bytes: int
+    ) -> dict[int, str]:
+        """Read immutable Task plans in bounded batches, preserving exact UTF-8 bytes."""
+        if max_bytes < 1:
+            raise WorkspaceError("Spec byte limit must be positive")
+        plans: dict[int, str] = {}
+        # Bound even a batch in which every Spec reaches its configured limit.
+        count = max(1, min(128, DEFAULT_MAX_OUTPUT_BYTES // (max_bytes + 128)))
+        for numbers in batched(commits, count):
+            queries = []
+            for number in numbers:
+                self._workspace._validate_sha(commits[number], label="Spec commit")
+                if type(number) is not int or number < 1:
+                    raise WorkspaceError("invalid Task number for Spec")
+                queries.append(
+                    f"{commits[number]}:.machinist/specs/task-{number}-spec.md"
+                )
+            listing = self._cat_file_batch(
+                "--batch-check=%(objectmode) %(objecttype) %(objectname) %(objectsize)",
+                queries,
+                64 * 1024,
+            )
+            if listing.returncode:
+                # Older Git lacks %(objectmode). Keep the same file-mode check.
+                for number in numbers:
+                    plans[number] = self.read_at_commit(
+                        commits[number],
+                        f".machinist/specs/task-{number}-spec.md",
+                        max_bytes=max_bytes,
+                    )
+                continue
+            rows = listing.stdout.decode("ascii").splitlines()
+            if len(rows) != len(numbers):
+                raise WorkspaceError("incomplete Git Spec listing")
+            blobs = [_checked_blob(row, max_bytes) for row in rows]
+            result = self._cat_file_batch(
+                "--batch",
+                (oid for oid, _ in blobs),
+                sum(size + 128 for _, size in blobs),
+            )
+            if result.returncode:
+                raise WorkspaceError("could not read saved Spec blobs")
+            # Git frames each blob with an identity/size header and one LF.
+            # Slice by byte count before decoding, never by lines or characters.
+            offset = 0
+            for number, (oid, size) in zip(numbers, blobs, strict=True):
+                header = f"{oid} blob {size}\n".encode("ascii")
+                start = offset + len(header)
+                end = start + size
+                if (
+                    result.stdout[offset:start] != header
+                    or result.stdout[end : end + 1] != b"\n"
+                ):
+                    raise WorkspaceError("unexpected Git Spec blob identity or size")
+                plans[number] = result.stdout[start:end].decode("utf-8")
+                offset = end + 1
+            if offset != len(result.stdout):
+                raise WorkspaceError("unexpected trailing Git Spec data")
+        return plans
+
+    def branch_shas(self, branches: Iterable[str]) -> dict[str, str]:
+        """Snapshot validated Task branches for display only. Writes recheck each ref."""
+        heads: dict[str, str] = {}
+        for group in batched(branches, 128):
+            self._controller_custody()
+            requested = {f"refs/heads/{branch}": branch for branch in group}
+            listing = self._workspace._git(
+                self.repo_root,
+                "for-each-ref",
+                "--format=%(refname) %(objectname) %(objecttype)",
+                "--",
+                *requested,
+            )
+            for row in listing.splitlines():
+                ref, sha, kind = row.split(" ")
+                # Git's patterns also match descendants of a deleted branch.
+                if ref in requested and kind == "commit":
+                    heads[requested[ref]] = sha
+        return heads
 
     def branch_sha(self, branch: str) -> str | None:
         self._controller_custody()

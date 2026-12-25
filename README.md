@@ -111,6 +111,25 @@ optional publication are in the [short guide](docs/tldr.md) and the
 [local workflow guide](docs/local-workflow.md). To try the loop on something
 disposable first, copy [examples/first-task](examples/first-task/README.md).
 
+### Work through a Task in one terminal
+
+**Unreleased, source checkout only.** For a real Task, you can read the plan,
+approve its exact commit, and inspect the result in one command. This uses your
+Harness and provider quota. Start on a clean branch with the prerequisites above.
+
+```sh
+machinist start --guided "Reject unknown timezone names in parse_timezone" --test-cmd "uv run pytest"
+```
+
+Press Enter to pause with the plan saved. Answer `y` to run Execute,
+Verification, and independent Review. Read the diff and results, then run
+`machinist integrate T1` separately if you accept the change. Use the Task ID
+printed by the command.
+
+To pick up earlier work, run `machinist status` for one line per Task,
+`machinist status -v` for detailed receipts, or `machinist status T1` for
+the saved plan. Use `-h` on any command for help.
+
 ## GitHub automation
 
 GitHub issue intake, trusted workflow Approval, draft PRs, independent Review,
@@ -133,10 +152,12 @@ version, so run `machinist sync-workflows` after each upgrade.
 | Command | Purpose |
 | --- | --- |
 | `machinist start [<objective>] [--body-file <path>] [--from-issue <url>]` | Save a local Task, generate its Spec, and stop for exact human Approval (prompts in a terminal if omitted). |
+| `machinist start --guided [<objective>]` | Prompt for Approval and show the checked result in a terminal. Integration stays separate (unreleased, source checkout only). |
 | `machinist revise <Tn> --feedback <text>` | Correct an initial local Spec before implementation; read and approve its new exact SHA. |
 | `machinist approve [--task] <Tn> --spec-sha <sha>` | Approve one local Spec and continue Execute, verification, and Review in the foreground. |
 | `machinist continue <Tn>` | Continue eligible local work or show the next required human action. |
 | `machinist status <Tn> [--json]` | Inspect one local Task, its Risk banner, Review criteria checklist, and next action without forge access (`--json` includes `review`, `risk`, `onto_base_sha`, and `source`). |
+| `machinist status [-v] [--include-abandoned]` | List local Tasks and next steps. Use `-v` for detailed receipts (unreleased, source checkout only). |
 | `machinist inspect <Tn> [--json]` | Read the local plan, candidate diff, Risk banner, Verification, Review verdict/criteria (including invalid-parse incomplete reviews), rework, visual evidence, integration, publication, rounds, and next action together. |
 | `machinist integrate <Tn> [--rebase] [--ack-elevated] [--json]` | Explicitly fast-forward (or rebase-and-reverify) a clean local base to the exact reviewed candidate (`--ack-elevated` acknowledges elevated `risk_policy` tripwires when `require_elevated_ack: true`). |
 | `machinist integrate --queue [--keep-going] [--ack-elevated] [--json]` | Drain ready-to-integrate Tasks FIFO under `integration.lock`, skipping elevated-risk Tasks unless `--ack-elevated` is passed. |

@@ -227,6 +227,7 @@ class LocalWorkflow:
             if self.workspace.branch_sha(task.branch) != expected_branch:
                 raise LocalWorkflowError("Spec branch changed; refusing stale Approval")
             self._refuse_needs_human(task)
+            self._refuse_pending_cancellation(task)
             task = self.store.update(
                 task,
                 approval={
@@ -1300,18 +1301,7 @@ class LocalWorkflow:
     ) -> QueueDrainResult:
         """Drain all ``ready to integrate`` Tasks FIFO under ``integration.lock``."""
         with IntegrationLock(self.repo_root).acquire(task_id="queue"):
-            ready_tasks: list[LocalTask] = []
-            for task in self.store.list():
-                records = {
-                    phase: self.lifecycle.record(task.number, phase) for phase in Phase
-                }
-                claim_held = self.lifecycle.claim_held(task.number)
-                decision = classify_local_task(
-                    task, records=records, claim_held=claim_held
-                )
-                if decision.state == "ready to integrate":
-                    ready_tasks.append(task)
-
+            ready_tasks = self._ready_tasks()
             ready_tasks.sort(
                 key=lambda item: (
                     (
@@ -1392,7 +1382,7 @@ class LocalWorkflow:
         )
 
     def _refuse_pending_cancellation(self, task: LocalTask) -> None:
-        """Stop before a new Spec run that the marker would cancel at once.
+        """Stop before recording Approval or starting a Spec the marker would cancel.
 
         revise and amend clear the saved Spec before their Phase starts, so a
         cancelled run would leave the Task without its plan or candidate.
@@ -1531,13 +1521,28 @@ class LocalWorkflow:
             else self.cancellation.request(task.number, reason)
         )
 
+    def _ready_tasks(self) -> list[LocalTask]:
+        ready = []
+        for task in self.store.list():
+            if not task.candidate_sha or task.abandoned is not None:
+                continue
+            decision = classify_local_task(
+                task,
+                records={
+                    phase: self.lifecycle.record(task.number, phase) for phase in Phase
+                },
+                claim_held=self.lifecycle.claim_held(task.number),
+            )
+            if decision.state == "ready to integrate":
+                ready.append(task)
+        return ready
+
     def open_candidates(self) -> list[str]:
-        """Tasks whose reviewed candidate still waits for integration."""
+        """Warn about waiting candidates without reading their plans or reports."""
+        ready = self._ready_tasks()
+        heads = self.workspace.branch_shas(task.branch for task in ready)
         return [
-            task.id
-            for task in self.store.list()
-            if task.candidate_sha
-            and self.status(task.id)["state"] == "ready to integrate"
+            task.id for task in ready if heads.get(task.branch) == task.candidate_sha
         ]
 
     def phase_running(self, task_id: str | int) -> bool:
@@ -1545,7 +1550,37 @@ class LocalWorkflow:
         return self.lifecycle.claim_held(self.store.get(task_id).number)
 
     def status(self, task_id: str | int) -> dict[str, Any]:
-        task = self.store.get(task_id)
+        return self._status_snapshot(self.store.get(task_id))
+
+    def statuses(self, *, summary: bool = False) -> list[dict[str, Any]]:
+        """Take one read-only snapshot for the local list or portfolio."""
+        tasks = self.store.list()
+        heads = self.workspace.branch_shas(
+            task.branch
+            for task in tasks
+            if task.abandoned is None and (task.spec_sha or task.candidate_sha)
+        )
+        specs = (
+            None
+            if summary
+            else self.workspace.read_task_specs(
+                {task.number: task.spec_sha for task in tasks if task.spec_sha},
+                max_bytes=self.config.limits.max_spec_chars * 4,
+            )
+        )
+        return [
+            self._status_snapshot(task, heads=heads, summary=summary, specs=specs)
+            for task in tasks
+        ]
+
+    def _status_snapshot(
+        self,
+        task: LocalTask,
+        *,
+        heads: dict[str, str] | None = None,
+        summary: bool = False,
+        specs: dict[int, str] | None = None,
+    ) -> dict[str, Any]:
         records = {phase: self.lifecycle.record(task.number, phase) for phase in Phase}
         claim_held = self.lifecycle.claim_held(task.number)
         decision = classify_local_task(task, records=records, claim_held=claim_held)
@@ -1557,7 +1592,8 @@ class LocalWorkflow:
             pending=pending_cancel is not None,
             claim_held=claim_held,
         )
-        expected_ref = task.candidate_sha if self._executed(task) else task.spec_sha
+        executed = self._matches_execute(task, records[Phase.EXECUTE])
+        expected_ref = task.candidate_sha if executed else task.spec_sha
         check_branch = decision.state in {
             "awaiting approval",
             "approved",
@@ -1566,44 +1602,22 @@ class LocalWorkflow:
         check_withdraw = task.abandoned is None and isinstance(
             task.amendment_restore, dict
         )
-        branch_sha = (
-            self.workspace.branch_sha(task.branch)
-            if check_branch or check_withdraw
-            else None
-        )
+        branch_sha = None
+        if check_branch or check_withdraw:
+            branch_sha = (
+                self.workspace.branch_sha(task.branch)
+                if heads is None
+                else heads.get(task.branch)
+            )
         if check_branch and branch_sha != expected_ref:
             # An integrated Task's change lives on its base branch, so a later
             # edit or deletion of the Task branch does not undo the outcome.
             decision = LocalTransitionDecision(
                 "candidate changed", f"git log --oneline {task.branch}"
             )
-        amendment_withdrawable = self.is_amendment_withdrawable(
-            task,
-            records=records,
-            claim_held=claim_held,
-            branch_sha=branch_sha,
-        )
-        spec = (
-            self.workspace.read_at_commit(
-                task.spec_sha,
-                f".machinist/specs/task-{task.number}-spec.md",
-                max_bytes=self.config.limits.max_spec_chars * 4,
-            )
-            if task.spec_sha
-            else None
-        )
-        review_payload = self._status_review(task, records[Phase.REVIEW])
-        risk_payload = self._status_risk(task)
-        visual_payload = load_visual_evidence(self.repo_root, task.id)
-        ledger_path = task_artifact_dir(self.repo_root, task.id) / "run.json"
-        return {
+        snapshot = {
             "id": task.id,
             "title": task.title,
-            "base_branch": task.base_branch,
-            "base_sha": task.base_sha,
-            "onto_base_sha": task.onto_base_sha,
-            "branch": task.branch,
-            "source": dict(task.source) if isinstance(task.source, dict) else None,
             "state": decision.state,
             "progress": self._live_progress(records, claim_held=claim_held),
             "cancellation": {
@@ -1613,12 +1627,43 @@ class LocalWorkflow:
             if pending_cancel
             else None,
             "next_action": decision.next_action,
+            "review": self._status_review(task, records[Phase.REVIEW]),
+            "risk": self._status_risk(task) if executed else None,
+            "error": failure.error if failure else None,
+        }
+        if summary:
+            return snapshot
+
+        amendment_withdrawable = self.is_amendment_withdrawable(
+            task,
+            records=records,
+            claim_held=claim_held,
+            branch_sha=branch_sha,
+        )
+        spec = None
+        if task.spec_sha:
+            spec = (
+                specs[task.number]
+                if specs is not None
+                else self.workspace.read_at_commit(
+                    task.spec_sha,
+                    f".machinist/specs/task-{task.number}-spec.md",
+                    max_bytes=self.config.limits.max_spec_chars * 4,
+                )
+            )
+        visual_payload = load_visual_evidence(self.repo_root, task.id)
+        ledger_path = task_artifact_dir(self.repo_root, task.id) / "run.json"
+        return {
+            **snapshot,
+            "base_branch": task.base_branch,
+            "base_sha": task.base_sha,
+            "onto_base_sha": task.onto_base_sha,
+            "branch": task.branch,
+            "source": dict(task.source) if isinstance(task.source, dict) else None,
             "spec_sha": task.spec_sha,
             "candidate_sha": task.candidate_sha,
             "spec": spec,
             "spec_check": check_spec(spec) if spec is not None else None,
-            "review": review_payload,
-            "risk": risk_payload,
             "rework": dict(task.rework) if isinstance(task.rework, dict) else None,
             "visual_evidence": visual_payload,
             "run_ledger": str(ledger_path) if ledger_path.is_file() else None,
@@ -1629,7 +1674,6 @@ class LocalWorkflow:
             if isinstance(task.abandoned, dict)
             else None,
             "amendment_withdrawable": amendment_withdrawable,
-            "error": failure.error if failure else None,
             "log_dir": str(
                 self.lifecycle.attempt_log_directory(
                     task.number, failure.phase, failure.attempt
@@ -1684,7 +1728,7 @@ class LocalWorkflow:
         return None
 
     def _status_risk(self, task: LocalTask) -> dict[str, Any] | None:
-        if not task.candidate_sha or not self._executed(task):
+        if not task.candidate_sha:
             return None
         if isinstance(task.risk_report, dict):
             return dict(task.risk_report)
@@ -1817,7 +1861,12 @@ class LocalWorkflow:
         return None
 
     def _executed(self, task: LocalTask) -> bool:
-        record = self.lifecycle.record(task.number, Phase.EXECUTE)
+        return self._matches_execute(
+            task, self.lifecycle.record(task.number, Phase.EXECUTE)
+        )
+
+    @staticmethod
+    def _matches_execute(task: LocalTask, record: RunRecord | None) -> bool:
         return bool(
             record
             and record.status is RunStatus.SUCCEEDED

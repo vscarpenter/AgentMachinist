@@ -375,6 +375,13 @@ def render_local_inspection(
     payload = build_local_inspection(repo_root, task_id)
     if as_json:
         return json.dumps(payload, indent=2, sort_keys=True)
+    return format_local_inspection(payload)
+
+
+def format_local_inspection(
+    payload: dict[str, Any], *, displayed_spec_sha: str | None = None
+) -> str:
+    """Render the decision, skipping only a verified plan already shown in full."""
     lines = [
         f"{payload['task_id']}: {payload['title']}",
         f"State: {payload['state']}",
@@ -389,8 +396,11 @@ def render_local_inspection(
     spec = payload["spec"]
     if spec["sha"]:
         lines.append(f"Spec commit: {spec['sha']}")
-    lines.append(spec["text"] or "No verified saved plan is available yet.")
-    if spec["truncated"] and spec["command"]:
+    if displayed_spec_sha and spec["verified"] and spec["sha"] == displayed_spec_sha:
+        lines.append("You approved the plan shown above.")
+    else:
+        lines.append(spec["text"] or "No verified saved plan is available yet.")
+    if spec["truncated"] and spec["command"] and spec["sha"] != displayed_spec_sha:
         lines.extend(
             [
                 "Read the complete plan before approving; this preview is truncated.",

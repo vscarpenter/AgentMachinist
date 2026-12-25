@@ -22,7 +22,12 @@ from machinist.config import (
     harness_identifier,
 )
 from machinist.criteria import format_criteria_checklist
-from machinist.diagnostics import describe_hidden_characters, hidden_characters
+from machinist.diagnostics import (
+    describe_hidden_characters,
+    display_hidden_characters,
+    hidden_characters,
+    sanitize_diagnostic,
+)
 from machinist.forge import (
     ForgeError,
     GitHubForgeClient,
@@ -42,6 +47,11 @@ from machinist.kaizen import (
 )
 from machinist.lifecycle import LifecycleError, Phase, TaskLifecycle
 from machinist.local_config_cli import LOCAL_CONFIG_CHANGE_NOTICE
+from machinist.local_inspection import (
+    LocalInspectionError,
+    build_local_inspection,
+    format_local_inspection,
+)
 from machinist.local_setup import (
     AGENTS_FILE,
     apply_model_override,
@@ -91,8 +101,12 @@ def _workflow(
 def local_errors() -> Iterator[None]:
     try:
         yield
+    except BrokenPipeError:
+        # Click suppresses the final stdout flush when the reader exits early.
+        raise
     except (
         ConfigError,
+        LocalInspectionError,
         LocalTaskError,
         LocalWorkflowError,
         WorkspaceError,
@@ -185,14 +199,55 @@ def read_body_file(value: str, *, max_bytes: int = _MAX_BODY_BYTES) -> str:
     return text
 
 
+def _one_line(value: object, limit: int = 100) -> str:
+    return " ".join(sanitize_diagnostic(value, limit=limit).split())
+
+
+def _progress_line(progress: dict[str, Any]) -> str:
+    parts = [progress.get(key) for key in ("stage", "detail", "updated_at")]
+    return " · ".join(_one_line(part, 160) for part in parts if part)
+
+
+def format_status_line(task: dict[str, Any], *, portfolio: bool = False) -> str:
+    """Point to the evidence before suggesting an Approval or integration."""
+    task_id, state = task["id"], task["state"]
+    heading = f"{task_id} {state}" if portfolio else f"{task_id}: {state}"
+    parts = [heading, _one_line(task["title"])]
+    action = task["next_action"]
+    if action.startswith("machinist approve "):
+        action = f"machinist status {task_id}"
+    elif state == "ready to integrate":
+        action = f"machinist inspect {task_id}"
+    elif state in {"integrated", "abandoned"}:
+        action = ""
+    elif state.endswith(" running"):
+        action = f"machinist status {task_id} --watch"
+    tier = task.get("risk_tier")
+    if task.get("risk") is not None:
+        tier = task["risk"].get("tier") or "unknown"
+    if tier:
+        parts.append(f"Risk: {_one_line(tier).upper()}")
+    if (task.get("review") or {}).get("verdict"):
+        parts.append(f"Review: {_one_line(task['review']['verdict'])}")
+    if task.get("progress"):
+        parts.append(_progress_line(task["progress"]))
+    if task.get("cancellation"):
+        parts.append("Cancellation pending")
+    if task.get("error"):
+        parts.append(_one_line(task["error"]))
+    return " · ".join(parts) + (f" → {action}" if action else "")
+
+
 def _render_status(
     payload: dict[str, Any], *, as_json: bool = False, show_spec: bool = False
 ) -> None:
     if as_json:
         click.echo(json.dumps(payload, indent=2, sort_keys=True))
         return
-    click.echo(f"{payload['id']}: {payload['title']}")
+    click.echo(f"{payload['id']}: {_one_line(payload['title'], 500)}")
     click.echo(f"State: {payload['state']}")
+    if payload.get("progress"):
+        click.echo(f"Progress: {_progress_line(payload['progress'])}")
     risk = payload.get("risk")
     if isinstance(risk, dict):
         click.echo(format_risk_banner(risk))
@@ -224,7 +279,7 @@ def _render_status(
                 "Spec text unchanged; this revision still requires fresh Approval."
             )
         else:
-            click.echo(revision["text"])
+            click.echo(display_hidden_characters(revision["text"]))
         if (
             revision["truncated"]
             or revision["error"]
@@ -232,7 +287,9 @@ def _render_status(
         ):
             click.echo(f"Full Spec comparison: {revision['command']}")
     if show_spec and payload.get("spec"):
-        click.echo("\n" + payload["spec"].rstrip() + "\n")
+        click.echo(
+            "\n" + display_hidden_characters(payload["spec"]).rstrip("\r\n") + "\n"
+        )
     for label, key in (
         ("Spec SHA", "spec_sha"),
         ("Candidate", "candidate_sha"),
@@ -343,17 +400,17 @@ _FINISHED_NOTICES = {
 }
 
 
-def _notify_finished(workflow: LocalWorkflow, payload: dict[str, Any]) -> None:
+def _notify_finished(workflow: LocalWorkflow, task_id: str, state: str) -> None:
     """Best-effort note that a foreground Phase ended; filtered by config."""
-    notice = _FINISHED_NOTICES.get(payload["state"])
+    notice = _FINISHED_NOTICES.get(state)
     if notice is None:
         return
     event, label, message = notice
     notify_event(
         workflow.config.notifications,
         event,
-        f"AgentMachinist: {payload['id']} {label}",
-        message.format(id=payload["id"]),
+        f"AgentMachinist: {task_id} {label}",
+        message.format(id=task_id),
     )
 
 
@@ -371,10 +428,13 @@ def _notify_if_stopped(workflow: LocalWorkflow, task_id: str | None) -> Iterator
         raise
 
 
-def _finish(workflow: LocalWorkflow, task_id: str, *, show_spec: bool = False) -> None:
+def _finish(
+    workflow: LocalWorkflow, task_id: str, *, show_spec: bool = False
+) -> dict[str, Any]:
     payload = workflow.status(task_id)
     _render_status(payload, show_spec=show_spec)
-    _notify_finished(workflow, payload)
+    _notify_finished(workflow, task_id, payload["state"])
+    return payload
 
 
 def _render_spec_check(payload: dict[str, Any]) -> None:
@@ -452,20 +512,34 @@ def approve_local(
             "--spec-sha must be the full 40-character Spec SHA shown by start/status"
         )
     with local_errors():
-        workflow = _existing_workflow()
-        with _notify_if_stopped(workflow, task_id):
-            task = (
-                workflow.approve(
-                    task_id,
-                    expected_sha=spec_sha.lower(),
-                    actor=getpass.getuser(),
-                    capture_evidence=True,
-                )
-                if capture_evidence
-                else workflow.approve(
-                    task_id, expected_sha=spec_sha.lower(), actor=getpass.getuser()
-                )
-            )
+        _approve_spec(
+            _existing_workflow(),
+            task_id,
+            spec_sha.lower(),
+            capture_evidence=capture_evidence,
+        )
+
+
+def _approve_spec(
+    workflow: LocalWorkflow,
+    task_id: str,
+    spec_sha: str,
+    *,
+    capture_evidence: bool = False,
+    inspect_after: bool = False,
+) -> None:
+    with _notify_if_stopped(workflow, task_id):
+        task = workflow.approve(
+            task_id,
+            expected_sha=spec_sha,
+            actor=getpass.getuser(),
+            capture_evidence=capture_evidence,
+        )
+    if inspect_after:
+        inspection = build_local_inspection(workflow.repo_root, task.id)
+        click.echo(format_local_inspection(inspection, displayed_spec_sha=spec_sha))
+        _notify_finished(workflow, task.id, inspection["state"])
+    else:
         _finish(workflow, task.id)
 
 
@@ -625,6 +699,7 @@ def local_status(
     task_id: str | None,
     *,
     as_json: bool,
+    verbose: bool = False,
     watch: bool = False,
     interval: float = 2.0,
     include_abandoned: bool = False,
@@ -634,50 +709,77 @@ def local_status(
     with local_errors():
         root = find_repository_root(Path.cwd())
         config = load_local_config(root)
-        previous: str | None = None
+        previous: dict[str, Any] | None = None
         try:
             while True:
                 workflow = _workflow(config, root, progress=False)
-                identifiers = (
-                    [task_id]
+                payload: dict[str, Any] = (
+                    workflow.status(task_id)
                     if task_id
-                    else [task.id for task in LocalTaskStore(root).list()]
+                    else {
+                        "configured": True,
+                        "tasks": workflow.statuses(summary=not (as_json or verbose)),
+                    }
                 )
-                snapshots = [workflow.status(identifier) for identifier in identifiers]
-                payload = (
-                    snapshots[0]
-                    if task_id
-                    else {"configured": True, "tasks": snapshots}
-                )
-                current = json.dumps(payload, sort_keys=True)
-                if current != previous:
-                    if as_json and watch:
-                        click.echo(current)
-                    elif task_id:
-                        _render_status(payload, as_json=as_json, show_spec=True)
-                    elif as_json:
-                        click.echo(json.dumps(payload, indent=2, sort_keys=True))
-                    elif snapshots:
-                        visible, hidden = partition_abandoned_tasks(
-                            snapshots, include_abandoned=include_abandoned
-                        )
-                        for snapshot in visible:
-                            _render_status(snapshot)
-                        if hidden:
-                            click.echo(
-                                f"{hidden} abandoned Task(s) hidden. "
-                                "Run 'machinist status --include-abandoned' to include them."
-                            )
-                    else:
+                if payload != previous:
+                    if as_json:
                         click.echo(
-                            "No local Tasks. Start one with machinist start OBJECTIVE."
+                            json.dumps(
+                                payload, indent=None if watch else 2, sort_keys=True
+                            )
                         )
-                    previous = current
+                    elif task_id:
+                        if (
+                            previous
+                            and payload.get("progress")
+                            and {**previous, "progress": payload["progress"]} == payload
+                        ):
+                            click.echo(
+                                f"{task_id}: {_progress_line(payload['progress'])}"
+                            )
+                        else:
+                            _render_status(payload, show_spec=True)
+                    else:
+                        _render_status_list(
+                            payload["tasks"],
+                            previous["tasks"] if previous else [],
+                            verbose=verbose,
+                            include_abandoned=include_abandoned,
+                        )
+                    previous = payload
                 if not watch:
                     return
                 time.sleep(interval)
         except KeyboardInterrupt:
             return
+
+
+def _render_status_list(
+    tasks: list[dict[str, Any]],
+    previous: list[dict[str, Any]],
+    *,
+    verbose: bool,
+    include_abandoned: bool,
+) -> None:
+    if not tasks:
+        click.echo("No local Tasks. Start one with machinist start OBJECTIVE.")
+        return
+    visible, hidden = partition_abandoned_tasks(
+        tasks, include_abandoned=include_abandoned
+    )
+    prior = {task["id"]: task for task in previous}
+    for task in visible:
+        if task == prior.get(task["id"]):
+            continue
+        if verbose:
+            _render_status(task)
+        else:
+            click.echo(format_status_line(task))
+    if hidden and hidden != sum(task["state"] == "abandoned" for task in previous):
+        click.echo(
+            f"{hidden} abandoned Task(s) hidden. "
+            "Run 'machinist status --include-abandoned' to include them."
+        )
 
 
 def _forge_client(provider: str, repository: str, host: str):
@@ -808,6 +910,11 @@ def setup_command(
 @click.command("start")
 @click.argument("objective", required=False)
 @click.option(
+    "--guided",
+    is_flag=True,
+    help="In a terminal, ask for exact Spec Approval and show the reviewed diff. Integration stays separate.",
+)
+@click.option(
     "--body",
     "body_text",
     help="Inline UTF-8 task detail (mutually exclusive with --body-file and --from-issue).",
@@ -840,6 +947,7 @@ def setup_command(
 @click.option("--host", help="Expected host for issue import; must match its URL.")
 def start_command(
     objective: str | None,
+    guided: bool,
     body_text: str | None,
     body_file: str | None,
     model: str | None,
@@ -849,7 +957,12 @@ def start_command(
     provider: str | None,
     host: str | None,
 ) -> None:
-    """Create a local Task, generate its Spec, and stop for exact-SHA Approval."""
+    """Save a local Task and its Spec. By default, stop for exact-SHA Approval."""
+    if guided and (body_file == "-" or not stdin_is_interactive()):
+        raise click.UsageError(
+            "--guided needs an interactive terminal for Approval. Omit --guided "
+            "when piping input or output, or use a file path with --body-file."
+        )
     if body_text is not None and body_file is not None:
         raise click.UsageError("--body and --body-file are mutually exclusive")
     if from_issue and (objective or body_file or body_text is not None):
@@ -914,11 +1027,14 @@ def start_command(
         if model is not None:
             apply_model_override(config, model=model)
         _workflow(config, root).require_clean_base()
-        config = ensure_local_config(
+        saved_config = ensure_local_config(
             root, harness_name=harness_name, test_command=test_cmd
         )
-        if model is not None:
-            config = apply_model_override(config, model=model)
+        config = (
+            apply_model_override(saved_config, model=model)
+            if model is not None
+            else saved_config
+        )
         if first_setup:
             click.echo(
                 "Verification runs in an isolated Workshop. Include dependency setup "
@@ -971,7 +1087,34 @@ def start_command(
             assert objective is not None
             with _notify_if_stopped(workflow, None):
                 task = workflow.start(objective, body)
-        _finish(workflow, task.id, show_spec=True)
+        plan = _finish(workflow, task.id, show_spec=True)
+        if not guided:
+            return
+        sha = plan.get("spec_sha")
+        if (
+            plan["state"] != "awaiting approval"
+            or plan.get("cancellation")
+            or not (plan.get("spec") or "").strip()
+            or not isinstance(sha, str)
+            or not _SHA.fullmatch(sha)
+            or sha != task.spec_sha
+        ):
+            click.echo(
+                f"Paused. Check the current plan with machinist status {task.id}."
+            )
+            return
+        if not click.confirm(
+            f"Approve {task.id} at {sha} for implementation, Verification, and Review?",
+            default=False,
+        ):
+            click.echo(
+                f"Paused before Approval. Return with machinist status {task.id}."
+            )
+            return
+        # The one-time --model selection belongs to the initial Spec only.
+        if model is not None:
+            workflow = _workflow(saved_config, root)
+        _approve_spec(workflow, task.id, sha, inspect_after=True)
 
 
 @click.command("continue")

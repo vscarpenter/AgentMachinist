@@ -1579,3 +1579,50 @@ with regression tests and prepare the `0.24.0` release PR.
   coverage, wheel + sdist build, and `smoke-wheel.sh`).
 - [ ] Merge release prep PR and publish GitHub Release `v0.24.0` to trigger
   PyPI Trusted Publishing.
+
+## Local CLI usability and performance review (2026-12-24, unreleased)
+
+The review followed first use, plan Approval, status and watch, inspection,
+and the handoff to local integration. Help loaded the controller on every
+invocation. Task lists reread records and opened each plan even for a short
+portfolio summary. Inspection parsed unrelated history and read journals
+twice. Human watch output repeated unchanged plans during progress updates.
+
+- [x] Defer controller imports for top-level help and version. Show complete
+      command descriptions and accept `-h` on nested commands.
+- [x] Scope history reads, batch Git queries, and keep summary reads separate
+      from full receipts. Preserve current branch checks on writes.
+- [x] Show decision-oriented Task rows and incremental human watch updates.
+      Keep full JSON snapshots for clients.
+- [x] Offer interactive `start --guided`. A successful local Task can go from
+      four commands (`start`, `approve`, `inspect`, `integrate`) to two
+      (`start --guided`, `integrate`). The human still reads and explicitly
+      approves the exact Spec and decides whether to integrate.
+
+### Measurements
+
+Compared the installed editable CLI at `c96df76` with this checkout on Linux
+x86-64, Python 3.12.16, Git 2.56.1. Each cell is median elapsed wall time
+over seven fresh CLI processes after one warm-up, with output captured.
+Both used the same disposable Git repository and one-entry portfolio.
+Created 50 Tasks with the rehearsal Harness and a real unittest Gate. Every
+fifth Task reached Review, five were abandoned, and 35 awaited Approval.
+The speedup is the earlier elapsed time divided by the new elapsed time.
+
+| Command | Before (ms) | After (ms) | Speedup |
+| --- | ---: | ---: | ---: |
+| `--help` | 381.65 | 56.06 | 6.81× |
+| `--version` | 422.56 | 81.15 | 5.21× |
+| `status` | 1995.51 | 465.81 | 4.28× |
+| `status --json` | 2026.97 | 574.80 | 3.53× |
+| `status --all` | 2011.51 | 462.54 | 4.35× |
+| `status T3` | 396.55 | 375.65 | 1.06× |
+| `inspect T5` | 830.66 | 496.11 | 1.67× |
+
+Counting `Workspace._run` calls separately, `status` used 5 Git calls down
+from 428, `status --json` used 17 down from 428, and `status --all` used 3
+down from 426. The human list shrank from 396 lines to 46. Full status JSON,
+single-Task status, and inspection matched the baseline byte for byte.
+Older Git versions can fall back to per-file Spec checks. Single-Task
+commands remained below 2×. These measurements cover local CLI work only.
+They do not measure model latency, forge operations, or human reading time.

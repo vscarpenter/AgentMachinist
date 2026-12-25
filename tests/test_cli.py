@@ -3,6 +3,8 @@
 import json
 import shlex
 import subprocess
+import sys
+import tomllib
 from contextlib import contextmanager
 from importlib.resources import files
 from pathlib import Path
@@ -82,6 +84,42 @@ def test_help_lists_all_commands():
         "config",
     ):
         assert command in result.output
+
+
+@pytest.mark.parametrize("args", [["--help"], ["--version"]])
+def test_entry_point_answers_without_loading_controller(args):
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    entry = project["project"]["scripts"]["machinist"]
+    module, name = entry.split(":")
+    script = f"""
+import sys
+from {module} import {name}
+{name}(args={args!r}, prog_name="machinist", standalone_mode=False, terminal_width=80)
+assert "machinist.dispatch" not in sys.modules
+assert "machinist.config" not in sys.modules
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], text=True, capture_output=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        result.stdout
+        == _BaseCliRunner()
+        .invoke(main, args, prog_name="machinist", terminal_width=80)
+        .output
+    )
+
+
+def test_help_gives_complete_commands_and_supports_short_flag():
+    runner = _BaseCliRunner()
+    full = runner.invoke(main, ["--help"], terminal_width=80)
+    assert "..." not in full.output.split("Local Tasks —", 1)[1]
+    assert "machinist status T1" in full.output
+    assert "machinist start --guided" in full.output
+    for path in ([], ["start"], ["config", "show"]):
+        short = runner.invoke(main, [*path, "-h"])
+        assert short.exit_code == 0, short.output
+        assert short.output == runner.invoke(main, [*path, "--help"]).output
 
 
 def test_task_template_write_then_check() -> None:

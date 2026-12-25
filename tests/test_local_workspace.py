@@ -267,6 +267,102 @@ def test_runtime_exclusion_preflight_is_read_only_and_shared_with_setup(
     assert exclude.read_text().count("/.machinist/runs/") == 1
 
 
+def test_read_at_commit_checks_size_and_mode_in_one_listing(
+    local_repo, tmp_path, monkeypatch
+):
+    (local_repo / "link").symlink_to("README.md")
+    git(local_repo, "add", "link")
+    git(local_repo, "commit", "-qm", "add link")
+    source = workshop(local_repo, tmp_path)
+    sha = source.resolve_commit()
+    commands = []
+    run = source._workspace._run
+
+    def record(cwd, *args, **kwargs):
+        commands.append(args)
+        return run(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(source._workspace, "_run", record)
+    with pytest.raises(WorkspaceError, match="regular file"):
+        source.read_at_commit(sha, "link", max_bytes=100)
+    with pytest.raises(WorkspaceError, match="byte limit"):
+        source.read_at_commit(sha, "README.md", max_bytes=2)
+    assert not any(args[0] == "cat-file" for args in commands)
+
+
+@pytest.mark.parametrize("old_git", [False, True])
+def test_batched_specs_bound_each_blob_and_preserve_text(
+    local_repo, tmp_path, monkeypatch, old_git
+):
+    specs = local_repo / ".machinist/specs"
+    specs.mkdir(parents=True)
+    git(local_repo, "config", "core.autocrlf", "false")
+    expected = {1: "Café\r\nsecond line\r", 2: "no newline", 3: "abcd\x00ef\n"}
+    for number, text in expected.items():
+        (specs / f"task-{number}-spec.md").write_bytes(text.encode())
+    (specs / "task-4-spec.md").symlink_to("task-1-spec.md")
+    git(local_repo, "add", ".machinist/specs")
+    git(local_repo, "commit", "-qm", "save plans")
+    source = workshop(local_repo, tmp_path)
+    sha = source.resolve_commit()
+    run = source._workspace._run
+    calls = []
+
+    def trace(workspace, cwd, *args, **kwargs):
+        calls.append(args)
+        if old_git and args[0] == "cat-file" and args[1].startswith("--batch-check"):
+            return subprocess.CompletedProcess(args, 128, "", "unknown format element")
+        return run.__func__(workspace, cwd, *args, **kwargs)
+
+    monkeypatch.setattr("machinist.local_workspace.Workspace._run", trace)
+    requests = {n: sha for n in expected}
+    assert source.read_task_specs(requests, max_bytes=40) == expected
+    if not old_git and ("cat-file", "--batch") in calls:
+        assert sum(args[0] == "cat-file" for args in calls) == 2
+    with pytest.raises(WorkspaceError, match="exceeds"):
+        source.read_task_specs(requests, max_bytes=12)
+    with pytest.raises(WorkspaceError, match="regular file"):
+        source.read_task_specs({1: sha, 4: sha}, max_bytes=40)
+    with pytest.raises(WorkspaceError, match="regular file"):
+        source.read_task_specs({1: sha, 5: sha}, max_bytes=40)
+
+
+def test_branch_snapshot_checks_controller_custody(local_repo, tmp_path):
+    source = workshop(local_repo, tmp_path)
+    assert source.branch_shas(["main", "missing"]) == {"main": source.resolve_commit()}
+    (local_repo / ".git/hooks/pre-commit").write_text("changed\n")
+    with pytest.raises(WorkspaceError, match="metadata changed"):
+        source.branch_shas(["main"])
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "invalid_oid", "wrong_blob", "incomplete", "extra"]
+)
+def test_batched_specs_refuse_malformed_git_output(
+    local_repo, tmp_path, monkeypatch, fault
+):
+    source = workshop(local_repo, tmp_path)
+    oid = b"b" * (41 if fault == "invalid_oid" else 40)
+    listing = b"100644 blob " + oid + b" 4\n"
+    blob = oid + b" blob 4\nplan\n"
+    if fault == "missing":
+        listing = b""
+    elif fault == "wrong_blob":
+        blob = blob.replace(oid, b"c" * 40)
+    elif fault == "incomplete":
+        blob = blob[:-2]
+    elif fault == "extra":
+        blob += b"\n"
+
+    def batch(option, queries, limit):
+        output = blob if option == "--batch" else listing
+        return subprocess.CompletedProcess(["git"], 0, output, b"")
+
+    monkeypatch.setattr(source, "_cat_file_batch", batch)
+    with pytest.raises(WorkspaceError, match="Spec"):
+        source.read_task_specs({1: "a" * 40}, max_bytes=100)
+
+
 def test_read_at_commit_reads_exact_bounded_regular_file(local_repo, tmp_path):
     source = workshop(local_repo, tmp_path)
     sha = source.resolve_commit()

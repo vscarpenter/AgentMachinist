@@ -762,6 +762,7 @@ class Workspace:
         cwd: Path,
         *args: str,
         env: dict[str, str] | None = None,
+        text: bool = True,
     ) -> subprocess.CompletedProcess:
         try:
             command = ["git"]
@@ -772,7 +773,7 @@ class Workspace:
             kwargs = {
                 "cwd": cwd,
                 "capture_output": True,
-                "text": True,
+                "text": text,
                 "timeout": _GIT_TIMEOUT_SECONDS,
                 "env": git_environment,
             }
@@ -781,7 +782,7 @@ class Workspace:
                     command,
                     cwd=cwd,
                     capture_output=True,
-                    text=True,
+                    text=text,
                     timeout=_GIT_TIMEOUT_SECONDS,
                     env=git_environment,
                     cancel_check=self.cancel_check,
