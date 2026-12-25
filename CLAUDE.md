@@ -131,6 +131,12 @@ never-merges rule only for that human-directed local operation.
 - `forge.py`, `gitlab.py` — explicit GitHub/`gh` and GitLab/`glab` issue intake
   and exact PR/MR publication. GitLab supports nested projects and explicit
   hosts; it does not provide hosted Spec CI or remote Approval.
+- `entrypoint.py` — lightweight Click root and grouped command help. Actual
+  dispatch and shell completion load `cli.py` to register the commands.
+- `local_cli.py` — local command handlers and terminal output. In the unreleased
+  source checkout, `start --guided` prompts for exact-SHA Approval and prints
+  inspection inline. Plain `start` still stops at the plan. Local `status`
+  shows compact rows, `-v` restores detailed receipts, and JSON stays complete.
 - `cli.py` — Click entrypoints: `init [--harness --test-cmd]`, `doctor`,
   `harnesses [--json]`, `sync-workflows [--check]`, `spec`, `approve`,
   `run [--force]`, `review`, `amend` (`--feedback-file -` reads bounded stdin),

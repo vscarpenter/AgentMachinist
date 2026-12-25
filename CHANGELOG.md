@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Local CLI usability and performance
+
+- `machinist start --guided` prompts in a terminal for Approval of the displayed
+  Spec commit. Enter pauses. An explicit yes runs Execute, Verification, and
+  independent Review, then shows the inspection. Integration and publication
+  remain separate commands. Pending cancellation now blocks local Approval.
+- Local `status` lists one row per Task. Use `status -v` for detailed receipts,
+  `status T1` to read a plan, and `inspect T1` to check a candidate. Human
+  watch output skips unchanged rows and repeated plans on heartbeat updates.
+  JSON retains full snapshots, including abandoned Tasks.
+- Top-level help and version avoid loading the controller. Use `-h` at any
+  level. Status batches Git reads and skips plan contents for summaries.
+  Inspection limits history reads to the selected Task. Malformed journal
+  entries are reported alongside the valid history.
+- Plan receipts and revision diffs now display hidden characters as escapes.
+  Saved Spec text and the status JSON keep the original characters.
+
 ### Bug fixes
 
 - **B1 — Local gate migration deadlock:** `machinist config set --local` now

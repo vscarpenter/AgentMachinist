@@ -203,6 +203,14 @@ class _JournalEvent:
     record: RunRecord
 
 
+def _attempt_outcome(events: list[_JournalEvent]) -> RunRecord | None:
+    """A retry request changes eligibility, not the outcome of its attempt."""
+    for event in reversed(events):
+        if event.record.status.value in _TERMINAL_STATUSES:
+            return event.record
+    return events[-1].record if events else None
+
+
 _T = TypeVar("_T")
 _HELD_ISSUES: set[tuple[Path, int]] = set()
 _HELD_LOCK = Lock()
@@ -568,15 +576,9 @@ class TaskLifecycle:
         for current_phase in phases:
             for path in self._journal_paths(issue, current_phase):
                 events, _ = self._read_journal(path)
-                if not events:
-                    continue
-                terminal = [
-                    event
-                    for event in events
-                    if event.record.status.value in _TERMINAL_STATUSES
-                ]
-                chosen = terminal[-1] if terminal else events[-1]
-                attempts[(chosen.record.phase, chosen.record.attempt)] = chosen.record
+                outcome = _attempt_outcome(events)
+                if outcome is not None:
+                    attempts[(outcome.phase, outcome.attempt)] = outcome
 
             try:
                 projection = self.record(issue, current_phase)
@@ -590,8 +592,8 @@ class TaskLifecycle:
             key=lambda item: (item.started_at, item.phase.value, item.attempt),
         )
 
-    def inventory(self) -> RunInventory:
-        """Enumerate valid current projections and report corrupt artifacts."""
+    def inventory(self, *, issue: int | None = None) -> RunInventory:
+        """Read each selected projection and journal once, retaining corrupt paths."""
         self._ensure_runs(create=False)
         records: list[RunRecord] = []
         corrupt: list[Path] = []
@@ -600,7 +602,8 @@ class TaskLifecycle:
         except RuntimePathError as exc:
             raise LifecycleError(f"unsafe Task Run inventory path: {exc}") from exc
         for name in run_names:
-            if not _projection_filename(name):
+            identity = _projection_identity(name)
+            if identity is None or (issue is not None and identity[0] != issue):
                 continue
             path = self.runs_dir / name
             try:
@@ -608,8 +611,7 @@ class TaskLifecycle:
             except LifecycleError:
                 corrupt.append(path)
 
-        journal_identities: set[tuple[int, Phase]] = set()
-        journal_keys: set[tuple[int, Phase, int]] = set()
+        attempts_by_key: dict[tuple[int, Phase, int], RunRecord] = {}
         history_root = self._history_root()
         try:
             history_names = list_directory_names(history_root)
@@ -617,31 +619,27 @@ class TaskLifecycle:
                 directory = history_root / directory_name
                 identity = _history_identity(directory_name)
                 if identity is None:
-                    corrupt.append(directory)
+                    if issue is None:
+                        corrupt.append(directory)
                     continue
-                journal_identities.add(identity)
+                if issue is not None and identity[0] != issue:
+                    continue
                 for filename in list_directory_names(directory):
                     path = directory / filename
                     attempt = _journal_attempt(filename)
                     if attempt is None:
                         corrupt.append(path)
                         continue
-                    journal_keys.add((*identity, attempt))
-                    _, malformed = self._read_journal(path)
+                    events, malformed = self._read_journal(path)
                     if malformed:
                         corrupt.append(path)
+                    outcome = _attempt_outcome(events)
+                    if outcome is not None:
+                        attempts_by_key[(*identity, attempt)] = outcome
         except RuntimePathError as exc:
             raise LifecycleError(f"unsafe Task Run history inventory: {exc}") from exc
 
-        attempts_by_key: dict[tuple[int, Phase, int], RunRecord] = {}
-        identities = journal_identities | {
-            (record.issue, record.phase) for record in records
-        }
-        for issue, phase in sorted(
-            identities, key=lambda item: (item[0], item[1].value)
-        ):
-            for record in self.history(issue, phase):
-                attempts_by_key[(record.issue, record.phase, record.attempt)] = record
+        # Older installations may have a projection without a journal.
         for record in records:
             attempts_by_key.setdefault(
                 (record.issue, record.phase, record.attempt), record
@@ -655,8 +653,7 @@ class TaskLifecycle:
         orphans = tuple(
             record
             for record in attempts
-            if (record.issue, record.phase, record.attempt) in journal_keys
-            and (record.issue, record.phase, record.attempt) not in current_keys
+            if (record.issue, record.phase, record.attempt) not in current_keys
         )
         corrupt_paths = tuple(sorted(set(corrupt)))
         artifacts = tuple(_artifact(path) for path in corrupt_paths)
@@ -1001,7 +998,10 @@ class TaskLifecycle:
                 continue
             try:
                 payload = json.loads(line)
-                if payload.get("schema_version") != _SCHEMA_VERSION:
+                if (
+                    not isinstance(payload, dict)
+                    or payload.get("schema_version") != _SCHEMA_VERSION
+                ):
                     raise LifecycleError("unsupported journal schema version")
                 event = payload["event"]
                 if not isinstance(event, str) or not event:
@@ -1042,10 +1042,6 @@ def _validate_log_name(name: str) -> None:
         raise LifecycleError(
             "log name must be a safe filename using letters, digits, '.', '_', or '-'"
         )
-
-
-def _projection_filename(name: str) -> bool:
-    return _projection_identity(name) is not None
 
 
 def _projection_identity(name: str) -> tuple[int, Phase] | None:

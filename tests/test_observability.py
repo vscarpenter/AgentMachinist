@@ -159,6 +159,51 @@ def test_issue_scope_filters_records_and_corrupt_artifacts(tmp_path):
     assert [artifact["path"] for artifact in payload["corrupt"]] == [str(corrupt_41)]
 
 
+@pytest.mark.parametrize("scope", [None, 4])
+def test_reports_read_each_selected_projection_and_journal_once(
+    tmp_path, monkeypatch, scope
+):
+    from machinist import lifecycle as module
+
+    runs = TaskLifecycle(tmp_path / "runs")
+    for number in (4, 41):
+        runs.run(number, Phase.SPEC, lambda claim: None)
+    reads = []
+    read = module.read_text_file
+
+    def count(path, **kwargs):
+        reads.append(path.relative_to(runs.runs_dir).as_posix())
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(module, "read_text_file", count)
+    report = build_run_report(runs, issue=scope)
+    expected = [4, 41] if scope is None else [4]
+    assert [record.issue for record in report.history] == expected
+    assert sorted(reads) == sorted(
+        path
+        for number in expected
+        for path in (
+            f"issue-{number}-spec.json",
+            f"history/issue-{number}-spec/attempt-000001.jsonl",
+        )
+    )
+
+
+def test_malformed_journal_value_preserves_terminal_attempt_after_retry(tmp_path):
+    runs = TaskLifecycle(tmp_path / "runs")
+    with pytest.raises(RuntimeError):
+        runs.run(7, Phase.SPEC, lambda claim: _raise(RuntimeError("stopped")))
+    runs.retry(7, Phase.SPEC)
+    journal = runs.runs_dir / "history/issue-7-spec/attempt-000001.jsonl"
+    with journal.open("a") as stream:
+        stream.write("null\n")
+    report = build_run_report(runs, issue=7)
+    assert report.current[0].status.value == "retryable"
+    assert report.history[0].status.value == "failed"
+    assert report.history == tuple(runs.history(7))
+    assert [item.path for item in report.corrupt] == [str(journal)]
+
+
 def test_human_summary_surfaces_run_and_partial_failure_counts(tmp_path):
     runs_dir = tmp_path / "runs"
     lifecycle = TaskLifecycle(runs_dir)

@@ -153,26 +153,7 @@ def build_run_report(
     ):
         raise ValueError("issue scope must be a positive integer")
 
-    inventory = lifecycle.inventory()
-    current = tuple(
-        sorted(
-            (
-                record
-                for record in inventory.records
-                if issue is None or record.issue == issue
-            ),
-            key=_run_sort_key,
-        )
-    )
-    history = tuple(
-        record
-        for record in inventory.attempts
-        if issue is None or record.issue == issue
-    )
-    orphans = tuple(
-        record for record in inventory.orphans if issue is None or record.issue == issue
-    )
-
+    inventory = lifecycle.inventory(issue=issue)
     corrupt = tuple(
         sorted(
             (
@@ -197,9 +178,9 @@ def build_run_report(
 
     return RunReport(
         issue=issue,
-        current=current,
-        history=history,
-        orphans=orphans,
+        current=inventory.records,
+        history=inventory.attempts,
+        orphans=inventory.orphans,
         corrupt=corrupt,
         sources=sources,
     )
@@ -304,10 +285,6 @@ def _run_record_dict(record: RunRecord) -> dict[str, JsonValue]:
         "error": record.error,
         "evidence": _json_value(record.evidence, path="Task Run evidence"),
     }
-
-
-def _run_sort_key(record: RunRecord) -> tuple[int, str, int, str]:
-    return record.issue, record.phase.value, record.attempt, record.started_at
 
 
 def _count(value: int, noun: str) -> str:

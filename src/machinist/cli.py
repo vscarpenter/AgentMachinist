@@ -55,6 +55,8 @@ from machinist.doctor import (
     fix_hint_for_check_name,
     run_doctor,
 )
+from machinist.entrypoint import _COMMAND_GROUPS as _COMMAND_GROUPS
+from machinist.entrypoint import main
 from machinist.evidence import TaskEvidence
 from machinist.explain import TaskExplanation, explain_task
 from machinist.github import (
@@ -91,6 +93,7 @@ from machinist.local_cli import (
     approve_local,
     approve_local_missing_sha_hint,
     cancel_local,
+    format_status_line,
     has_local_configuration,
     load_local_config,
     local_status,
@@ -571,110 +574,6 @@ _MACHINIST_ERRORS = (
     TaskTemplateDriftError,
     ReportingError,
 )
-
-
-_COMMAND_GROUPS: list[tuple[str, list[str]]] = [
-    (
-        "Local Tasks — plan, check, and accept",
-        [
-            "start",
-            "status",
-            "revise",
-            "approve",
-            "continue",
-            "inspect",
-            "integrate",
-            "publish",
-            "amend",
-            "retry",
-            "cancel",
-            "abandon",
-        ],
-    ),
-    (
-        "Readiness and settings",
-        ["setup", "rehearse", "doctor", "harnesses", "config", "update-check"],
-    ),
-    (
-        "GitHub automation — optional",
-        [
-            "task",
-            "onboard",
-            "init",
-            "spec",
-            "run",
-            "review",
-            "watch",
-            "sync-labels",
-            "sync-workflows",
-            "queue",
-            "service",
-            "explain",
-        ],
-    ),
-    (
-        "History and maintenance",
-        [
-            "report",
-            "stats",
-            "kaizen",
-            "runs",
-            "clean",
-            "repo",
-        ],
-    ),
-]
-
-
-class MachinistGroup(click.Group):
-    """Render top-level help in workflow order instead of alphabetically."""
-
-    def format_commands(
-        self, ctx: click.Context, formatter: click.HelpFormatter
-    ) -> None:
-        # Show commands grouped by workflow phase so the onboarding path is obvious.
-        # Hidden commands are filtered exactly as click.Group.format_commands does.
-        visible = {
-            name: command
-            for name in self.list_commands(ctx)
-            if (command := self.get_command(ctx, name)) is not None
-            and not command.hidden
-        }
-        if not visible:
-            return
-        # Match Click's spacing: short help is truncated to the remaining width.
-        limit = formatter.width - 6 - max(len(name) for name in visible)
-
-        def section(label: str, names: list[str]) -> None:
-            rows = [
-                (name, visible[name].get_short_help_str(limit))
-                for name in names
-                if name in visible
-            ]
-            if rows:
-                with formatter.section(label):
-                    formatter.write_dl(rows)
-
-        # Declaration order inside each group is the workflow order, not alphabetical.
-        for label, members in _COMMAND_GROUPS:
-            section(label, members)
-        grouped = {name for _, members in _COMMAND_GROUPS for name in members}
-        section("Other", sorted(set(visible) - grouped))
-
-
-@click.group(cls=MachinistGroup)
-@click.version_option(package_name="agentmachinist")
-def main() -> None:
-    """AgentMachinist: plan, approve, verify, and integrate local coding Tasks.
-
-    Try 'machinist rehearse --guided' free: read a sample plan and inspect the
-    checked result before accepting it.
-
-    In your project, use 'machinist start OBJECTIVE'. Read the generated Spec,
-    approve its exact SHA, then inspect and integrate the reviewed result.
-
-    Use 'machinist onboard' for the optional GitHub issue and watcher integration.
-    """
 
 
 @main.command()
@@ -3511,7 +3410,7 @@ def _has_legacy_runs(root: Path) -> bool:
     "-v",
     "--verbose",
     is_flag=True,
-    help="Show additional task run and workspace details.",
+    help="Show full local Task receipts or additional GitHub Workshop details.",
 )
 @click.option(
     "--local", "local_only", is_flag=True, help="Show local Task Runs without GitHub."
@@ -3565,6 +3464,7 @@ def status(
         local_status(
             task_id,
             as_json=as_json,
+            verbose=verbose,
             watch=watch_status,
             interval=status_interval,
             include_abandoned=include_abandoned,
@@ -3623,18 +3523,7 @@ def status(
                 )
                 hidden_abandoned += hidden
                 for task in visible_tasks:
-                    tier = (
-                        f" [risk: {task['risk_tier']}]" if task.get("risk_tier") else ""
-                    )
-                    next_action = (
-                        f" — next: {task['next_action']}"
-                        if task.get("next_action")
-                        else ""
-                    )
-                    click.echo(
-                        f"  {task['id']} {task['state']}{tier}: "
-                        f"{task['title']}{next_action}"
-                    )
+                    click.echo(f"  {format_status_line(task, portfolio=True)}")
         if hidden_abandoned:
             click.echo(
                 f"{hidden_abandoned} abandoned Task(s) hidden. "

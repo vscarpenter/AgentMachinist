@@ -94,6 +94,11 @@ def sanitize_diagnostic(value: object, *, limit: int = 2000) -> str:
     return text[: limit - len(_TRUNCATED)] + _TRUNCATED
 
 
+def display_hidden_characters(text: str) -> str:
+    """Show hidden code points in a terminal without changing the saved text."""
+    return _HIDDEN.sub(lambda match: ascii(match[0])[1:-1], text)
+
+
 def hidden_characters(text: str) -> dict[str, Any] | None:
     """Count characters a terminal does not show, by kind.
 

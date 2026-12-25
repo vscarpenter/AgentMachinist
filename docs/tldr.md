@@ -53,8 +53,9 @@ For a disposable real Task, use the [example project](https://github.com/vscarpe
 
 ## Start, read, and approve
 
-From here, `start`, `revise`, and `approve` call your Harness's model and use
-provider quota. They run in the foreground and can take several minutes.
+Real Tasks use your Harness's model quota and can take several minutes.
+In an **unreleased source checkout**, add `--guided` to `machinist start` to approve
+the displayed Spec and inspect the result inline. Enter pauses. Integration stays separate.
 
 ```sh
 machinist start "Reject unknown timezone names in parse_timezone with a ValueError" --test-cmd "uv run pytest"

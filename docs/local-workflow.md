@@ -36,6 +36,21 @@ commit become the Task's integration base:
 machinist start "Reject unknown timezone names in parse_timezone with a ValueError" --test-cmd "uv run pytest"
 ```
 
+**Guided start (unreleased, source checkout only).** To stay in the terminal
+through inspection, use `machinist start --guided "Handle invalid timezones"`
+when creating the Task. This uses real model quota. Read the plan and its
+commit SHA. At the Approval prompt, press Enter or answer `n` to save the plan
+for later. Return with `machinist status T1`, using the ID that was printed.
+Answering `y` authorizes only the displayed Spec commit. Execute, Verification,
+and independent Review run in the foreground. The command then shows the
+inspection, including the diff and any findings. Run `machinist integrate T1`
+separately if you accept it.
+
+Guided start requires a terminal for both input and output. Use a file path
+with `--body-file` if you need more context. For piped input or output, use
+plain `start` and the separate Approval command below. A one-time `--model`
+override applies only to the initial Spec, even in guided mode.
+
 First start reuses configured Harness profiles and required Verification Gates
 when present. Otherwise it discovers an installed Harness that supports the
 three Phases and detects a verification command from the project manifest. Use
@@ -137,7 +152,10 @@ the same count. Tag characters have no ordinary use in a plan. A zero-width
 joiner inside an emoji is harmless, so the line is advisory and Approval stays
 available. `start`, `revise`, and `amend` print a similar line when an
 objective, Task body, imported issue, or feedback carries hidden characters,
-before the Phase starts.
+before the Phase starts. In the unreleased source checkout, the terminal
+shows these characters as escapes such as `\u200b` in plans and revision
+diffs. The committed Spec and the `spec` field in status JSON keep the
+original characters.
 
 If the initial plan needs correction, use `machinist revise T1 --feedback
 "Keep the public API unchanged."` before implementation. Read its new Spec;
@@ -171,18 +189,27 @@ establish whether its cause is code or infrastructure. See the
 still require explicit retry. Spec baseline verification and readiness checks
 do not invoke repair.
 
-Status shows the Spec text, exact commits, report path, and one next action.
+`machinist status T1` shows the Spec text, exact commits, report path, and next action.
 `status T1 --json` also includes saved publication and integration results, the
 Task's `base_branch`, `base_sha`, `onto_base_sha`, `branch`, external `source`
 provenance (or `null`), and a `progress` object while a Phase runs. Plain
 text also prints a one-line `Visual evidence:` summary when captured artifacts
 are present. `progress` names the Phase, the current stage, the latest Harness
-heartbeat, and its time; it is `null` when nothing runs. Without an ID,
-`machinist status` lists active local Tasks once this checkout has local
-configuration (`--include-abandoned` also shows terminal abandoned Tasks in
-text output, while `machinist status --json` always includes every Task and
-`status --all` stays reserved for multi-repo portfolio status); `machinist status T1 --watch --interval 2` shows changed
-snapshots, which includes a line about every 30 seconds while a Harness works.
+heartbeat, and its time. It is `null` when nothing runs.
+
+Without an ID, `machinist status` lists local Tasks once the checkout has
+local configuration. Use `--include-abandoned` to show retired Tasks. JSON
+always includes every Task. Use `status --all` for registered repositories.
+
+**Compact status (unreleased, source checkout only).** Each local Task gets
+one line. Follow `machinist status T1` to read a plan before Approval or
+`machinist inspect T1` to examine a candidate before integration.
+`machinist status -v` shows detailed receipts for the list.
+`machinist status --watch` prints changed rows after the first list.
+`machinist status T1 --watch --interval 2` prints just the progress line
+when only the heartbeat changes. Add `--json` to stream a complete snapshot
+on one line for each change. Press Ctrl-C to stop watching.
+
 `machinist status --json` (and `machinist status --local --json` in a checkout
 with neither `machinist.yaml`, saved local settings, nor legacy
 `.machinist/runs/` artifacts) prints `{"configured": false, "tasks": []}`
@@ -349,7 +376,7 @@ and `entry`.
 
 Local status and completion receipts name
 the next human activity and supply commands with the saved Task ID and exact
-Spec SHA where needed. The short path is `start`, read and approve the Spec, inspect the
+Spec SHA where needed. The default path is `start`, read and approve the Spec, inspect the
 candidate and Review report through `inspect T1`, then `integrate T1`.
 After integration, the CLI reports that local work is complete and offers
 optional publication commands with `--provider github` or `--provider gitlab`.

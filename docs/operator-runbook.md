@@ -24,6 +24,19 @@ verification, and independent Review. `machinist inspect T1` presents the plan,
 candidate diff, Verification, Review, and next action without fetching forge
 state. Read it before `machinist integrate T1`.
 
+**Unreleased source checkout.** Use `machinist start --guided` in a terminal
+to approve the displayed Spec and inspect the result inline. Pressing Enter
+leaves the plan awaiting Approval. For scripts, keep using separate commands
+and the full Spec SHA. A pending cancellation blocks Approval until you clear
+it with `machinist cancel T1 --clear`. If the branch moved, inspect the
+current state with `machinist status T1` before acting.
+
+Use `machinist status` to scan the local Task list, `machinist status -v`
+for the detailed receipts, and `machinist status T1 --watch` to follow one
+Task. In the unreleased source checkout, progress updates print without the
+unchanged plan. Automation can use `--watch --json` for complete snapshots,
+one JSON object per change.
+
 Start requires a clean named branch, initial commit, repository-local Git author,
 installed/authenticated Harnesses, and at least one required Verification Gate.
 Setup checks executables and Phase support; it does not probe authentication.

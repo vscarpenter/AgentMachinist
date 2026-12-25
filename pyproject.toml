@@ -31,7 +31,7 @@ Repository = "https://github.com/vscarpenter/AgentMachinist"
 Issues = "https://github.com/vscarpenter/AgentMachinist/issues"
 
 [project.scripts]
-machinist = "machinist.cli:main"
+machinist = "machinist.entrypoint:main"
 
 [dependency-groups]
 dev = [
