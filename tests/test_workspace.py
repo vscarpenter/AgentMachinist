@@ -820,6 +820,32 @@ def test_controller_git_disables_preexisting_repository_hook(
     assert git(path, "log", "-1", "--format=%s") == "implementation"
 
 
+def test_controller_git_does_not_start_background_maintenance(repo, tmp_path):
+    # Git can start maintenance in the background after a commit or fetch. The
+    # supervisor may see that process before it detaches, then refuse a command
+    # that worked. Here maintenance runs in the foreground and leaves a file, so
+    # the result doesn't depend on timing.
+    for name, value in (
+        ("maintenance.auto", "true"),
+        ("maintenance.autoDetach", "false"),
+        ("maintenance.commit-graph.enabled", "true"),
+        ("maintenance.commit-graph.auto", "-1"),
+    ):
+        git(repo, "config", name, value)
+    commit_graphs = repo / ".git" / "objects" / "info" / "commit-graphs"
+    workspace = make_workspace(repo, tmp_path)
+    path = workspace.provision("issue-7", "agent/issue-7", "origin/main")
+    (path / "implementation.md").write_text("implementation\n")
+
+    workspace.commit_all(path, "implementation")
+
+    assert git(path, "log", "-1", "--format=%s") == "implementation"
+    assert not commit_graphs.exists()
+    # A commit outside the controller proves these settings trigger the task.
+    git(repo, "commit", "--allow-empty", "-m", "outside the controller")
+    assert commit_graphs.exists()
+
+
 @pytest.mark.parametrize(
     "marker",
     ["agentmachinist-start-sha", "agentmachinist-target-branch"],

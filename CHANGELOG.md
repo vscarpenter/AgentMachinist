@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- AgentMachinist's own Git commands no longer start Git's background
+  maintenance. On a busy computer, the leftover-process check could see that
+  maintenance before it detached. It then stopped the Phase with "git commit
+  could not run safely", even though the commit had worked. Your own Git
+  commands still run maintenance as usual.
+
 ## 0.26.0 — 2026-12-25
 
 - Run `machinist issue new` in a terminal to choose local, GitHub, or GitLab,
