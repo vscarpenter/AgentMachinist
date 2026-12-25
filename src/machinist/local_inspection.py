@@ -38,7 +38,7 @@ from machinist.lifecycle import (
     TaskLifecycle,
 )
 from machinist.local_artifacts import build_task_rounds, read_task_json_artifact
-from machinist.local_setup import load_local_config
+from machinist.local_setup import load_local_config, local_setup_pending
 from machinist.local_tasks import (
     LocalTask,
     LocalTaskError,
@@ -82,14 +82,20 @@ def build_local_inspection(repo_root: Path, task_id: str) -> dict[str, Any]:
         root = Path(repo_root).resolve()
         store = LocalTaskStore(root)
         task = store.get(task_id)
-        config = load_local_config(root)
+        setup_pending = local_setup_pending(root, task_id)
+        config = MachinistConfig() if setup_pending else load_local_config(root)
         lifecycle = TaskLifecycle(root / ".machinist/runs/local", repo_root=root)
         runs = build_run_report(lifecycle, issue=task.number)
         records: dict[Phase, RunRecord | None] = {phase: None for phase in Phase}
         records.update({record.phase: record for record in runs.current})
         claim_held = lifecycle.claim_held(task.number)
         decision = with_pending_cancellation(
-            classify_local_task(task, records=records, claim_held=claim_held),
+            classify_local_task(
+                task,
+                records=records,
+                claim_held=claim_held,
+                configured=not setup_pending,
+            ),
             task.id,
             pending=CancellationStore(
                 root / ".machinist/runs/local", repo_root=root

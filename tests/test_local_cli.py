@@ -241,7 +241,7 @@ def test_status_accepts_local_task_id_without_remote_reads(local_cli):
 def test_status_list_json_says_the_repository_is_configured(
     local_cli, monkeypatch, watch
 ):
-    monkeypatch.setattr("machinist.cli.has_local_configuration", lambda: True)
+    monkeypatch.setattr("machinist.cli.has_local_configuration", lambda **kwargs: True)
     if watch:
         monkeypatch.setattr(
             "machinist.local_cli.time.sleep",
@@ -258,7 +258,7 @@ def test_status_list_json_says_the_repository_is_configured(
 
 
 def test_compact_status_routes_decisions_to_the_evidence(local_cli, monkeypatch):
-    monkeypatch.setattr("machinist.cli.has_local_configuration", lambda: True)
+    monkeypatch.setattr("machinist.cli.has_local_configuration", lambda **kwargs: True)
     plan = local_cli.workflow.status("T1")
     ready = {
         **plan,
@@ -362,7 +362,7 @@ def test_status_leaves_a_closed_pipe_to_click(local_cli, monkeypatch):
 def test_status_watch_shows_changed_progress_without_repeating_the_plan(
     local_cli, monkeypatch, target, as_json
 ):
-    monkeypatch.setattr("machinist.cli.has_local_configuration", lambda: True)
+    monkeypatch.setattr("machinist.cli.has_local_configuration", lambda **kwargs: True)
     plan = local_cli.workflow.status("T1")
     updates = iter(["12:00", "12:00", "12:01"])
     waits = iter([True, True, False])
@@ -2629,3 +2629,255 @@ def test_terminal_spec_escapes_hidden_characters_and_keeps_json_exact(
         json.loads(runner.invoke(main, ["status", "T1", "--json"]).stdout)["spec"]
         == plan
     )
+
+
+@pytest.fixture
+def issue_repo(tmp_path, monkeypatch):
+    repo = tmp_path / "project"
+    _init_git_repo(repo)
+    nested = repo / "src"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+    monkeypatch.setattr(
+        "machinist.local_cli._forge_client",
+        lambda *a: pytest.fail("unexpected forge request"),
+    )
+    monkeypatch.setattr(
+        "machinist.dispatch.TaskDispatcher.run_local_spec",
+        lambda *a, **k: pytest.fail("unexpected Spec"),
+    )
+    return repo
+
+
+def test_issue_new_defaults_to_local_and_can_be_read_before_setup(issue_repo):
+    from machinist.local_tasks import LocalTaskStore
+
+    (issue_repo / "README.md").write_text("unfinished edit")
+    runner = CliRunner()
+    created = runner.invoke(
+        main,
+        ["issue", "new", "--title", "  Save draft  ", "--body-file", "-"],
+        input="Keep the existing CLI.\n",
+    )
+    assert created.exit_code == 0, created.output
+    assert "T1" in created.output and "machinist setup --local" in created.output
+    assert "machinist continue T1" in created.output
+    task = LocalTaskStore(issue_repo).get("T1")
+    assert task.title == "Save draft"
+    assert task.body.strip() == "Keep the existing CLI."
+    assert task.source is None and task.spec_sha is None
+    assert task.base_branch == "main"
+    assert not (issue_repo / ".machinist/runs/local/config.yaml").exists()
+    assert (
+        subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=issue_repo, text=True
+        )
+        == " M README.md\n"
+    )
+    assert (
+        subprocess.check_output(["git", "branch", "--list"], cwd=issue_repo, text=True)
+        == "* main\n"
+    )
+    status = runner.invoke(main, ["status", "--json"])
+    assert status.exit_code == 0, status.output
+    payload = json.loads(status.output)
+    assert payload["configured"] is False
+    assert [task["id"] for task in payload["tasks"]] == ["T1"]
+    assert payload["tasks"][0]["state"] == "awaiting spec"
+    assert "machinist setup --local" in payload["tasks"][0]["next_action"]
+    assert "Save draft" in runner.invoke(main, ["status", "T1"]).output
+    inspection = runner.invoke(main, ["inspect", "T1"])
+    assert inspection.exit_code == 0, inspection.output
+    assert "Keep the existing CLI." in inspection.output
+    assert "machinist setup --local" in inspection.output
+    blocked = runner.invoke(main, ["continue", "T1"])
+    assert blocked.exit_code == 1 and "machinist setup --local" in blocked.output
+    assert runner.invoke(main, ["abandon", "T1"]).exit_code == 0
+    assert LocalTaskStore(issue_repo).get("T1").abandoned
+
+
+def test_issue_new_uses_local_settings_and_returns_json(issue_repo):
+    from machinist.local_tasks import LocalTaskStore
+
+    settings = issue_repo / ".machinist/runs/local/config.yaml"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        "workspace:\n  branch_prefix: saved/\n"
+        "github:\n  spec_source: local\n  manage_workflows: false\n"
+        "review:\n  enabled: true\ntests:\n  command: pytest\n"
+        "limits:\n  max_issue_body_chars: 10\n"
+    )
+    runner = CliRunner()
+    args = ["issue", "new", "--provider", "local", "--title", "Fix"]
+    refused = runner.invoke(main, [*args, "--body", "over the limit"])
+    assert refused.exit_code != 0 and "10" in refused.output
+    result = runner.invoke(main, [*args, "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["provider"] == "local" and payload["task_id"] == "T1"
+    assert payload["schema_version"] == 1
+    assert payload["next_action"] == "machinist continue T1"
+    task = LocalTaskStore(issue_repo).get("T1")
+    assert task.body == "Fix" and task.branch == "saved/task-1"
+    assert "machinist continue T1" in runner.invoke(main, ["status"]).output
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--title", "  "], "title"),
+        (["--title", "x" * 501], "500"),
+        (["--title", "a\nb"], "title"),
+        (["--title", "Fix", "--body", "A", "--body-file", "-"], "mutually exclusive"),
+        (["--title", "Fix", "--body-file", "-"], "nonempty"),
+        (["--title", "Fix", "--body", "abc\x00"], "NUL"),
+        (["--title", "Fix", "--body", "é" * 25_001], "50000"),
+        (["--title", "Fix", "--host", "github.com"], "--host"),
+    ],
+)
+def test_issue_new_refuses_invalid_input_before_writing(issue_repo, args, message):
+    result = CliRunner().invoke(main, ["issue", "new", *args])
+    assert result.exit_code != 0 and message in result.output
+    assert not (issue_repo / ".machinist").exists()
+
+
+@pytest.mark.parametrize(
+    ("provider", "host", "project", "suffix"),
+    [
+        ("github", "github.com", "team/demo", "/issues/7"),
+        ("gitlab", "gitlab.com", "team/sub/demo", "/-/issues/7"),
+        ("gitlab", "lab.example", "team/demo", "/-/issues/7"),
+    ],
+)
+def test_issue_new_remote_writes_once_without_local_setup_or_dispatch(
+    issue_repo, monkeypatch, provider, host, project, suffix
+):
+    subprocess.run(
+        ["git", "remote", "add", "origin", f"git@{host}:{project}.git"], check=True
+    )
+    url = f"https://{host}/{project}{suffix}"
+    calls = []
+    body = "Preserve **Markdown**.\n"
+    Path("details.md").write_text(body)
+
+    def forge(name, repository, hostname):
+        calls.append((name, repository, hostname))
+
+        def create_issue(*, title, body):
+            calls.append((title, body))
+            return ExternalTask(name, hostname, repository, 7, title, body, url)
+
+        return SimpleNamespace(create_issue=create_issue)
+
+    monkeypatch.setattr("machinist.local_cli._forge_client", forge)
+    args = [
+        "issue",
+        "new",
+        "--title",
+        "Fix",
+        "--provider",
+        provider,
+        "--body-file",
+        "details.md",
+    ]
+    if host == "lab.example":
+        args += ["--host", host]
+    if provider == "gitlab":
+        args += ["--json"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    assert calls == [(provider, project, host), ("Fix", body)]
+    assert f"machinist start --from-issue {url}" in result.output
+    if provider == "gitlab":
+        receipt = json.loads(result.output)
+        assert receipt["schema_version"] == 1 and receipt["provider"] == provider
+        assert receipt["number"] == 7 and receipt["url"] == url
+        assert receipt["repository"] == project and receipt["host"] == host
+    assert not (issue_repo / ".machinist/runs/local").exists()
+
+
+@pytest.mark.parametrize(
+    ("origin", "options", "hint"),
+    [
+        (None, [], "origin"),
+        ("https://gitlab.com/team/demo.git", [], "gitlab"),
+        ("https://github.com/team/demo.git", ["--host", "other.example"], "--host"),
+        ("git@enterprise.example:team/demo.git", [], "--host"),
+    ],
+)
+def test_issue_new_rejects_ambiguous_or_unexpected_remote(
+    issue_repo, origin, options, hint
+):
+    if origin:
+        subprocess.run(["git", "remote", "add", "origin", origin], check=True)
+    result = CliRunner().invoke(
+        main, ["issue", "new", "--title", "Fix", "--provider", "github", *options]
+    )
+    assert result.exit_code != 0 and hint in result.output
+    assert not (issue_repo / ".machinist").exists()
+
+
+def test_issue_new_preserves_piped_draft_and_warns_about_uncertain_write(
+    issue_repo, monkeypatch
+):
+    from machinist.forge import ForgeError
+
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/team/demo"], check=True
+    )
+    calls = []
+
+    def timeout(*, title, body):
+        calls.append((title, body))
+        raise ForgeError("gh issue create timed out")
+
+    monkeypatch.setattr(
+        "machinist.local_cli._forge_client",
+        lambda *a: SimpleNamespace(create_issue=timeout),
+    )
+    result = CliRunner().invoke(
+        main,
+        ["issue", "new", "--provider", "github", "--title", "Fix", "--body-file", "-"],
+        input="Private detail\n",
+    )
+    assert result.exit_code == 1 and "timed out" in result.output
+    assert calls == [("Fix", "Private detail\n")]
+    (draft,) = (issue_repo / ".machinist/runs/intake").glob("draft-*.md")
+    assert draft.read_text() == "Private detail\n"
+    assert str(draft) in result.output and "Private detail" not in result.output
+    assert "before retrying" in result.output
+
+
+def test_issue_new_needs_an_initial_commit_on_a_named_branch(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init", "-q", "-b", "main"], check=True)
+    result = CliRunner().invoke(main, ["issue", "new", "--title", "Readme"])
+    assert result.exit_code == 1 and "initial commit" in result.output
+    assert not (tmp_path / ".machinist/runs/local/tasks").exists()
+
+
+def test_issue_new_preserves_markdown_and_surfaces_in_portfolio_before_setup(
+    issue_repo, tmp_path
+):
+    from machinist.local_tasks import LocalTaskStore
+    from machinist.portfolio import PortfolioRegistry
+
+    registry = PortfolioRegistry(tmp_path / "registry.json")
+    registry.add(issue_repo)
+    body = "    an indented code block\n"
+    runner = CliRunner()
+    created = runner.invoke(
+        main, ["issue", "new", "--title", "Example", "--body", body]
+    )
+    assert created.exit_code == 0, created.output
+    assert LocalTaskStore(issue_repo).get("T1").body == body
+    listing = runner.invoke(
+        main,
+        ["status", "--all", "--registry", str(tmp_path / "registry.json"), "--json"],
+    )
+    assert listing.exit_code == 0, listing.output
+    (project,) = json.loads(listing.output)["repositories"]
+    assert project["local_configured"] is False
+    assert project["local_tasks"][0]["id"] == "T1"
+    assert "setup --local" in project["local_tasks"][0]["next_action"]
+    assert not (issue_repo / ".machinist/runs/local/config.yaml").exists()

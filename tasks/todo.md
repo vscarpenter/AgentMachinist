@@ -1577,10 +1577,9 @@ with regression tests and prepare the `0.24.0` release PR.
   Phases 3–6 coverage to `docs/index.html` and `docs/first-run-guide.html`.
 - [x] Verified with `scripts/verify.sh` (workflows, format, lint, types,
   coverage, wheel + sdist build, and `smoke-wheel.sh`).
-- [ ] Merge release prep PR and publish GitHub Release `v0.24.0` to trigger
-  PyPI Trusted Publishing.
+- [x] Published GitHub Release `v0.24.0` and verified that the package is on PyPI.
 
-## Local CLI usability and performance review (2026-12-24, unreleased)
+## Local CLI usability and performance review (2026-12-24, 0.25.0)
 
 The review followed first use, plan Approval, status and watch, inspection,
 and the handoff to local integration. Help loaded the controller on every
@@ -1626,3 +1625,12 @@ single-Task status, and inspection matched the baseline byte for byte.
 Older Git versions can fall back to per-file Spec checks. Single-Task
 commands remained below 2×. These measurements cover local CLI work only.
 They do not measure model latency, forge operations, or human reading time.
+
+## 0.25.0 release preparation (2026-12-24)
+
+- [x] Add `issue new` for local, GitHub, and GitLab issues. Keep model work
+  and the existing GitHub dispatch flow separate from creation.
+- [x] Exercise all three paths with disposable Git repositories and simulated
+  forge and Harness commands. Verify the new tests on Python 3.12–3.14.
+- [x] Update package metadata, the changelog, and current operating guides
+  for the CLI features and workflow fixes since 0.24.0.

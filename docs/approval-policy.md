@@ -12,7 +12,7 @@ This is an operating reference, not a policy engine. AgentMachinist checks the
 items under [Enforced controls](#enforced-controls). Everything under
 [Advisory controls](#advisory-controls) depends on you.
 
-This policy covers AgentMachinist 0.24.0, including the bounded Execute repair
+This policy covers AgentMachinist 0.25.0, including the bounded Execute repair
 described below, added in 0.18.0.
 
 ## What a valid Approval covers
@@ -30,6 +30,12 @@ It does not extend to:
 - Optional local publication. Approving a local Spec does not authorize
   `machinist publish T1`; publication is a separate human decision.
 - A later Task that reuses the same approach.
+
+[Creating an issue](local-workflow.md#create-an-issue-for-later) grants no
+Approval. `machinist issue new` saves a local Task by default. Selecting
+`--provider github` or `--provider gitlab` explicitly submits the issue to
+the project at Git `origin`. The command starts no Phase and applies no
+trigger label. A forge may run its own automation when an issue opens.
 
 A forge review button is not Approval. In the legacy GitHub workflow, a label
 alone is insufficient: applying it triggers the managed workflow, which checks

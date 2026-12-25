@@ -1471,3 +1471,21 @@ def test_withdraw_refuses_mid_delivery_branch_drift_and_missing_snapshot(
         workflow.withdraw_amendment(task.id)
     # Branch must NOT have been force-reset.
     assert git(root, "rev-parse", task.branch) == drifted_sha
+
+
+def test_recorded_issue_only_plans_on_explicit_continue_with_a_clean_checkout(local):
+    root, workflow, harness = local
+    untracked = root / "notes.txt"
+    untracked.write_text("work in progress")
+    task = workflow.create_task("Fix a bug", "Preserve the recovery command.")
+    assert task.base_sha == git(root, "rev-parse", "HEAD")
+    assert workflow.status(task.id)["state"] == "awaiting spec"
+    with pytest.raises(LocalWorkflowError, match="clean"):
+        workflow.continue_task(task.id)
+    assert harness.calls == []
+    assert workflow.lifecycle.record(task.number, Phase.SPEC) is None
+    untracked.unlink()
+    planned = workflow.continue_task(task.id)
+    assert harness.calls == ["spec"]
+    assert planned.id == task.id and planned.spec_sha and planned.approval is None
+    assert workflow.status(task.id)["state"] == "awaiting approval"

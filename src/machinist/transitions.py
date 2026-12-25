@@ -61,11 +61,17 @@ def _resume_cannot_help(evidence: Mapping[str, object]) -> bool:
     )
 
 
+def initial_spec_action(task_id: str, *, configured: bool) -> str:
+    command = f"machinist continue {task_id}"
+    return command if configured else f"machinist setup --local && {command}"
+
+
 def classify_local_task(
     task: LocalTask,
     *,
     records: dict[Phase, RunRecord | None],
     claim_held: bool,
+    configured: bool = True,
 ) -> LocalTransitionDecision:
     """Project the local delivery cycle without relying on forge state."""
     if isinstance(getattr(task, "abandoned", None), dict):
@@ -99,7 +105,9 @@ def classify_local_task(
     if pending:
         return pending
     if task.spec_sha is None:
-        return LocalTransitionDecision("awaiting spec", f"machinist continue {task.id}")
+        return LocalTransitionDecision(
+            "awaiting spec", initial_spec_action(task.id, configured=configured)
+        )
     if not task.approval or any(
         task.approval.get(key) != value
         for key, value in {

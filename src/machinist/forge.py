@@ -17,6 +17,7 @@ from machinist.github import (
     _PR_JSON_FIELDS,
     GitHubClient,
     GitHubError,
+    Issue,
     PullRequest,
     Runner,
     _pull_request,
@@ -58,6 +59,8 @@ class ForgeClient(Protocol):
     repository: str
 
     def get_issue(self, number: int) -> ExternalTask: ...
+
+    def create_issue(self, *, title: str, body: str) -> ExternalTask: ...
 
     def default_branch(self) -> str: ...
 
@@ -168,7 +171,16 @@ class GitHubForgeClient:
         issue = self._call(self._client.get_issue, number)
         if issue.number != number:
             raise ForgeError("issue number does not match requested Task")
-        validate_url(issue.url, self.host, f"/{self.repository}/issues/{number}")
+        return self._issue(issue)
+
+    def create_issue(self, *, title: str, body: str) -> ExternalTask:
+        issue = self._call(self._client.create_issue, title=title, body=body)
+        return self._issue(issue, created=True)
+
+    def _issue(self, issue: Issue, *, created: bool = False) -> ExternalTask:
+        number = positive_number(issue.number)
+        check_url = validate_created_issue_url if created else validate_url
+        check_url(issue.url, self.host, f"/{self.repository}/issues/{number}")
         return ExternalTask(
             self.provider,
             self.host,
@@ -336,6 +348,18 @@ def validate_sha(value: object) -> str:
         or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", value) is None
     ):
         raise ForgeError("invalid change head SHA")
+    return value
+
+
+def validate_created_issue_url(value: object, host: str, path: str) -> str:
+    """Only return an exact HTTPS issue URL usable by start --from-issue."""
+    if (
+        not isinstance(value, str)
+        or not value.isascii()
+        or "/issues/" not in value
+        or value.casefold() != f"https://{host}{path}".casefold()
+    ):
+        raise ForgeError("issue URL does not match bound repository identity")
     return value
 
 

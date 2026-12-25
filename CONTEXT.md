@@ -2,7 +2,7 @@
 
 AgentMachinist coordinates a human-approved path from a Task to a reviewed local
 implementation while keeping Harness execution isolated from the developer's
-checkout. GitHub and GitLab intake and publication are optional.
+checkout. GitHub and GitLab issue creation, import, and publication are optional.
 
 ## Language
 
@@ -10,10 +10,12 @@ Readers see these definitions in plain language in the
 [documentation glossary](docs/glossary.html). Keep both lists in step.
 
 **Task**:
-A bounded development objective owned by the controller. Local Tasks have IDs
-such as `T1`; an imported GitHub/GitLab issue is optional provenance. Existing
-GitHub issue Tasks retain numeric selectors and their Spec PR. One Task has one
-current Task Run per Phase, with previous attempts retained.
+A bounded development objective owned by the controller. A local Task gets
+an ID such as `T1` and may wait for planning after `issue new`. Importing a
+GitHub or GitLab issue creates a local Task with its own ID and records the
+issue as provenance. Legacy GitHub Tasks retain numeric selectors and their
+Spec PR. A Task has at most one current Task Run per Phase and retains
+previous attempts.
 _Avoid_: Job, ticket, work item
 
 **Phase**:
@@ -75,9 +77,10 @@ They reduce and detect risk; they are not a sandbox.
 _Avoid_: Sandbox, isolation
 
 **Forge**:
-A code-hosting service such as GitHub or GitLab. Local Tasks need none. Issue
-import records provenance, publication opens a PR or MR, and a human performs
-any remote merge.
+A code-hosting service such as GitHub or GitLab. Local Tasks need none.
+An explicit provider lets you open an issue at Git `origin` without creating
+a local Task. Publication opens a PR or MR, and a human performs any remote
+merge.
 _Avoid_: Remote
 
 ## Flagged ambiguities

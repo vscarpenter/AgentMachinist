@@ -12,7 +12,7 @@ own project. The other pages answer specific questions when you need them.
 Prefer illustrated instructions? The [visual first-run guide](first-run-guide.html)
 walks through the same journey with examples and recovery help.
 
-The current operating documentation covers **AgentMachinist 0.24.0**.
+The current operating documentation covers **AgentMachinist 0.25.0**.
 See the [changelog](https://github.com/vscarpenter/AgentMachinist/blob/main/CHANGELOG.md)
 for version details.
 
@@ -20,6 +20,7 @@ for version details.
 
 | Question | Reference |
 | --- | --- |
+| How can I save an idea locally or open a GitHub or GitLab issue without starting work? | [Create an issue for later](local-workflow.md#create-an-issue-for-later) |
 | Which state is my Task in, and which command moves it? | [Task lifecycle](task-lifecycle.html) |
 | How do local settings, context, amendments, and publication work? | [Local workflow](local-workflow.md) |
 | How do I configure Gates, repair, profiles, notifications, or GitHub automation? | [Configuration and GitHub reference](getting-started.md) |

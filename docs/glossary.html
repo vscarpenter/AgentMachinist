@@ -95,7 +95,7 @@
       <dd>The durable facts a <a href="#task-run">Task Run</a> leaves behind: the approved Spec commit, verification results, the implementation commit, the independent Review report, and error details. Integration and publication also record what they intended and what happened, so an interrupted command can recover.</dd>
 
       <dt id="forge">Forge</dt>
-      <dd>A code-hosting service such as GitHub or GitLab. Local Tasks don't need one. You can import an issue from a forge as a Task, or publish a reviewed candidate to one as a pull request or merge request. AgentMachinist never merges on a forge; a person does.</dd>
+      <dd>A code-hosting service such as GitHub or GitLab. Local Tasks don't need one. You can <a href="local-workflow.md#create-an-issue-for-later">open an issue</a> on a forge, import one as a local Task, or publish a reviewed candidate as a pull request or merge request. A person handles any remote merge.</dd>
 
       <dt id="gate">Gate</dt>
       <dd>A point where work waits for durable <a href="#evidence">Evidence</a> before it continues. <a href="#approval">Approval</a> is the first Gate. The last is your review and explicit integration, or a person's merge on a forge. Verification Gates run your configured checks, such as your test command, and required ones must pass before AgentMachinist keeps a candidate.</dd>
@@ -110,7 +110,7 @@
       <dd>The written implementation plan for a Task. AgentMachinist commits it to the Task branch, and its exact commit SHA identifies it. Approval names that SHA.</dd>
 
       <dt id="task">Task</dt>
-      <dd>One bounded objective, such as adding CSV export for filtered rows. AgentMachinist owns each Task and gives local Tasks IDs like <code>T1</code>. An imported GitHub or GitLab issue is kept as provenance. Legacy GitHub Tasks keep their numeric issue IDs.</dd>
+      <dd>One bounded objective, such as adding CSV export for filtered rows. A local Task gets its own ID, such as <code>T1</code>, even when you save it before planning. Opening a remote issue creates no local Task. Importing the issue creates one and records the source URL. Legacy GitHub Tasks keep their numeric issue IDs.</dd>
 
       <dt id="task-run">Task Run</dt>
       <dd>The durable record of one Phase attempt for a Task: its <a href="#claim">Claim</a>, result, Evidence, and any failure. A failed Task Run stays failed until you retry it explicitly, and earlier attempts stay on record.</dd>

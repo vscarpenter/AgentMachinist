@@ -3460,7 +3460,9 @@ def status(
     """Show local Task state and next steps, or the configured GitHub pipeline."""
     if task_id is not None and all_repositories:
         raise click.UsageError("a local Task ID cannot be combined with --all")
-    if task_id is not None or (not all_repositories and has_local_configuration()):
+    if task_id is not None or (
+        not all_repositories and has_local_configuration(include_tasks=True)
+    ):
         local_status(
             task_id,
             as_json=as_json,
@@ -3517,7 +3519,7 @@ def status(
                     click.echo(f"  {line}")
             if item.local_error is not None:
                 click.echo(f"  local unavailable: {item.local_error}")
-            elif item.local_configured:
+            elif item.local_configured or item.local_tasks:
                 visible_tasks, hidden = partition_abandoned_tasks(
                     item.local_tasks, include_abandoned=include_abandoned
                 )
