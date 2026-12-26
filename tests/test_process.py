@@ -194,6 +194,100 @@ def test_successful_process_tree_that_fully_exits_remains_compatible(tmp_path):
     assert result.stdout == "child output\nleader output\n"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="process-group assertions require POSIX")
+@pytest.mark.parametrize("permission_denied", [False, True])
+def test_supervisor_ignores_only_zombies_after_leader_exit(
+    monkeypatch, permission_denied
+):
+    group_id = None
+
+    def probe(pgid, sig):
+        nonlocal group_id
+        assert sig == 0, "zombies must not be signalled"
+        group_id = pgid
+        if permission_denied:
+            raise PermissionError
+
+    def ps(command, **kwargs):
+        assert command[0] == "/bin/ps"
+        assert "GH_TOKEN" not in kwargs["env"]
+        return subprocess.CompletedProcess(
+            command, 0, f"1 S\n{group_id} Z+\n{group_id} Z\n"
+        )
+
+    monkeypatch.setenv("GH_TOKEN", "controller-secret")
+    monkeypatch.setattr(os, "killpg", probe)
+    monkeypatch.setattr(subprocess, "run", ps)
+
+    result = run_supervised(
+        [sys.executable, "-c", "print('done')"], text=True, check=True
+    )
+
+    assert result.stdout == "done\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process-group assertions require POSIX")
+@pytest.mark.parametrize(
+    "initially_visible", [True, False], ids=["disappears", "absent"]
+)
+def test_vanished_group_preserves_leader_failure(monkeypatch, initially_visible):
+    visible = initially_visible
+
+    def probe(_pgid, sig):
+        nonlocal visible
+        assert sig == 0
+        if not visible:
+            raise ProcessLookupError
+        visible = False
+
+    def ps(command, **_kwargs):
+        assert initially_visible, "an absent group needs no process table scan"
+        return subprocess.CompletedProcess(command, 0, "1 S\n")
+
+    monkeypatch.setattr(os, "killpg", probe)
+    monkeypatch.setattr(subprocess, "run", ps)
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        run_supervised([sys.executable, "-c", "raise SystemExit(7)"], check=True)
+
+    assert caught.value.returncode == 7
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process-group assertions require POSIX")
+@pytest.mark.parametrize(
+    "table",
+    [
+        pytest.param("{pgid} Z\n{pgid} S+\n", id="live-child"),
+        pytest.param("1 S\n", id="missing-group"),
+        pytest.param("", id="empty"),
+        pytest.param("{pgid} Z\ntruncated", id="malformed"),
+        pytest.param("{pgid} Z\n? S\n", id="invalid-pgid"),
+        pytest.param(None, id="timeout"),
+    ],
+)
+def test_live_or_unverified_group_still_fails_closed(monkeypatch, table):
+    signals = []
+    group_id = None
+
+    def killpg(pgid, sig):
+        nonlocal group_id
+        group_id = pgid
+        if sig:
+            signals.append(sig)
+
+    def ps(command, **kwargs):
+        if table is None:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return subprocess.CompletedProcess(command, 0, table.format(pgid=group_id))
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    monkeypatch.setattr(subprocess, "run", ps)
+
+    with pytest.raises(ProcessStragglerError):
+        run_supervised([sys.executable, "-c", "pass"], termination_grace_seconds=0)
+
+    assert signals == [signal.SIGTERM, signal.SIGKILL]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="signal assertions require POSIX")
 def test_supervisor_restores_prior_termination_signal_handlers():
     termination_signals = (signal.SIGTERM, signal.SIGHUP)

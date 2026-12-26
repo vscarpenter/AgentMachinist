@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed an intermittent macOS error that could stop a Phase after a
+  successful Git command. The supervisor now checks for live processes
+  when a group remains visible after its members have exited.
 - AgentMachinist's own Git commands no longer start Git's background
   maintenance. On a busy computer, the leftover-process check could see that
   maintenance before it detached. It then stopped the Phase with "git commit
