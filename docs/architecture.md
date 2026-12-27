@@ -318,8 +318,13 @@ retry loop or repairs independent Review findings.
 
 Harnesses and gates run under a process supervisor with bounded output,
 timeouts, credential reduction, process-group termination, and cooperative
-cancellation. This makes ordinary child-process failures containable; it does
-not turn a local harness into a sandbox.
+cancellation. On macOS and Linux, the supervisor probes the process group
+after reaping the leader. If the group is still visible, a bounded `/bin/ps`
+check distinguishes live children from zombies. If the group is missing
+from the listing, a second probe must confirm it disappeared. A live child
+or an inconclusive check triggers group cleanup and fails the command.
+This check covers only the supervised group. A local Harness still runs
+without OS-level isolation from the controller.
 
 Phase-specific harness profiles and repository-local instruction overlays are
 resolved before invocation. Instruction files must remain within the canonical

@@ -307,7 +307,7 @@ def run_supervised(
     and implementation test gate, making this callable usable as their runner.
 
     On POSIX, returning from this function also proves that the dedicated
-    process group is empty.  If a leader exits while a background descendant
+    process group has no live members.  If a background descendant
     survives, the group is terminated and ``ProcessStragglerError`` is raised
     even when the leader returned zero.  This fail-closed rule prevents an
     apparently successful command from retaining credentials or mutating the
@@ -512,6 +512,18 @@ def _supervise_started_process(
                 process.wait(timeout=poll_interval)
             except subprocess.TimeoutExpired:
                 pass
+
+        oversized = _oversized_stream(
+            stdout_handle,
+            stderr_handle,
+            max_output_bytes=max_output_bytes,
+        )
+        if oversized is not None:
+            raise ProcessOutputLimitError(oversized, max_output_bytes)
+
+        # Keep the liveness check inside the cleanup guard in case the
+        # controller is interrupted while inspecting the process table.
+        stragglers = os.name == "posix" and _posix_group_has_live_members(process.pid)
     except _TerminationSignal:
         # The outer scope keeps temporary TERM/HUP handlers installed while it
         # performs idempotent, bounded process-group cleanup.
@@ -523,33 +535,8 @@ def _supervise_started_process(
             _terminate_process_group(process, termination_grace_seconds)
         raise
 
-    oversized = _oversized_stream(
-        stdout_handle,
-        stderr_handle,
-        max_output_bytes=max_output_bytes,
-    )
-    if oversized is not None:
+    if stragglers:
         _terminate_process_group(process, termination_grace_seconds)
-        raise ProcessOutputLimitError(oversized, max_output_bytes)
-
-    if os.name == "posix" and _posix_group_exists(process.pid):
-        leader_returncode = process.returncode
-        assert leader_returncode is not None
-        _terminate_process_group(process, termination_grace_seconds)
-        stdout, stderr = _read_streams(
-            stdout_handle,
-            stderr_handle,
-            text=text,
-            encoding=encoding,
-            errors=errors,
-            max_output_bytes=max_output_bytes,
-        )
-        raise ProcessStragglerError(
-            command,
-            leader_returncode,
-            stdout=stdout,
-            stderr=stderr,
-        )
 
     stdout, stderr = _read_streams(
         stdout_handle,
@@ -559,6 +546,11 @@ def _supervise_started_process(
         errors=errors,
         max_output_bytes=max_output_bytes,
     )
+    if stragglers:
+        assert process.returncode is not None
+        raise ProcessStragglerError(
+            command, process.returncode, stdout=stdout, stderr=stderr
+        )
     completed = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     if check:
         completed.check_returncode()
@@ -720,27 +712,35 @@ def _posix_group_exists(group_id: int) -> bool:
 
 def _posix_group_has_live_members(group_id: int) -> bool:
     """Return true on a live member or when liveness cannot be proven safely."""
+    # The common case needs only one syscall. On macOS even a zombie-only
+    # group can still answer the signal-zero probe after the leader is reaped.
+    if not _posix_group_exists(group_id):
+        return False
+
     try:
         result = subprocess.run(
-            ["ps", "-axo", "pgid=,stat="],
+            ["/bin/ps", "-axo", "pgid=,stat="],
             capture_output=True,
-            text=True,
+            encoding="ascii",
             check=False,
             timeout=1,
-            env=credential_reduced_environment(),
+            env={"LC_ALL": "C"},
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return True
-    if result.returncode != 0:
+    if result.returncode != 0 or result.stderr or not result.stdout.strip():
         return True
+    target = str(group_id)
+    saw_zombie = False
     for line in result.stdout.splitlines():
-        fields = line.split(None, 1)
-        if len(fields) != 2:
-            continue
-        try:
-            member_group = int(fields[0])
-        except ValueError:
-            continue
-        if member_group == group_id and not fields[1].lstrip().startswith("Z"):
+        fields = line.split()
+        if len(fields) != 2 or not fields[0].isdecimal():
             return True
-    return False
+        if fields[0] != target:
+            continue
+        if not fields[1].startswith("Z"):
+            return True
+        saw_zombie = True
+    # If ps missed the group, confirm it disappeared during inspection.
+    # A still-visible group with no readable rows is inconclusive.
+    return not saw_zombie and _posix_group_exists(group_id)

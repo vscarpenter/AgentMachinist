@@ -127,6 +127,10 @@ verification, Task Run persistence, and read-only Review apply to both paths.
 - Required verification before local candidate delivery. The legacy GitHub
   workflow enforces configured `tests.command` or named `verification.gates`
   before push, but permits an explicitly ungated configuration.
+- On macOS and Linux, a supervised command fails if a live process remains
+  in its group after the leader exits or if the supervisor cannot verify
+  that the group has stopped. Exited processes awaiting collection (zombies)
+  cannot run code. This check covers only the supervised process group.
 - Atomic local Task Run records and explicit retry.
 - In the GitHub issue pipeline with `review.enabled: true`, a separate
   read-only Review Task Run must validate and comment on the exact delivered
