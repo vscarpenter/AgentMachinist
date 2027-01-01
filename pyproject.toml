@@ -36,11 +36,11 @@ machinist = "machinist.entrypoint:main"
 [dependency-groups]
 dev = [
     "hatchling==1.33.0",
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     "pytest>=8.0",
     "pytest-cov==7.1.0",
-    "ruff==0.17.6",
-    "types-pyyaml==6.0.12.20261122",
+    "ruff==0.17.8",
+    "types-pyyaml==6.0.12.20261226",
 ]
 
 [build-system]
